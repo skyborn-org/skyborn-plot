@@ -154,6 +154,7 @@ from .nclcurly_core import (
 )
 from .nclcurly_core import thin_mapped_candidates as _thin_ncl_mapped_candidates_native
 from .nclcurly_core import trace_ncl_direction as _trace_ncl_direction_native
+from .nclcurly_core import trace_ncl_glyphs_batch as _trace_ncl_glyphs_batch_native
 from .nclcurly_core import validate_display_curve as _validate_display_curve_native
 
 
@@ -667,6 +668,10 @@ def _curly_vector_ncl(
             else (None, False)
         ),
     )
+    trace_ncl_glyphs_batch_fn = partial(
+        _native_helpers._call_native_trace_ncl_glyphs_batch,
+        _trace_ncl_glyphs_batch_native,
+    )
     return _vector_engine._curly_vector_ncl_impl(
         axes=axes,
         x=x,
@@ -709,6 +714,7 @@ def _curly_vector_ncl(
         build_open_arrow_segments_batch_fn=build_open_arrow_segments_batch_fn,
         build_filled_arrow_polygons_batch_fn=build_filled_arrow_polygons_batch_fn,
         display_points_to_data_fn=_display_points_to_data,
+        trace_ncl_glyphs_batch_fn=trace_ncl_glyphs_batch_fn,
         result_cls=CurlyVectorPlotSet,
     )
 

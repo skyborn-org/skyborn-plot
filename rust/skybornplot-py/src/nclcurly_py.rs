@@ -1,0 +1,768 @@
+//! PyO3 bindings for `skybornplot_core::ncl_curly`.
+
+use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use skybornplot_core::ncl_curly::{
+    build_filled_arrow_polygons as rs_build_filled_arrow_polygons,
+    build_open_arrow_segments as rs_build_open_arrow_segments,
+    compute_display_cell_valid as rs_compute_display_cell_valid,
+    generate_cell_candidates as rs_generate_cell_candidates,
+    sample_display_grid as rs_sample_display_grid,
+    sample_grid_field as rs_sample_grid_field,
+    sample_grid_field_array as rs_sample_grid_field_array,
+    thin_display_candidates as rs_thin_display_candidates,
+    thin_mapped_candidates as rs_thin_mapped_candidates,
+    trace_ncl_direction as rs_trace_ncl_direction,
+    trace_ncl_glyphs_batch as rs_trace_ncl_glyphs_batch,
+    validate_display_curve as rs_validate_display_curve,
+    NclCurlyError, TraceAnchor,
+};
+
+use crate::{extract_1d_usize_offsets, maybe_detach, BoolBuffer, F64Buffer};
+
+#[inline]
+fn to_py_err(err: NclCurlyError) -> PyErr {
+    PyValueError::new_err(err.message)
+}
+
+#[inline]
+fn usize_vec_to_intp<'py>(py: Python<'py>, mut vec: Vec<usize>) -> Py<PyArray1<isize>> {
+    const { assert!(std::mem::size_of::<usize>() == std::mem::size_of::<isize>()) };
+    const { assert!(std::mem::align_of::<usize>() == std::mem::align_of::<isize>()) };
+    let len = vec.len();
+    let cap = vec.capacity();
+    let ptr = vec.as_mut_ptr();
+    std::mem::forget(vec);
+    // Safety: `usize` and `isize` have identical size and alignment, and Vec
+    // indices cannot exceed `isize::MAX`. Reusing the buffer avoids a 2x copy.
+    let signed = unsafe { Vec::from_raw_parts(ptr.cast::<isize>(), len, cap) };
+    PyArray1::from_vec(py, signed).unbind()
+}
+
+fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {
+    if shape.len() == 1 {
+        if shape[0] != 2 {
+            return Err(PyValueError::new_err("1D points must have length 2"));
+        }
+        Ok(1)
+    } else if shape.len() == 2 && shape[1] == 2 {
+        Ok(shape[0])
+    } else {
+        Err(PyValueError::new_err("points must have shape (N, 2) or (2,)"))
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    u,
+    v,
+    display_grid,
+    cell_valid,
+    x_origin,
+    y_origin,
+    dx,
+    dy,
+    start_x,
+    start_y,
+    max_length_px,
+    direction_sign,
+    step_px,
+    speed_scale,
+    viewport_x0,
+    viewport_y0,
+    viewport_x1,
+    viewport_y1,
+    max_steps=512,
+    return_display=None
+))]
+#[allow(clippy::too_many_arguments)]
+fn trace_ncl_direction<'py>(
+    py: Python<'py>,
+    u: &Bound<'py, PyAny>,
+    v: &Bound<'py, PyAny>,
+    display_grid: &Bound<'py, PyAny>,
+    cell_valid: &Bound<'py, PyAny>,
+    x_origin: f64,
+    y_origin: f64,
+    dx: f64,
+    dy: f64,
+    start_x: f64,
+    start_y: f64,
+    max_length_px: f64,
+    direction_sign: f64,
+    step_px: f64,
+    speed_scale: f64,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_x1: f64,
+    viewport_y1: f64,
+    max_steps: isize,
+    return_display: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let ret_display = match return_display {
+        Some(obj) => obj.is_truthy()?,
+        None => false,
+    };
+
+    let u_buf = F64Buffer::extract(py, u)?;
+    let v_buf = F64Buffer::extract(py, v)?;
+    let disp_buf = F64Buffer::extract(py, display_grid)?;
+    let valid_buf = BoolBuffer::extract(py, cell_valid)?;
+
+    let u_shape = u_buf.shape();
+    let v_shape = v_buf.shape();
+    let disp_shape = disp_buf.shape();
+    let valid_shape = valid_buf.shape();
+
+    if u_shape.len() != 2 || v_shape.len() != 2 {
+        return Err(PyValueError::new_err("u and v must be 2D float64 arrays"));
+    }
+    if disp_shape.len() != 3 || disp_shape[2] != 2 {
+        return Err(PyValueError::new_err(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
+    }
+    if valid_shape.len() != 2 {
+        return Err(PyValueError::new_err(
+            "cell_valid must be a 2D boolean array",
+        ));
+    }
+
+    let ny = u_shape[0];
+    let nx = u_shape[1];
+    if v_shape[0] != ny || v_shape[1] != nx {
+        return Err(PyValueError::new_err("u and v must share the same shape"));
+    }
+    if disp_shape[0] != ny || disp_shape[1] != nx {
+        return Err(PyValueError::new_err(
+            "display_grid must match the u/v grid shape",
+        ));
+    }
+    if ny < 2 || nx < 2 {
+        return Ok(py.None());
+    }
+    if valid_shape[0] != ny - 1 || valid_shape[1] != nx - 1 {
+        return Err(PyValueError::new_err(
+            "cell_valid must have shape (ny-1, nx-1)",
+        ));
+    }
+
+    let clamped_steps = max_steps.clamp(1, 4096) as usize;
+    let res = rs_trace_ncl_direction(
+        u_buf.as_slice(),
+        v_buf.as_slice(),
+        disp_buf.as_slice(),
+        valid_buf.as_slice(),
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        start_x,
+        start_y,
+        max_length_px,
+        direction_sign,
+        step_px,
+        speed_scale,
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        clamped_steps,
+        ret_display,
+    )
+    .map_err(to_py_err)?;
+
+    match res {
+        None => Ok(py.None()),
+        Some(traced) => {
+            let npts = traced.curve.len() / 2;
+            let curve_arr = PyArray1::from_vec(py, traced.curve)
+                .reshape([npts, 2])?
+                .into_any()
+                .unbind();
+            if ret_display {
+                let disp_vec = traced.display_curve.unwrap_or_default();
+                let disp_arr = PyArray1::from_vec(py, disp_vec)
+                    .reshape([npts, 2])?
+                    .into_any()
+                    .unbind();
+                Ok((curve_arr, disp_arr).into_pyobject(py)?.into_any().unbind())
+            } else {
+                Ok(curve_arr)
+            }
+        }
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (field, x_origin, y_origin, dx, dy, x, y))]
+#[allow(clippy::too_many_arguments)]
+fn sample_grid_field<'py>(
+    py: Python<'py>,
+    field: &Bound<'py, PyAny>,
+    x_origin: f64,
+    y_origin: f64,
+    dx: f64,
+    dy: f64,
+    x: f64,
+    y: f64,
+) -> PyResult<Option<f64>> {
+    let field_buf = F64Buffer::extract(py, field)?;
+    let shape = field_buf.shape();
+    if shape.len() != 2 {
+        return Err(PyValueError::new_err("field must be a 2D float64 array"));
+    }
+    let ny = shape[0];
+    let nx = shape[1];
+    rs_sample_grid_field(
+        field_buf.as_slice(),
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        x,
+        y,
+    )
+    .map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (field, x_origin, y_origin, dx, dy, points))]
+fn sample_grid_field_array<'py>(
+    py: Python<'py>,
+    field: &Bound<'py, PyAny>,
+    x_origin: f64,
+    y_origin: f64,
+    dx: f64,
+    dy: f64,
+    points: &Bound<'py, PyAny>,
+) -> PyResult<Py<PyArray1<f64>>> {
+    let field_buf = F64Buffer::extract(py, field)?;
+    let f_shape = field_buf.shape();
+    if f_shape.len() != 2 {
+        return Err(PyValueError::new_err("field must be a 2D float64 array"));
+    }
+    let pts_buf = F64Buffer::extract(py, points)?;
+    let n_pts = validate_points_shape(pts_buf.shape())?;
+
+    let ny = f_shape[0];
+    let nx = f_shape[1];
+    let f_slice = field_buf.as_slice();
+    let pts_slice = pts_buf.as_slice();
+
+    let out = maybe_detach(py, n_pts * 2, || {
+        rs_sample_grid_field_array(f_slice, ny, nx, x_origin, y_origin, dx, dy, pts_slice)
+    })
+    .map_err(to_py_err)?;
+    Ok(PyArray1::from_vec(py, out).unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (display_grid))]
+fn compute_display_cell_valid<'py>(
+    py: Python<'py>,
+    display_grid: &Bound<'py, PyAny>,
+) -> PyResult<Py<PyArray2<bool>>> {
+    let disp_buf = F64Buffer::extract(py, display_grid)?;
+    let shape = disp_buf.shape();
+    if shape.len() != 3 || shape[2] != 2 {
+        return Err(PyValueError::new_err(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
+    }
+    let ny = shape[0];
+    let nx = shape[1];
+    if ny < 2 || nx < 2 {
+        return Err(PyValueError::new_err(
+            "display_grid must contain at least one cell",
+        ));
+    }
+    let disp_slice = disp_buf.as_slice();
+    let valid = maybe_detach(py, ny * nx * 2, || {
+        rs_compute_display_cell_valid(disp_slice, ny, nx)
+    })
+    .map_err(to_py_err)?;
+    let arr = PyArray1::from_vec(py, valid).reshape([ny - 1, nx - 1])?;
+    Ok(arr.unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (display_grid, cell_valid, x_origin, y_origin, dx, dy, points, include_jacobian=None))]
+#[allow(clippy::too_many_arguments)]
+fn sample_display_grid<'py>(
+    py: Python<'py>,
+    display_grid: &Bound<'py, PyAny>,
+    cell_valid: &Bound<'py, PyAny>,
+    x_origin: f64,
+    y_origin: f64,
+    dx: f64,
+    dy: f64,
+    points: &Bound<'py, PyAny>,
+    include_jacobian: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Py<PyArray2<f64>>, Py<PyAny>, Py<PyArray1<bool>>)> {
+    let inc_jac = match include_jacobian {
+        Some(obj) => obj.is_truthy()?,
+        None => false,
+    };
+
+    let disp_buf = F64Buffer::extract(py, display_grid)?;
+    let valid_buf = BoolBuffer::extract(py, cell_valid)?;
+    let pts_buf = F64Buffer::extract(py, points)?;
+
+    let disp_shape = disp_buf.shape();
+    let valid_shape = valid_buf.shape();
+    if disp_shape.len() != 3 || disp_shape[2] != 2 {
+        return Err(PyValueError::new_err(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
+    }
+    if valid_shape.len() != 2 {
+        return Err(PyValueError::new_err(
+            "cell_valid must be a 2D boolean array",
+        ));
+    }
+    let n_pts = validate_points_shape(pts_buf.shape())?;
+    let ny = disp_shape[0];
+    let nx = disp_shape[1];
+    if ny == 0 || nx == 0 || valid_shape[0] != ny - 1 || valid_shape[1] != nx - 1 {
+        return Err(PyValueError::new_err(
+            "cell_valid must have shape (ny-1, nx-1)",
+        ));
+    }
+
+    let disp_slice = disp_buf.as_slice();
+    let valid_slice = valid_buf.as_slice();
+    let pts_slice = pts_buf.as_slice();
+
+    let res = maybe_detach(py, n_pts * 4, || {
+        rs_sample_display_grid(
+            disp_slice,
+            ny,
+            nx,
+            valid_slice,
+            x_origin,
+            y_origin,
+            dx,
+            dy,
+            pts_slice,
+            inc_jac,
+        )
+    })
+    .map_err(to_py_err)?;
+
+    let out_pts = PyArray1::from_vec(py, res.display_points)
+        .reshape([n_pts, 2])?
+        .unbind();
+    let out_jac = match res.jacobians {
+        Some(jac) => PyArray1::from_vec(py, jac)
+            .reshape([n_pts, 2, 2])?
+            .into_any()
+            .unbind(),
+        None => py.None(),
+    };
+    let out_valid = PyArray1::from_vec(py, res.valid).unbind();
+    Ok((out_pts, out_jac, out_valid))
+}
+
+#[pyfunction]
+#[pyo3(signature = (mapped_points, spacing_frac))]
+fn thin_mapped_candidates<'py>(
+    py: Python<'py>,
+    mapped_points: &Bound<'py, PyAny>,
+    spacing_frac: f64,
+) -> PyResult<Py<PyArray1<isize>>> {
+    let pts_buf = F64Buffer::extract(py, mapped_points)?;
+    let shape = pts_buf.shape();
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(PyValueError::new_err("mapped_points must have shape (N, 2)"));
+    }
+    let pts_slice = pts_buf.as_slice();
+    let selected = maybe_detach(py, pts_slice.len(), || {
+        rs_thin_mapped_candidates(pts_slice, spacing_frac)
+    })
+    .map_err(to_py_err)?;
+    Ok(usize_vec_to_intp(py, selected))
+}
+
+#[pyfunction]
+#[pyo3(signature = (display_points, viewport_x0, viewport_y0, viewport_width, viewport_height, spacing_frac))]
+fn thin_display_candidates<'py>(
+    py: Python<'py>,
+    display_points: &Bound<'py, PyAny>,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    spacing_frac: f64,
+) -> PyResult<Py<PyArray1<isize>>> {
+    let pts_buf = F64Buffer::extract(py, display_points)?;
+    let shape = pts_buf.shape();
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(PyValueError::new_err(
+            "display_points must have shape (N, 2)",
+        ));
+    }
+    let pts_slice = pts_buf.as_slice();
+    let selected = maybe_detach(py, pts_slice.len(), || {
+        rs_thin_display_candidates(
+            pts_slice,
+            viewport_x0,
+            viewport_y0,
+            viewport_width,
+            viewport_height,
+            spacing_frac,
+        )
+    })
+    .map_err(to_py_err)?;
+    Ok(usize_vec_to_intp(py, selected))
+}
+
+#[pyfunction]
+#[pyo3(signature = (corners, mapped_corners, source_points, spacing_frac))]
+fn generate_cell_candidates<'py>(
+    py: Python<'py>,
+    corners: &Bound<'py, PyAny>,
+    mapped_corners: &Bound<'py, PyAny>,
+    source_points: &Bound<'py, PyAny>,
+    spacing_frac: f64,
+) -> PyResult<(Py<PyArray2<f64>>, Py<PyArray1<isize>>)> {
+    let corners_buf = F64Buffer::extract(py, corners)?;
+    let mapped_buf = F64Buffer::extract(py, mapped_corners)?;
+    let source_buf = F64Buffer::extract(py, source_points)?;
+
+    let c_shape = corners_buf.shape();
+    let m_shape = mapped_buf.shape();
+    let s_shape = source_buf.shape();
+
+    if c_shape.len() != 3 || c_shape[1] != 4 || c_shape[2] != 2 {
+        return Err(PyValueError::new_err("corners must have shape (N, 4, 2)"));
+    }
+    if m_shape.len() != 3 || m_shape[1] != 4 || m_shape[2] != 2 {
+        return Err(PyValueError::new_err(
+            "mapped_corners must have shape (N, 4, 2)",
+        ));
+    }
+    if s_shape.len() != 2 || s_shape[1] != 2 {
+        return Err(PyValueError::new_err("source_points must have shape (N, 2)"));
+    }
+    let n_cells = c_shape[0];
+    if m_shape[0] != n_cells || s_shape[0] != n_cells {
+        return Err(PyValueError::new_err(
+            "corners, mapped_corners, and source_points must share N",
+        ));
+    }
+
+    let c_slice = corners_buf.as_slice();
+    let m_slice = mapped_buf.as_slice();
+    let s_slice = source_buf.as_slice();
+    let res = maybe_detach(py, n_cells * 8, || {
+        rs_generate_cell_candidates(c_slice, m_slice, s_slice, spacing_frac)
+    })
+    .map_err(to_py_err)?;
+
+    let out_count = res.source_positions.len();
+    let out_pts = PyArray1::from_vec(py, res.candidate_points)
+        .reshape([out_count, 2])?
+        .unbind();
+    let out_pos = usize_vec_to_intp(py, res.source_positions);
+    Ok((out_pts, out_pos))
+}
+
+#[pyfunction]
+#[pyo3(signature = (display_curve, viewport_width=0.0, viewport_height=0.0))]
+fn validate_display_curve<'py>(
+    py: Python<'py>,
+    display_curve: &Bound<'py, PyAny>,
+    viewport_width: f64,
+    viewport_height: f64,
+) -> PyResult<bool> {
+    let curve_buf = F64Buffer::extract(py, display_curve)?;
+    let shape = curve_buf.shape();
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(PyValueError::new_err("display_curve must have shape (N, 2)"));
+    }
+    rs_validate_display_curve(curve_buf.as_slice(), viewport_width, viewport_height)
+        .map_err(to_py_err)
+}
+
+fn validate_arrow_batch_inputs<'py>(
+    py: Python<'py>,
+    display_points: &Bound<'py, PyAny>,
+    curve_offsets: &Bound<'py, PyAny>,
+    head_lengths_px: &Bound<'py, PyAny>,
+    head_widths_px: &Bound<'py, PyAny>,
+) -> PyResult<(F64Buffer<'py>, Vec<usize>, F64Buffer<'py>, F64Buffer<'py>)> {
+    let pts_buf = F64Buffer::extract(py, display_points)?;
+    let pts_shape = pts_buf.shape();
+    if pts_shape.len() != 2 || pts_shape[1] != 2 {
+        return Err(PyValueError::new_err(
+            "display_points must have shape (M, 2)",
+        ));
+    }
+    let offsets = extract_1d_usize_offsets(
+        py,
+        curve_offsets,
+        "curve_offsets must be a 1D array",
+        "curve_offsets must be monotonic and stay within display_points",
+    )?;
+    let lengths_buf = F64Buffer::extract(py, head_lengths_px)?;
+    let widths_buf = F64Buffer::extract(py, head_widths_px)?;
+    if lengths_buf.shape().len() != 1 || widths_buf.shape().len() != 1 {
+        return Err(PyValueError::new_err(
+            "head_lengths_px and head_widths_px must be 1D arrays",
+        ));
+    }
+    if lengths_buf.shape()[0] != widths_buf.shape()[0] {
+        return Err(PyValueError::new_err(
+            "head_lengths_px and head_widths_px must have the same length",
+        ));
+    }
+    if offsets.len() != lengths_buf.shape()[0] + 1 {
+        return Err(PyValueError::new_err(
+            "curve_offsets must have length len(head_lengths_px) + 1",
+        ));
+    }
+    Ok((pts_buf, offsets, lengths_buf, widths_buf))
+}
+
+#[pyfunction]
+#[pyo3(signature = (display_points, curve_offsets, head_lengths_px, head_widths_px))]
+fn build_open_arrow_segments<'py>(
+    py: Python<'py>,
+    display_points: &Bound<'py, PyAny>,
+    curve_offsets: &Bound<'py, PyAny>,
+    head_lengths_px: &Bound<'py, PyAny>,
+    head_widths_px: &Bound<'py, PyAny>,
+) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray1<isize>>)> {
+    let (pts_buf, offsets, lengths_buf, widths_buf) = validate_arrow_batch_inputs(
+        py,
+        display_points,
+        curve_offsets,
+        head_lengths_px,
+        head_widths_px,
+    )?;
+    let pts_slice = pts_buf.as_slice();
+    let l_slice = lengths_buf.as_slice();
+    let w_slice = widths_buf.as_slice();
+
+    let res = maybe_detach(py, pts_slice.len(), || {
+        rs_build_open_arrow_segments(pts_slice, &offsets, l_slice, w_slice)
+    })
+    .map_err(to_py_err)?;
+
+    let out_count = res.source_positions.len();
+    let verts = PyArray1::from_vec(py, res.vertices)
+        .reshape([out_count, 3, 2])?
+        .unbind();
+    let pos = usize_vec_to_intp(py, res.source_positions);
+    Ok((verts, pos))
+}
+
+#[pyfunction]
+#[pyo3(signature = (display_points, curve_offsets, head_lengths_px, head_widths_px))]
+fn build_filled_arrow_polygons<'py>(
+    py: Python<'py>,
+    display_points: &Bound<'py, PyAny>,
+    curve_offsets: &Bound<'py, PyAny>,
+    head_lengths_px: &Bound<'py, PyAny>,
+    head_widths_px: &Bound<'py, PyAny>,
+) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray1<isize>>)> {
+    let (pts_buf, offsets, lengths_buf, widths_buf) = validate_arrow_batch_inputs(
+        py,
+        display_points,
+        curve_offsets,
+        head_lengths_px,
+        head_widths_px,
+    )?;
+    let pts_slice = pts_buf.as_slice();
+    let l_slice = lengths_buf.as_slice();
+    let w_slice = widths_buf.as_slice();
+
+    let res = maybe_detach(py, pts_slice.len(), || {
+        rs_build_filled_arrow_polygons(pts_slice, &offsets, l_slice, w_slice)
+    })
+    .map_err(to_py_err)?;
+
+    let out_count = res.source_positions.len();
+    let verts = PyArray1::from_vec(py, res.vertices)
+        .reshape([out_count, 3, 2])?
+        .unbind();
+    let pos = usize_vec_to_intp(py, res.source_positions);
+    Ok((verts, pos))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    u,
+    v,
+    display_grid,
+    cell_valid,
+    x_origin,
+    y_origin,
+    dx,
+    dy,
+    centers,
+    target_lengths_px,
+    anchor,
+    step_px,
+    speed_scale,
+    viewport_x0,
+    viewport_y0,
+    viewport_x1,
+    viewport_y1
+))]
+#[allow(clippy::too_many_arguments)]
+fn trace_ncl_glyphs_batch<'py>(
+    py: Python<'py>,
+    u: &Bound<'py, PyAny>,
+    v: &Bound<'py, PyAny>,
+    display_grid: &Bound<'py, PyAny>,
+    cell_valid: &Bound<'py, PyAny>,
+    x_origin: f64,
+    y_origin: f64,
+    dx: f64,
+    dy: f64,
+    centers: &Bound<'py, PyAny>,
+    target_lengths_px: &Bound<'py, PyAny>,
+    anchor: &str,
+    step_px: f64,
+    speed_scale: f64,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_x1: f64,
+    viewport_y1: f64,
+) -> PyResult<(
+    Py<PyArray2<f64>>,
+    Py<PyArray2<f64>>,
+    Py<PyArray1<isize>>,
+    Py<PyArray1<isize>>,
+    usize,
+)> {
+    let parsed_anchor = TraceAnchor::parse(anchor).map_err(to_py_err)?;
+
+    let u_buf = F64Buffer::extract(py, u)?;
+    let v_buf = F64Buffer::extract(py, v)?;
+    let disp_buf = F64Buffer::extract(py, display_grid)?;
+    let valid_buf = BoolBuffer::extract(py, cell_valid)?;
+    let centers_buf = F64Buffer::extract(py, centers)?;
+    let lengths_buf = F64Buffer::extract(py, target_lengths_px)?;
+
+    let u_shape = u_buf.shape();
+    let v_shape = v_buf.shape();
+    let disp_shape = disp_buf.shape();
+    let valid_shape = valid_buf.shape();
+    let c_shape = centers_buf.shape();
+    let l_shape = lengths_buf.shape();
+
+    if u_shape.len() != 2 || v_shape.len() != 2 {
+        return Err(PyValueError::new_err("u and v must be 2D float64 arrays"));
+    }
+    if disp_shape.len() != 3 || disp_shape[2] != 2 {
+        return Err(PyValueError::new_err(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
+    }
+    if valid_shape.len() != 2 {
+        return Err(PyValueError::new_err(
+            "cell_valid must be a 2D boolean array",
+        ));
+    }
+    if c_shape.len() != 2 || c_shape[1] != 2 {
+        return Err(PyValueError::new_err("centers must have shape (M, 2)"));
+    }
+    if l_shape.len() != 1 || l_shape[0] != c_shape[0] {
+        return Err(PyValueError::new_err(
+            "target_lengths_px must have the same length as centers",
+        ));
+    }
+
+    let ny = u_shape[0];
+    let nx = u_shape[1];
+    if v_shape[0] != ny || v_shape[1] != nx {
+        return Err(PyValueError::new_err("u and v must share the same shape"));
+    }
+    if disp_shape[0] != ny || disp_shape[1] != nx {
+        return Err(PyValueError::new_err(
+            "display_grid must match the u/v grid shape",
+        ));
+    }
+    if ny >= 2 && nx >= 2 && (valid_shape[0] != ny - 1 || valid_shape[1] != nx - 1) {
+        return Err(PyValueError::new_err(
+            "cell_valid must have shape (ny-1, nx-1)",
+        ));
+    }
+
+    let n_centers = c_shape[0];
+    let u_slice = u_buf.as_slice();
+    let v_slice = v_buf.as_slice();
+    let disp_slice = disp_buf.as_slice();
+    let valid_slice = valid_buf.as_slice();
+    let c_slice = centers_buf.as_slice();
+    let l_slice = lengths_buf.as_slice();
+
+    let res = maybe_detach(py, n_centers.saturating_mul(512), || {
+        rs_trace_ncl_glyphs_batch(
+            u_slice,
+            v_slice,
+            disp_slice,
+            valid_slice,
+            ny,
+            nx,
+            x_origin,
+            y_origin,
+            dx,
+            dy,
+            c_slice,
+            l_slice,
+            parsed_anchor,
+            step_px,
+            speed_scale,
+            viewport_x0,
+            viewport_y0,
+            viewport_x1,
+            viewport_y1,
+        )
+    })
+    .map_err(to_py_err)?;
+
+    let total_pts = res.data_points.len() / 2;
+    let data_arr = PyArray1::from_vec(py, res.data_points)
+        .reshape([total_pts, 2])?
+        .unbind();
+    let disp_arr = PyArray1::from_vec(py, res.display_points)
+        .reshape([total_pts, 2])?
+        .unbind();
+    let offsets_arr = usize_vec_to_intp(py, res.curve_offsets);
+    let valid_idx_arr = usize_vec_to_intp(py, res.valid_indices);
+
+    Ok((
+        data_arr,
+        disp_arr,
+        offsets_arr,
+        valid_idx_arr,
+        res.truncated_count,
+    ))
+}
+
+pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let sub = PyModule::new(parent.py(), "nclcurly")?;
+    sub.add_function(wrap_pyfunction!(trace_ncl_direction, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(sample_grid_field, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(sample_grid_field_array, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(compute_display_cell_valid, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(sample_display_grid, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(thin_mapped_candidates, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(thin_display_candidates, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(generate_cell_candidates, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(validate_display_curve, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(build_open_arrow_segments, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(build_filled_arrow_polygons, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(trace_ncl_glyphs_batch, &sub)?)?;
+    parent.add_submodule(&sub)?;
+    Ok(())
+}

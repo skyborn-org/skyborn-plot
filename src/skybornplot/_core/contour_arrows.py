@@ -10,6 +10,9 @@ import numpy as np
 from matplotlib.collections import LineCollection, PolyCollection
 
 from ..contour_core import build_arrow_segments as _native_build_arrow_segments
+from ..contour_core import (
+    build_swept_arrow_segments as _native_build_swept_arrow_segments,
+)
 
 # Import C-accelerated functions
 from .contour_arrows_core import local_straightness_score as _local_straightness_score_c
@@ -517,7 +520,7 @@ def _add_contour_arrows(
             line_segments = [vertices]
             if arrow_style == "swept":
                 display_head_segments, display_head_metadata = (
-                    _build_arrow_segments_swept_python(
+                    _native_build_swept_arrow_segments(
                         display_vertices,
                         total_length,
                         arrow_count,
