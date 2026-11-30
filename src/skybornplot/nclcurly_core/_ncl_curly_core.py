@@ -1,0 +1,33 @@
+"""Python shim re-exporting pure-Rust ``nclcurly`` kernels from ``_plot_rs``."""
+
+from __future__ import annotations
+
+from .._plot_rs.nclcurly import (
+    build_filled_arrow_polygons,
+    build_open_arrow_segments,
+    compute_display_cell_valid,
+    generate_cell_candidates,
+    sample_display_grid,
+    sample_grid_field,
+    sample_grid_field_array,
+    thin_display_candidates,
+    thin_mapped_candidates,
+    trace_ncl_direction,
+    trace_ncl_glyphs_batch,
+    validate_display_curve,
+)
+
+__all__ = [
+    "build_filled_arrow_polygons",
+    "build_open_arrow_segments",
+    "compute_display_cell_valid",
+    "generate_cell_candidates",
+    "sample_display_grid",
+    "sample_grid_field",
+    "sample_grid_field_array",
+    "thin_display_candidates",
+    "thin_mapped_candidates",
+    "trace_ncl_direction",
+    "trace_ncl_glyphs_batch",
+    "validate_display_curve",
+]

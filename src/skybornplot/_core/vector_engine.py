@@ -740,6 +740,7 @@ def _curly_vector_ncl_impl(
     build_open_arrow_segments_batch_fn=None,
     build_filled_arrow_polygons_batch_fn=None,
     display_points_to_data_fn=None,
+    trace_ncl_glyphs_batch_fn=None,
     result_cls=None,
 ):
     grid = grid_cls(x, y, allow_non_uniform=allow_non_uniform_grid)
@@ -943,25 +944,57 @@ def _curly_vector_ncl_impl(
     filled_facecolors = []
     filled_edgecolors = []
 
-    for center, center_mag in selected_centers:
-        target_length_px = _curve_length_from_magnitude(center_mag, length_scale)
-        curve_result = build_ncl_curve_fn(
-            start_point=np.asarray(center, dtype=float),
-            total_length_px=target_length_px,
+    if (
+        trace_ncl_glyphs_batch_fn is not None
+        and native_trace_context is not None
+        and len(selected_centers) > 0
+    ):
+        centers_arr = np.asarray([center for center, _ in selected_centers], dtype=float)
+        target_lengths_arr = np.asarray(
+            [
+                _curve_length_from_magnitude(center_mag, length_scale)
+                for _, center_mag in selected_centers
+            ],
+            dtype=float,
+        )
+        valid_indices, traced_curves, traced_display_curves = trace_ncl_glyphs_batch_fn(
+            native_trace_context=native_trace_context,
+            centers=centers_arr,
+            target_lengths_px=target_lengths_arr,
             anchor=resolved_anchor,
-            grid=grid,
-            u=u,
-            v=v,
-            transform=transform,
             step_px=step_px,
             speed_scale=max_mag,
-            viewport=axes.bbox,
-            display_sampler=display_sampler,
-            native_trace_context=native_trace_context,
         )
-        if curve_result is None:
-            continue
-        curve, display_curve = curve_result
+        traced_entries = [
+            (selected_centers[idx][0], selected_centers[idx][1], curve, display_curve)
+            for idx, curve, display_curve in zip(
+                valid_indices, traced_curves, traced_display_curves
+            )
+        ]
+    else:
+        traced_entries = []
+        for center, center_mag in selected_centers:
+            target_length_px = _curve_length_from_magnitude(center_mag, length_scale)
+            curve_result = build_ncl_curve_fn(
+                start_point=np.asarray(center, dtype=float),
+                total_length_px=target_length_px,
+                anchor=resolved_anchor,
+                grid=grid,
+                u=u,
+                v=v,
+                transform=transform,
+                step_px=step_px,
+                speed_scale=max_mag,
+                viewport=axes.bbox,
+                display_sampler=display_sampler,
+                native_trace_context=native_trace_context,
+            )
+            if curve_result is None:
+                continue
+            curve, display_curve = curve_result
+            traced_entries.append((center, center_mag, curve, display_curve))
+
+    for center, center_mag, curve, display_curve in traced_entries:
         if len(curve) < 2:
             continue
 

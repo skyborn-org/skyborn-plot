@@ -1,4 +1,4 @@
-"""Compiled C helpers for Skyborn NCL-like curly-vector tracing.
+"""Compiled Rust helpers for Skyborn NCL-like curly-vector tracing.
 
 Author: Qianye Su <suqianye2000@gmail.com>
 Copyright (c) 2025-2026 Qianye Su
@@ -16,6 +16,7 @@ from ._ncl_curly_core import (
     thin_display_candidates,
     thin_mapped_candidates,
     trace_ncl_direction,
+    trace_ncl_glyphs_batch,
     validate_display_curve,
 )
 
@@ -26,6 +27,7 @@ __all__ = [
     "generate_cell_candidates",
     "sample_display_grid",
     "trace_ncl_direction",
+    "trace_ncl_glyphs_batch",
     "sample_grid_field",
     "sample_grid_field_array",
     "thin_display_candidates",

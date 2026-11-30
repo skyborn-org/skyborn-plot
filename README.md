@@ -1,6 +1,6 @@
 # skyborn-plot (`skybornplot`)
 
-High-performance, NCL-style atmospheric & climate visualization toolkit for Matplotlib and Cartopy, powered by pure C99 native kernels.
+High-performance, NCL-style atmospheric & climate visualization toolkit for Matplotlib and Cartopy, powered by Pure-Rust native kernels.
 
 Part of the [**Skyborn** (`skyborn-org`)](https://github.com/skyborn-org) ecosystem.
 

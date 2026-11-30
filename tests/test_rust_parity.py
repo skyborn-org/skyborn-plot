@@ -1,0 +1,508 @@
+"""Parity tests comparing Pure-Rust ``skybornplot._plot_rs`` against v0.1.0 C oracle."""
+
+from __future__ import annotations
+
+import importlib.util
+import sysconfig
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from skybornplot._core import contour_arrows_core as rs_contour_arrows
+from skybornplot._core.contour_arrows import (
+    _build_arrow_segments_swept_python,
+    _segment_total_length,
+)
+from skybornplot._core.native import (
+    _call_native_trace_ncl_direction_with_display,
+    _call_native_validate_display_curve,
+)
+from skybornplot._core.thinning import _NCLNativeTraceContext
+from skybornplot._core.vector_engine import Grid, _build_ncl_curve
+from skybornplot.contour_core import _contour_core as rs_contour
+from skybornplot.nclcurly_core import _ncl_curly_core as rs_nclcurly
+
+ORACLE_ROOT = Path(
+    "/Users/suqianye/Python/envs/skyborn/lib/python3.14/site-packages/skybornplot"
+)
+
+
+def _load_c_oracle(rel_dir: str, module_name: str):
+    ext_suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+    candidate = ORACLE_ROOT / rel_dir / f"{module_name}{ext_suffix}"
+    if not candidate.exists():
+        pytest.skip(f"v0.1.0 C oracle not present at {candidate}")
+    spec = importlib.util.spec_from_file_location(module_name, str(candidate))
+    if spec is None or spec.loader is None:
+        pytest.skip(f"Unable to load C oracle spec from {candidate}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _make_sample_grid_and_fields():
+    ny, nx = 24, 32
+    xs = np.linspace(-20.0, 40.0, nx)
+    ys = np.linspace(-15.0, 30.0, ny)
+    xx, yy = np.meshgrid(xs, ys, indexing="xy")
+    u = 6.0 * np.cos(0.08 * yy) + 1.5 * np.sin(0.05 * xx)
+    v = 4.0 * np.sin(0.07 * xx) - 1.2 * np.cos(0.04 * yy)
+    # Linear-plus-mild-warp display coordinates (600x400 px)
+    dx_px = 600.0 * (xx - xs[0]) / (xs[-1] - xs[0]) + 4.0 * np.sin(0.05 * yy) + 50.0
+    dy_px = 400.0 * (yy - ys[0]) / (ys[-1] - ys[0]) + 3.0 * np.cos(0.05 * xx) + 40.0
+    display_grid = np.stack([dx_px, dy_px], axis=-1)
+    return xs, ys, u, v, display_grid
+
+
+def test_nclcurly_11_functions_parity_against_c_oracle():
+    c_mod = _load_c_oracle("nclcurly_core", "_ncl_curly_core")
+    xs, ys, u, v, display_grid = _make_sample_grid_and_fields()
+    x_origin = float(xs[0])
+    y_origin = float(ys[0])
+    dx = float(xs[1] - xs[0])
+    dy = float(ys[1] - ys[0])
+
+    # 1. sample_grid_field
+    for px, py in [(-5.0, 2.0), (12.3, -4.1), (40.0, 30.0), (-99.0, 0.0)]:
+        c_val = c_mod.sample_grid_field(u, x_origin, y_origin, dx, dy, px, py)
+        r_val = rs_nclcurly.sample_grid_field(u, x_origin, y_origin, dx, dy, px, py)
+        if c_val is None:
+            assert r_val is None
+        else:
+            assert r_val == pytest.approx(c_val, rel=1e-14, abs=1e-14)
+
+    # 2. sample_grid_field_array
+    pts = np.array(
+        [[-10.0, 0.0], [5.5, 11.2], [39.0, 29.0], [100.0, 100.0]], dtype=float
+    )
+    c_arr = c_mod.sample_grid_field_array(u, x_origin, y_origin, dx, dy, pts)
+    r_arr = rs_nclcurly.sample_grid_field_array(u, x_origin, y_origin, dx, dy, pts)
+    np.testing.assert_allclose(r_arr, c_arr, rtol=1e-14, atol=1e-14, equal_nan=True)
+
+    c_1d = c_mod.sample_grid_field_array(
+        u, x_origin, y_origin, dx, dy, np.array([5.5, 11.2])
+    )
+    r_1d = rs_nclcurly.sample_grid_field_array(
+        u, x_origin, y_origin, dx, dy, np.array([5.5, 11.2])
+    )
+    np.testing.assert_allclose(r_1d, c_1d, rtol=1e-14, atol=1e-14)
+
+    # 3. compute_display_cell_valid
+    disp_nan = display_grid.copy()
+    disp_nan[3, 4, 0] = np.nan
+    c_valid = c_mod.compute_display_cell_valid(disp_nan)
+    r_valid = rs_nclcurly.compute_display_cell_valid(disp_nan)
+    np.testing.assert_array_equal(r_valid, c_valid)
+
+    # 4. sample_display_grid (with & without jacobian)
+    c_dpts, c_jac, c_v = c_mod.sample_display_grid(
+        disp_nan, c_valid, x_origin, y_origin, dx, dy, pts, include_jacobian=True
+    )
+    r_dpts, r_jac, r_v = rs_nclcurly.sample_display_grid(
+        disp_nan, r_valid, x_origin, y_origin, dx, dy, pts, include_jacobian=True
+    )
+    np.testing.assert_array_equal(r_v, c_v)
+    np.testing.assert_allclose(r_dpts, c_dpts, rtol=1e-13, atol=1e-13, equal_nan=True)
+    np.testing.assert_allclose(r_jac, c_jac, rtol=1e-13, atol=1e-13, equal_nan=True)
+
+    c_dpts2, c_jac2, c_v2 = c_mod.sample_display_grid(
+        disp_nan, c_valid, x_origin, y_origin, dx, dy, pts, include_jacobian=False
+    )
+    r_dpts2, r_jac2, r_v2 = rs_nclcurly.sample_display_grid(
+        disp_nan, r_valid, x_origin, y_origin, dx, dy, pts, include_jacobian=False
+    )
+    assert c_jac2 is None and r_jac2 is None
+    np.testing.assert_array_equal(r_v2, c_v2)
+    np.testing.assert_allclose(r_dpts2, c_dpts2, rtol=1e-13, atol=1e-13, equal_nan=True)
+
+    # 5. thin_mapped_candidates
+    rng = np.random.default_rng(42)
+    mapped_pts = rng.uniform(0.0, 1.0, size=(500, 2))
+    mapped_pts[5] = [np.nan, 0.2]
+    mapped_pts[17] = [0.5, np.inf]
+    c_thin = c_mod.thin_mapped_candidates(mapped_pts, 0.05)
+    r_thin = rs_nclcurly.thin_mapped_candidates(mapped_pts, 0.05)
+    np.testing.assert_array_equal(r_thin, c_thin)
+
+    # 6. thin_display_candidates
+    disp_pts = rng.uniform(40.0, 620.0, size=(500, 2))
+    c_dthin = c_mod.thin_display_candidates(disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04)
+    r_dthin = rs_nclcurly.thin_display_candidates(
+        disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04
+    )
+    np.testing.assert_array_equal(r_dthin, c_dthin)
+
+    # 7. generate_cell_candidates
+    corners = np.array(
+        [
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            [[2.0, 1.0], [3.0, 1.0], [3.0, 2.0], [2.0, 2.0]],
+        ],
+        dtype=float,
+    )
+    mapped_corners = np.array(
+        [
+            [[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1]],
+            [[0.2, 0.1], [np.nan, 0.1], [0.3, 0.2], [0.2, 0.2]],
+        ],
+        dtype=float,
+    )
+    src_pts = np.array([[0.5, 0.5], [2.5, 1.5]], dtype=float)
+    c_cands, c_pos = c_mod.generate_cell_candidates(
+        corners, mapped_corners, src_pts, 0.03
+    )
+    r_cands, r_pos = rs_nclcurly.generate_cell_candidates(
+        corners, mapped_corners, src_pts, 0.03
+    )
+    np.testing.assert_allclose(r_cands, c_cands, rtol=1e-14, atol=1e-14)
+    np.testing.assert_array_equal(r_pos, c_pos)
+
+    # 8 & 9. trace_ncl_direction + validate_display_curve
+    cell_valid = rs_nclcurly.compute_display_cell_valid(display_grid)
+    c_curve, c_disp = c_mod.trace_ncl_direction(
+        u=u,
+        v=v,
+        display_grid=display_grid,
+        cell_valid=cell_valid,
+        x_origin=x_origin,
+        y_origin=y_origin,
+        dx=dx,
+        dy=dy,
+        start_x=5.0,
+        start_y=4.0,
+        max_length_px=45.0,
+        direction_sign=1.0,
+        step_px=3.0,
+        speed_scale=8.0,
+        viewport_x0=50.0,
+        viewport_y0=40.0,
+        viewport_x1=650.0,
+        viewport_y1=440.0,
+        max_steps=512,
+        return_display=True,
+    )
+    r_curve, r_disp = rs_nclcurly.trace_ncl_direction(
+        u=u,
+        v=v,
+        display_grid=display_grid,
+        cell_valid=cell_valid,
+        x_origin=x_origin,
+        y_origin=y_origin,
+        dx=dx,
+        dy=dy,
+        start_x=5.0,
+        start_y=4.0,
+        max_length_px=45.0,
+        direction_sign=1.0,
+        step_px=3.0,
+        speed_scale=8.0,
+        viewport_x0=50.0,
+        viewport_y0=40.0,
+        viewport_x1=650.0,
+        viewport_y1=440.0,
+        max_steps=512,
+        return_display=True,
+    )
+    np.testing.assert_allclose(r_curve, c_curve, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(r_disp, c_disp, rtol=1e-13, atol=1e-13)
+
+    assert rs_nclcurly.validate_display_curve(
+        r_disp, 600.0, 400.0
+    ) == c_mod.validate_display_curve(c_disp, 600.0, 400.0)
+
+    # 10 & 11. build_open_arrow_segments + build_filled_arrow_polygons
+    curve2 = c_disp[: max(2, len(c_disp) // 2)]
+    packed = np.vstack([c_disp, curve2])
+    offsets = np.array([0, len(c_disp), len(c_disp) + len(curve2)], dtype=np.intp)
+    hlen = np.array([10.0, 8.0], dtype=float)
+    hwid = np.array([6.0, 5.0], dtype=float)
+
+    c_open_segs, c_open_src = c_mod.build_open_arrow_segments(
+        packed, offsets, hlen, hwid
+    )
+    r_open_segs, r_open_src = rs_nclcurly.build_open_arrow_segments(
+        packed, offsets, hlen, hwid
+    )
+    np.testing.assert_allclose(r_open_segs, c_open_segs, rtol=1e-14, atol=1e-14)
+    np.testing.assert_array_equal(r_open_src, c_open_src)
+
+    c_fill_poly, c_fill_src = c_mod.build_filled_arrow_polygons(
+        packed, offsets, hlen, hwid
+    )
+    r_fill_poly, r_fill_src = rs_nclcurly.build_filled_arrow_polygons(
+        packed, offsets, hlen, hwid
+    )
+    np.testing.assert_allclose(r_fill_poly, c_fill_poly, rtol=1e-14, atol=1e-14)
+    np.testing.assert_array_equal(r_fill_src, c_fill_src)
+
+
+def test_contour_arrows_4_functions_parity_against_c_oracle():
+    c_mod = _load_c_oracle("_core", "contour_arrows_core")
+    theta = np.linspace(0.0, 1.5 * np.pi, 80, dtype=np.float64)
+    verts = np.column_stack([20.0 * np.cos(theta), 20.0 * np.sin(theta)])
+    total_len = _segment_total_length(verts)
+
+    for dist in [0.0, 5.5, total_len * 0.5, total_len + 10.0]:
+        c_pt = c_mod.point_at_distance(verts, dist)
+        r_pt = rs_contour_arrows.point_at_distance(verts, dist)
+        np.testing.assert_allclose(r_pt, c_pt, rtol=1e-14, atol=1e-14)
+
+        c_tan = c_mod.local_tangent_at_distance(verts, dist, total_len, 2.5)
+        r_tan = rs_contour_arrows.local_tangent_at_distance(verts, dist, total_len, 2.5)
+        np.testing.assert_allclose(r_tan, c_tan, rtol=1e-14, atol=1e-14)
+
+        c_score = c_mod.local_straightness_score(verts, dist, 6.0)
+        r_score = rs_contour_arrows.local_straightness_score(verts, dist, 6.0)
+        assert r_score == pytest.approx(c_score, rel=1e-14, abs=1e-14)
+
+    for spacing_override in [None, 18.0]:
+        c_dists = c_mod.select_arrow_end_distances(
+            verts, total_len, 4, 6.0, spacing_override
+        )
+        r_dists = rs_contour_arrows.select_arrow_end_distances(
+            verts, total_len, 4, 6.0, spacing_override
+        )
+        np.testing.assert_allclose(r_dists, c_dists, rtol=1e-14, atol=1e-14)
+
+
+def test_contour_build_arrow_segments_parity_against_c_oracle():
+    c_mod = _load_c_oracle("contour_core", "_contour_core")
+    theta = np.linspace(0.0, 2.0 * np.pi, 100, dtype=np.float64)
+    verts = np.column_stack([100.0 * np.cos(theta), 100.0 * np.sin(theta)])
+
+    for count in [1, 3, 5]:
+        c_heads, c_meta = c_mod.build_arrow_segments(verts, count, 12.0, 0.45)
+        r_heads, r_meta = rs_contour.build_arrow_segments(verts, count, 12.0, 0.45)
+        np.testing.assert_allclose(r_heads, c_heads, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(r_meta, c_meta, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("anchor", ["center", "tail", "head"])
+def test_trace_ncl_glyphs_batch_matches_single_curve_loop(anchor):
+    xs, ys, u, v, display_grid = _make_sample_grid_and_fields()
+    grid = Grid(xs, ys)
+    cell_valid = rs_nclcurly.compute_display_cell_valid(display_grid)
+    vx0, vy0, vx1, vy1 = 50.0, 40.0, 650.0, 440.0
+    vw, vh = vx1 - vx0, vy1 - vy0
+
+    class _DummySampler:
+        def __init__(self, dg, cv):
+            self.display_grid = dg
+            self.cell_valid = cv
+
+    class _DummyViewport:
+        x0 = vx0
+        y0 = vy0
+        x1 = vx1
+        y1 = vy1
+        width = vw
+        height = vh
+
+    ctx = _NCLNativeTraceContext(
+        grid=grid,
+        u=u,
+        v=v,
+        viewport=_DummyViewport(),
+        display_sampler=_DummySampler(display_grid, cell_valid),
+    )
+
+    centers = np.array(
+        [
+            [-10.0, -5.0],
+            [0.0, 0.0],
+            [12.5, 8.0],
+            [25.0, 15.0],
+            [35.0, 25.0],
+            [-19.5, -14.5],
+        ],
+        dtype=float,
+    )
+    target_lengths = np.array([25.0, 35.0, 45.0, 30.0, 20.0, 15.0], dtype=float)
+    step_px = 2.5
+    speed_scale = 8.0
+
+    def _trace_dir(
+        start_point,
+        max_length_px,
+        direction_sign,
+        grid,
+        u,
+        v,
+        transform,
+        step_px,
+        speed_scale,
+        viewport,
+        display_sampler=None,
+        native_trace_context=None,
+    ):
+        del grid, u, v, transform, viewport, display_sampler
+        return _call_native_trace_ncl_direction_with_display(
+            rs_nclcurly.trace_ncl_direction,
+            native_trace_context,
+            start_point,
+            max_length_px,
+            direction_sign,
+            step_px,
+            speed_scale,
+        )
+
+    def _trace_curve(
+        start_point,
+        total_length_px,
+        anchor,
+        grid,
+        u,
+        v,
+        transform,
+        step_px,
+        speed_scale,
+        viewport,
+        display_sampler=None,
+        native_trace_context=None,
+    ):
+        if total_length_px <= 0:
+            return None
+        if anchor == "center":
+            bwd = _trace_dir(
+                start_point,
+                total_length_px / 2.0,
+                -1.0,
+                grid,
+                u,
+                v,
+                transform,
+                step_px,
+                speed_scale,
+                viewport,
+                display_sampler,
+                native_trace_context,
+            )
+            fwd = _trace_dir(
+                start_point,
+                total_length_px / 2.0,
+                1.0,
+                grid,
+                u,
+                v,
+                transform,
+                step_px,
+                speed_scale,
+                viewport,
+                display_sampler,
+                native_trace_context,
+            )
+            if bwd is None and fwd is None:
+                return None
+            if bwd is None:
+                return fwd
+            if fwd is None:
+                return bwd[0][::-1], bwd[1][::-1]
+            return np.vstack([bwd[0][::-1], fwd[0][1:]]), np.vstack(
+                [bwd[1][::-1], fwd[1][1:]]
+            )
+        if anchor == "tail":
+            return _trace_dir(
+                start_point,
+                total_length_px,
+                1.0,
+                grid,
+                u,
+                v,
+                transform,
+                step_px,
+                speed_scale,
+                viewport,
+                display_sampler,
+                native_trace_context,
+            )
+        bwd = _trace_dir(
+            start_point,
+            total_length_px,
+            -1.0,
+            grid,
+            u,
+            v,
+            transform,
+            step_px,
+            speed_scale,
+            viewport,
+            display_sampler,
+            native_trace_context,
+        )
+        if bwd is None:
+            return None
+        return bwd[0][::-1], bwd[1][::-1]
+
+    expected = []
+    for idx in range(len(centers)):
+        built = _build_ncl_curve(
+            start_point=centers[idx],
+            total_length_px=target_lengths[idx],
+            anchor=anchor,
+            grid=grid,
+            u=u,
+            v=v,
+            transform=None,
+            step_px=step_px,
+            speed_scale=speed_scale,
+            viewport=_DummyViewport(),
+            native_trace_context=ctx,
+            trace_ncl_curve_fn=_trace_curve,
+            evaluate_ncl_display_curve_fn=lambda curve, transform, viewport=None, display_curve=None: (
+                (display_curve, False)
+                if display_curve is not None
+                and len(curve) >= 2
+                and _call_native_validate_display_curve(
+                    rs_nclcurly.validate_display_curve, display_curve, viewport
+                )
+                else (None, False)
+            ),
+        )
+        if built is not None and len(built[0]) >= 2:
+            expected.append((idx, built[0], built[1]))
+
+    data_pts, disp_pts, offsets, valid_indices, _ = rs_nclcurly.trace_ncl_glyphs_batch(
+        u=u,
+        v=v,
+        display_grid=display_grid,
+        cell_valid=cell_valid,
+        x_origin=float(xs[0]),
+        y_origin=float(ys[0]),
+        dx=float(xs[1] - xs[0]),
+        dy=float(ys[1] - ys[0]),
+        centers=centers,
+        target_lengths_px=target_lengths,
+        anchor=anchor,
+        step_px=step_px,
+        speed_scale=speed_scale,
+        viewport_x0=vx0,
+        viewport_y0=vy0,
+        viewport_x1=vx1,
+        viewport_y1=vy1,
+    )
+
+    assert [int(i) for i in valid_indices] == [item[0] for item in expected]
+    for pos, (_, exp_curve, exp_disp) in enumerate(expected):
+        s, e = int(offsets[pos]), int(offsets[pos + 1])
+        np.testing.assert_allclose(data_pts[s:e], exp_curve, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(disp_pts[s:e], exp_disp, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("min_spacing", [None, 25.0])
+@pytest.mark.parametrize("arrow_count", [1, 3, 5])
+def test_build_swept_arrow_segments_matches_python_reference(
+    arrow_count, min_spacing
+):
+    theta = np.linspace(0.0, 1.75 * np.pi, 90, dtype=np.float64)
+    verts = np.column_stack([120.0 * np.cos(theta), 90.0 * np.sin(theta)])
+    total_len = _segment_total_length(verts)
+
+    py_heads, py_meta = _build_arrow_segments_swept_python(
+        verts, total_len, arrow_count, 12.0, 0.45, 22.5, min_spacing
+    )
+    rs_heads, rs_meta = rs_contour.build_swept_arrow_segments(
+        verts, total_len, arrow_count, 12.0, 0.45, 22.5, min_spacing
+    )
+    np.testing.assert_allclose(rs_heads, py_heads, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(rs_meta, py_meta, rtol=1e-13, atol=1e-13)

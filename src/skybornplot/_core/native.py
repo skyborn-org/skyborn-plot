@@ -301,3 +301,63 @@ def _call_native_validate_display_curve(native_validator, display_curve, viewpor
             viewport_height=float(viewport.height) if viewport is not None else 0.0,
         )
     )
+
+
+def _call_native_trace_ncl_glyphs_batch(
+    native_batch_tracer,
+    native_trace_context,
+    centers,
+    target_lengths_px,
+    anchor,
+    step_px,
+    speed_scale,
+):
+    """Trace all selected curly-vector glyphs in a single Rayon-parallel native batch."""
+    if native_trace_context is None:
+        return [], [], []
+
+    centers_arr = np.asarray(centers, dtype=float)
+    if centers_arr.ndim != 2 or centers_arr.shape[0] == 0:
+        return [], [], []
+
+    lengths_arr = np.asarray(target_lengths_px, dtype=float)
+    data_points, display_points, curve_offsets, valid_indices, truncated_count = (
+        native_batch_tracer(
+            u=native_trace_context.u,
+            v=native_trace_context.v,
+            display_grid=native_trace_context.display_grid,
+            cell_valid=native_trace_context.cell_valid,
+            x_origin=native_trace_context.x_origin,
+            y_origin=native_trace_context.y_origin,
+            dx=native_trace_context.dx,
+            dy=native_trace_context.dy,
+            centers=centers_arr,
+            target_lengths_px=lengths_arr,
+            anchor=str(anchor),
+            step_px=float(step_px),
+            speed_scale=float(speed_scale),
+            viewport_x0=native_trace_context.viewport_x0,
+            viewport_y0=native_trace_context.viewport_y0,
+            viewport_x1=native_trace_context.viewport_x1,
+            viewport_y1=native_trace_context.viewport_y1,
+        )
+    )
+
+    if int(truncated_count) > 0:
+        warnings.warn(
+            "curly-vector tracing reached max_steps before the requested "
+            "display length; the returned curve is truncated",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+    n_valid = len(valid_indices)
+    curves = [
+        data_points[int(curve_offsets[i]) : int(curve_offsets[i + 1])]
+        for i in range(n_valid)
+    ]
+    display_curves = [
+        display_points[int(curve_offsets[i]) : int(curve_offsets[i + 1])]
+        for i in range(n_valid)
+    ]
+    return [int(idx) for idx in valid_indices], curves, display_curves
