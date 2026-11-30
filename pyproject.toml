@@ -63,7 +63,7 @@ dev = [
 module-name = "skybornplot._plot_rs"
 manifest-path = "rust/skybornplot-py/Cargo.toml"
 python-source = "src"
-exclude = ["c_ref/**", "tools/**", "rust/target/**", "target/**"]
+exclude = ["legacy/**", "tools/**", "benchmarks/**", "rust/target/**", "target/**", "assets/**"]
 
 [tool.black]
 line-length = 88
