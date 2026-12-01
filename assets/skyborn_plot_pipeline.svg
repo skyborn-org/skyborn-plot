@@ -4,7 +4,7 @@
   <rect x="0" y="0" width="880" height="528" fill="#ffffff"/>
   <rect x="16" y="10" width="848" height="48" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
   <text x="30" y="31" font-family="Arial, Helvetica, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a">Pure-Rust Curly-Vector &amp; Contour Kernel Architecture</text>
-  <text x="30" y="48" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#475569">skybornplot (v0.2.0) · Zero-copy PyO3 bridge (_plot_rs) + Rayon-parallel display-space kernels (skybornplot-core)</text>
+  <text x="30" y="48" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#475569">skybornplot · Zero-copy PyO3 bridge (_plot_rs) + Rayon-parallel display-space kernels (skybornplot-core)</text>
   <rect x="16" y="68" width="416" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
   <rect x="16" y="68" width="6" height="86" rx="3" fill="#1D4E89"/>
   <rect x="32.0" y="78.0" width="124.0" height="20.0" rx="10.0" fill="#e0f2fe" stroke="#2E86AB" stroke-width="0.9"/>
@@ -32,7 +32,7 @@
   <polygon points="656.0,174.0 652.0,167.0 660.0,167.0" fill="#2E86AB"/>
   <rect x="16" y="174" width="848" height="48" rx="9" fill="#ecfdf5" stroke="#1B9E77" stroke-width="1.1"/>
   <rect x="28.0" y="188.0" width="122.0" height="20.0" rx="10.0" fill="#ffffff" stroke="#1B9E77" stroke-width="0.9"/>
-  <text x="89.0" y="201.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1B9E77">PyO3 0.30 BRIDGE</text>
+  <text x="89.0" y="201.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1B9E77">PyO3 BRIDGE</text>
   <text x="162" y="196" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">skybornplot._plot_rs (rust/skybornplot-py)</text>
   <text x="162" y="212" font-family="Arial, Helvetica, sans-serif" font-size="10.4" fill="#334155">Zero-copy F64Buffer / BoolBuffer C-contiguous slices · GIL release (py.detach ≥ 2,048 elems)</text>
   <rect x="664.0" y="187.0" width="76.0" height="22.0" rx="5" fill="#ffffff" stroke="#1B9E77" stroke-width="0.9"/>
@@ -45,7 +45,7 @@
   <polygon points="745.0,242.0 741.0,235.0 749.0,235.0" fill="#D95F02"/>
   <rect x="16" y="242" width="620" height="164" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
   <text x="30" y="263" font-family="Arial, Helvetica, sans-serif" font-size="12.6" font-weight="700" fill="#0f172a">Curly-Vector &amp; Stippling Kernels (skybornplot-core::ncl_curly)</text>
-  <text x="624" y="263" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#1D4E89">Rayon 1.12 multithreaded</text>
+  <text x="624" y="263" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#1D4E89">Rayon multithreaded</text>
   <rect x="28.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#1D4E89" stroke-width="1.15"/>
   <circle cx="43.0" cy="292.0" r="8.5" fill="#1D4E89"/>
   <text x="43.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff">1</text>

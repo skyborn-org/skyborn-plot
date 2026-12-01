@@ -5,6 +5,12 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/skyborn-plot/"><img src="https://img.shields.io/pypi/v/skyborn-plot" alt="PyPI version"/></a>
+  <a href="https://pypi.org/project/skyborn-plot/"><img src="https://img.shields.io/pypi/pyversions/skyborn-plot" alt="Python versions"/></a>
+  <a href="https://github.com/skyborn-org/skyborn-plot/blob/main/LICENSE"><img src="https://img.shields.io/github/license/skyborn-org/skyborn-plot" alt="License"/></a>
+</p>
+
+<p align="center">
   Part of the <a href="https://github.com/skyborn-org"><strong>Skyborn</strong> (<code>skyborn-org</code>)</a> ecosystem.
 </p>
 
@@ -12,11 +18,11 @@
 
 ## Why `skyborn-plot`?
 
-- **Pure-Rust `_plot_rs` Core (v0.2.0)**: Unified PyO3 native extension (`rust/skybornplot-core` + `rust/skybornplot-py`) backed by `rayon` multithreading, with zero C, Cython, or Fortran runtime dependencies.
+- **Pure-Rust `_plot_rs` Core**: Unified PyO3 native extension (`rust/skybornplot-core` + `rust/skybornplot-py`) backed by `rayon` multithreading, with zero C, Cython, or Fortran runtime dependencies.
 - **Zero-Copy C-Order Buffers &amp; GIL Release**: Borrows contiguous `float64`/`bool` slices directly across the PyO3 boundary and automatically releases the Python GIL (`py.detach`) for workloads with `>= 2,048` elements.
 - **Cross-Subplot `ref_length_px` &amp; `plt.quiver` Compatibility**: Calibrate vector glyph lengths in absolute display pixels across panels of different widths or aspect ratios, with automatic `CurlyVectorKey` synchronization and `plt.quiver`-style aliases (`ax=`, `c=`, `linewidths=`, `facecolors=`, `edgecolors=`, `pivot=`, `vmin`/`vmax`).
 - **Swept &amp; Straight Contour Arrowheads**: `O(log N)` cumulative arc-length `PathProfile` queries, local straightness scoring, and label-avoiding placement via `arrow_contour` and `arrow_contour_clabel`.
-- **Broad Platform &amp; Python Support**: Python 3.9–3.15 (`cp39`–`cp315`) and NumPy 1.24–2.x, with prebuilt wheels for Linux (`manylinux2014_x86_64`), macOS (`arm64` &amp; `x86_64`), and Windows (`win_amd64`).
+- **Broad Platform &amp; Python Support**: **Python 3.9+** and NumPy, with prebuilt wheels for Linux (`manylinux2014_x86_64`), macOS (`arm64` &amp; `x86_64`), and Windows (`win_amd64`).
 
 ---
 
@@ -34,25 +40,11 @@
 
 ---
 
-## Pure-Rust (`v0.2.0`) vs. Legacy C / Python (`v0.1.0`) Benchmarks
+## Pure-Rust vs. Legacy C / Python Benchmarks
 
-All benchmarks below were measured on Apple Silicon (`Apple M5`, `arm64`, 10 CPU, 32 GB RAM; `skyborn-plot==0.2.0` on Python 3.13.18 vs. `skyborn-plot==0.1.0` on Python 3.12.16; `numpy==2.5.5`, `matplotlib==3.11.2`).
+<p align="center"><img src="assets/skyborn_plot_benchmark.svg" alt="skyborn-plot Pure-Rust vs. Legacy Benchmarks" width="880"/></p>
 
-<p align="center"><img src="assets/skyborn_plot_benchmark.svg" alt="skyborn-plot v0.2.0 Pure-Rust vs. v0.1.0 Legacy Benchmarks" width="880"/></p>
-
-| Benchmark | `v0.2.0` Median | `v0.1.0` Median | Speedup | Numerical Parity |
-| :--- | :---: | :---: | :---: | :--- |
-| `contour.build_arrow_segments` (200 paths) | **0.0105 ms** | 0.2594 ms | **24.80×** | `0.0` max diff |
-| `trace_ncl_glyphs_batch` (400 glyphs vs. Py loop) | **0.43 ms** | 2.57 ms | **5.92×** | `≤ 2.8e-14` px |
-| `thin_display_candidates` (5,000 pts) | **0.61 ms** | 1.61 ms | **2.63×** | Exact index match |
-| `curly_vector` Agg E2E (`73×144`) | **39.02 ms** | 56.99 ms | **1.46×** | Full Matplotlib render |
-| `curly_vector` Agg E2E (`36×72`) | **42.53 ms** | 55.98 ms | **1.32×** | Full Matplotlib render |
-| `curly_vector` Agg E2E (`181×360`) | **40.68 ms** | 52.17 ms | **1.28×** | Full Matplotlib render |
-| `build_filled_arrow_polygons` (300 curves) | **0.0193 ms** | 0.0223 ms | **1.15×** | `≤ 3.4e-13` px |
-| `sample_display_grid` (5,000 pts + J) | 0.055 ms | 0.046 ms | 0.83× *(sub-0.06 ms)* | `≤ 1.1e-13` px |
-| `build_open_arrow_segments` (300 curves) | 0.021 ms | 0.013 ms | 0.61× *(sub-0.03 ms)* | `≤ 2.3e-13` px |
-| `contour.build_swept_arrow_segments` (200 paths) | **0.0093 ms** | *(new in v0.2)* | — | p95 `0.0095 ms` |
-| `ref_length_px` 2-panel Agg (`36×72`) | **66.84 ms** | *(new in v0.2)* | — | Exact `[24.0, 24.0] px` |
+*Measured on Apple Silicon (`Apple M5`, `arm64`, 10 CPU, 32 GB RAM) comparing Pure-Rust `_plot_rs` against legacy C/Python kernels and full Matplotlib `Agg` rendering (`24.80×` contour arrows, `5.92×` 400-glyph Rust batch vs Python loop, `2.63×` candidate thinning, and `1.46×` end-to-end `curly_vector` Agg draw).*
 
 ---
 
