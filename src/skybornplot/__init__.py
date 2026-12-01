@@ -8,6 +8,7 @@ Created: 2026-03-01 14:58:56
 from __future__ import annotations
 
 import importlib
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 import sys
 import types
 from typing import TYPE_CHECKING, Any
@@ -24,7 +25,13 @@ if TYPE_CHECKING:
     from .scatter import scatter
     from .vector import curly_vector, curly_vector_key
 
-__version__ = "0.2.0"
+try:
+    __version__ = _pkg_version("skyborn-plot")
+except PackageNotFoundError:  # pragma: no cover
+    try:
+        from ._plot_rs import __version__
+    except ImportError:
+        __version__ = "0.0.0+unknown"
 
 __all__ = [
     "__version__",
