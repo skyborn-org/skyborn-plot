@@ -5,16 +5,24 @@ Copyright (c) 2025-2026 Qianye Su
 Created: 2026-03-01 14:58:56
 """
 
-from .contour import arrow_contour, arrow_contour_clabel, shadow_contourf
-from .plotting import (
-    GradientFillBetween,
-    add_centered_axes,
-    add_equal_axes,
-    createFigure,
-    gradient_fill_between,
-)
-from .scatter import scatter
-from .vector import curly_vector, curly_vector_key
+from __future__ import annotations
+
+import importlib
+import sys
+import types
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .contour import arrow_contour, arrow_contour_clabel, shadow_contourf
+    from .plotting import (
+        GradientFillBetween,
+        add_centered_axes,
+        add_equal_axes,
+        createFigure,
+        gradient_fill_between,
+    )
+    from .scatter import scatter
+    from .vector import curly_vector, curly_vector_key
 
 __version__ = "0.2.0"
 
@@ -32,3 +40,46 @@ __all__ = [
     "scatter",
     "shadow_contourf",
 ]
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "GradientFillBetween": (".plotting", "GradientFillBetween"),
+    "add_equal_axes": (".plotting", "add_equal_axes"),
+    "add_centered_axes": (".plotting", "add_centered_axes"),
+    "arrow_contour": (".contour", "arrow_contour"),
+    "arrow_contour_clabel": (".contour", "arrow_contour_clabel"),
+    "createFigure": (".plotting", "createFigure"),
+    "curly_vector": (".vector", "curly_vector"),
+    "curly_vector_key": (".vector", "curly_vector_key"),
+    "gradient_fill_between": (".plotting", "gradient_fill_between"),
+    "scatter": (".scatter", "scatter"),
+    "shadow_contourf": (".contour", "shadow_contourf"),
+}
+
+
+class _SkybornPlotModule(types.ModuleType):
+    """Package module type preserving exported callables across submodule imports."""
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Prevent `import skybornplot.scatter` from shadowing the exported
+        # `scatter` function in `__all__` with the submodule object.
+        if name in _LAZY_EXPORTS and isinstance(value, types.ModuleType):
+            return
+        super().__setattr__(name, value)
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    module = importlib.import_module(module_name, __name__)
+    value = getattr(module, attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
+
+sys.modules[__name__].__class__ = _SkybornPlotModule

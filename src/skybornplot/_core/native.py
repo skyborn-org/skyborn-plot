@@ -7,8 +7,47 @@ import warnings
 
 import numpy as np
 
+from .._plot_rs.nclcurly import (
+    build_filled_arrow_polygons as _rs_build_filled_arrow_polygons,
+)
+from .._plot_rs.nclcurly import (
+    build_open_arrow_segments as _rs_build_open_arrow_segments,
+)
+from .._plot_rs.nclcurly import (
+    generate_cell_candidates as _rs_generate_cell_candidates,
+)
+from .._plot_rs.nclcurly import sample_grid_field as _rs_sample_grid_field
+from .._plot_rs.nclcurly import (
+    sample_grid_field_array as _rs_sample_grid_field_array,
+)
+from .._plot_rs.nclcurly import (
+    thin_display_candidates as _rs_thin_display_candidates,
+)
+from .._plot_rs.nclcurly import (
+    thin_mapped_candidates as _rs_thin_mapped_candidates,
+)
+from .._plot_rs.nclcurly import trace_ncl_direction as _rs_trace_ncl_direction
+from .._plot_rs.nclcurly import (
+    trace_ncl_glyphs_batch as _rs_trace_ncl_glyphs_batch,
+)
+from .._plot_rs.nclcurly import (
+    validate_display_curve as _rs_validate_display_curve,
+)
+
 _MIN_ACCEPTED_TRACE_STEP_PX = 0.2
 _MAX_NATIVE_TRACE_STEPS = 4096
+
+
+def _as_f64(arr):
+    if isinstance(arr, np.ndarray) and arr.dtype == np.float64:
+        return arr
+    return np.asarray(arr, dtype=np.float64)
+
+
+def _as_intp(arr):
+    if isinstance(arr, np.ndarray) and arr.dtype == np.intp:
+        return arr
+    return np.asarray(arr, dtype=np.intp)
 
 
 def _trace_step_budget(max_length_px):
@@ -26,11 +65,22 @@ def _trace_step_budget(max_length_px):
 
 def _native_field_array(field):
     if np.ma.isMaskedArray(field):
-        return np.asarray(np.ma.filled(field, np.nan), dtype=float)
-    return np.asarray(field, dtype=float)
+        return np.asarray(np.ma.filled(field, np.nan), dtype=np.float64)
+    return _as_f64(field)
 
 
 def _call_native_sample_grid_field(native_sampler, grid, field, xd, yd):
+    if native_sampler is _rs_sample_grid_field:
+        return _rs_sample_grid_field(
+            _native_field_array(field),
+            float(grid.x_origin),
+            float(grid.y_origin),
+            float(grid.dx),
+            float(grid.dy),
+            float(xd),
+            float(yd),
+        )
+
     value = native_sampler(
         field=_native_field_array(field),
         x_origin=float(grid.x_origin),
@@ -54,6 +104,19 @@ def _call_native_sample_grid_field_array(
     points,
     expected_shape,
 ):
+    if native_sampler is _rs_sample_grid_field_array:
+        sampled = _rs_sample_grid_field_array(
+            _native_field_array(field),
+            float(grid.x_origin),
+            float(grid.y_origin),
+            float(grid.dx),
+            float(grid.dy),
+            _as_f64(points),
+        )
+        if sampled.shape != tuple(expected_shape):
+            return None
+        return sampled
+
     sampled = native_sampler(
         field=_native_field_array(field),
         x_origin=float(grid.x_origin),
@@ -77,6 +140,12 @@ def _call_native_thin_ncl_mapped_candidates(
     mapped_points,
     spacing_frac,
 ):
+    if native_thinner is _rs_thin_mapped_candidates:
+        return _rs_thin_mapped_candidates(
+            _as_f64(mapped_points),
+            float(spacing_frac),
+        ).tolist()
+
     selected = native_thinner(
         mapped_points=np.asarray(mapped_points, dtype=float),
         spacing_frac=float(spacing_frac),
@@ -92,6 +161,16 @@ def _call_native_thin_ncl_display_candidates(
     viewport,
     spacing_frac,
 ):
+    if native_thinner is _rs_thin_display_candidates:
+        return _rs_thin_display_candidates(
+            _as_f64(display_points),
+            float(viewport.x0),
+            float(viewport.y0),
+            float(viewport.width),
+            float(viewport.height),
+            float(spacing_frac),
+        ).tolist()
+
     selected = native_thinner(
         display_points=np.asarray(display_points, dtype=float),
         viewport_x0=float(viewport.x0),
@@ -112,6 +191,14 @@ def _call_native_generate_cell_candidates(
     source_points,
     spacing_fraction,
 ):
+    if native_generator is _rs_generate_cell_candidates:
+        return _rs_generate_cell_candidates(
+            _as_f64(corners),
+            _as_f64(mapped_corners),
+            _as_f64(source_points),
+            float(spacing_fraction),
+        )
+
     generated = native_generator(
         corners=np.asarray(corners, dtype=float),
         mapped_corners=np.asarray(mapped_corners, dtype=float),
@@ -133,6 +220,13 @@ def _call_native_build_open_arrow_segments(
     head_widths_px,
 ):
     """Build compact batched open-arrow display polylines ``(K, 3, 2)`` through the native kernel."""
+    if native_builder is _rs_build_open_arrow_segments:
+        return _rs_build_open_arrow_segments(
+            _as_f64(display_points),
+            _as_intp(curve_offsets),
+            _as_f64(head_lengths_px),
+            _as_f64(head_widths_px),
+        )
 
     segments, source_positions = native_builder(
         display_points=np.asarray(display_points, dtype=float),
@@ -157,6 +251,13 @@ def _call_native_build_filled_arrow_polygons(
     head_widths_px,
 ):
     """Build compact batched filled-arrow polygons through the native kernel."""
+    if native_builder is _rs_build_filled_arrow_polygons:
+        return _rs_build_filled_arrow_polygons(
+            _as_f64(display_points),
+            _as_intp(curve_offsets),
+            _as_f64(head_lengths_px),
+            _as_f64(head_widths_px),
+        )
 
     polygons, source_positions = native_builder(
         display_points=np.asarray(display_points, dtype=float),
@@ -184,6 +285,40 @@ def _call_native_trace_ncl_direction(
 ):
     if native_trace_context is None:
         return None
+
+    if native_tracer is _rs_trace_ncl_direction:
+        max_steps = _trace_step_budget(max_length_px)
+        curve = _rs_trace_ncl_direction(
+            native_trace_context.u,
+            native_trace_context.v,
+            native_trace_context.display_grid,
+            native_trace_context.cell_valid,
+            native_trace_context.x_origin,
+            native_trace_context.y_origin,
+            native_trace_context.dx,
+            native_trace_context.dy,
+            float(start_point[0]),
+            float(start_point[1]),
+            float(max_length_px),
+            float(direction_sign),
+            float(step_px),
+            float(speed_scale),
+            native_trace_context.viewport_x0,
+            native_trace_context.viewport_y0,
+            native_trace_context.viewport_x1,
+            native_trace_context.viewport_y1,
+            max_steps,
+        )
+        if curve is None:
+            return None
+        if curve.shape[0] == max_steps + 1:
+            warnings.warn(
+                "curly-vector tracing reached max_steps; the returned curve may "
+                "be truncated",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+        return curve if curve.shape[0] >= 2 else None
 
     trace_kwargs = _trace_kwargs(
         native_trace_context,
@@ -254,6 +389,48 @@ def _call_native_trace_ncl_direction_with_display(
     if native_trace_context is None:
         return None
 
+    if native_tracer is _rs_trace_ncl_direction:
+        max_steps = _trace_step_budget(max_length_px)
+        traced = _rs_trace_ncl_direction(
+            native_trace_context.u,
+            native_trace_context.v,
+            native_trace_context.display_grid,
+            native_trace_context.cell_valid,
+            native_trace_context.x_origin,
+            native_trace_context.y_origin,
+            native_trace_context.dx,
+            native_trace_context.dy,
+            float(start_point[0]),
+            float(start_point[1]),
+            float(max_length_px),
+            float(direction_sign),
+            float(step_px),
+            float(speed_scale),
+            native_trace_context.viewport_x0,
+            native_trace_context.viewport_y0,
+            native_trace_context.viewport_x1,
+            native_trace_context.viewport_y1,
+            max_steps,
+            True,
+        )
+        if traced is None:
+            return None
+        curve, display_curve = traced
+        if curve.shape[0] < 2:
+            return None
+        if curve.shape[0] == max_steps + 1:
+            travelled_px = np.linalg.norm(
+                np.diff(display_curve, axis=0), axis=1
+            ).sum()
+            if travelled_px + 1e-6 < float(max_length_px):
+                warnings.warn(
+                    "curly-vector tracing reached max_steps before the requested "
+                    "display length; the returned curve is truncated",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+        return curve, display_curve
+
     trace_kwargs = _trace_kwargs(
         native_trace_context,
         start_point,
@@ -294,6 +471,13 @@ def _call_native_trace_ncl_direction_with_display(
 
 
 def _call_native_validate_display_curve(native_validator, display_curve, viewport):
+    if native_validator is _rs_validate_display_curve:
+        return _rs_validate_display_curve(
+            _as_f64(display_curve),
+            float(viewport.width) if viewport is not None else 0.0,
+            float(viewport.height) if viewport is not None else 0.0,
+        )
+
     return bool(
         native_validator(
             display_curve=np.asarray(display_curve, dtype=float),
@@ -315,6 +499,52 @@ def _call_native_trace_ncl_glyphs_batch(
     """Trace all selected curly-vector glyphs in a single Rayon-parallel native batch."""
     if native_trace_context is None:
         return [], [], []
+
+    if native_batch_tracer is _rs_trace_ncl_glyphs_batch:
+        centers_arr = _as_f64(centers)
+        if centers_arr.ndim != 2 or centers_arr.shape[0] == 0:
+            return [], [], []
+
+        data_points, display_points, curve_offsets, valid_indices, truncated_count = (
+            _rs_trace_ncl_glyphs_batch(
+                native_trace_context.u,
+                native_trace_context.v,
+                native_trace_context.display_grid,
+                native_trace_context.cell_valid,
+                native_trace_context.x_origin,
+                native_trace_context.y_origin,
+                native_trace_context.dx,
+                native_trace_context.dy,
+                centers_arr,
+                _as_f64(target_lengths_px),
+                str(anchor),
+                float(step_px),
+                float(speed_scale),
+                native_trace_context.viewport_x0,
+                native_trace_context.viewport_y0,
+                native_trace_context.viewport_x1,
+                native_trace_context.viewport_y1,
+            )
+        )
+
+        if truncated_count > 0:
+            warnings.warn(
+                "curly-vector tracing reached max_steps before the requested "
+                "display length; the returned curve is truncated",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+
+        offsets = curve_offsets.tolist()
+        valid_list = valid_indices.tolist()
+        n_valid = len(valid_list)
+        curves = [
+            data_points[offsets[i] : offsets[i + 1]] for i in range(n_valid)
+        ]
+        display_curves = [
+            display_points[offsets[i] : offsets[i + 1]] for i in range(n_valid)
+        ]
+        return valid_list, curves, display_curves
 
     centers_arr = np.asarray(centers, dtype=float)
     if centers_arr.ndim != 2 or centers_arr.shape[0] == 0:

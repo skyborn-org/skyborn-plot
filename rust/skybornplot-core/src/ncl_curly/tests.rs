@@ -1,0 +1,659 @@
+use super::trace::{reverse_xy_in_place, trace_step_budget};
+use super::*;
+
+fn make_uniform_flow_fixture(
+    ny: usize,
+    nx: usize,
+    u_fn: impl Fn(f64, f64) -> (f64, f64),
+    map_fn: impl Fn(f64, f64) -> (f64, f64),
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<bool>) {
+    let mut u = Vec::with_capacity(ny * nx);
+    let mut v = Vec::with_capacity(ny * nx);
+    let mut display_grid = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let x = ix as f64;
+            let y = iy as f64;
+            let (ux, vy) = u_fn(x, y);
+            let (dx, dy) = map_fn(x, y);
+            u.push(ux);
+            v.push(vy);
+            display_grid.push(dx);
+            display_grid.push(dy);
+        }
+    }
+    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+    (u, v, display_grid, cell_valid)
+}
+
+#[test]
+fn test_sample_grid_field_and_array_parity() {
+    let ny = 4;
+    let nx = 5;
+    let mut field = vec![0.0; ny * nx];
+    for iy in 0..ny {
+        for ix in 0..nx {
+            field[iy * nx + ix] = (ix as f64) * 2.0 + (iy as f64) * 10.0;
+        }
+    }
+    field[2 * nx + 3] = f64::NAN;
+
+    // Interior point: (1.5, 0.5) => x=1.5*2 + y=0.5*10 = 8.0
+    let s = sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 1.5, 0.5).unwrap();
+    assert!((s.unwrap() - 8.0).abs() < 1e-12);
+
+    // Right-top boundary point: (4.0, 3.0) => 4*2 + 3*10 = 38.0
+    let edge = sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 4.0, 3.0).unwrap();
+    assert!((edge.unwrap() - 38.0).abs() < 1e-12);
+
+    // Out of bounds and NaN-touching cell
+    assert!(sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, -0.1, 0.5)
+        .unwrap()
+        .is_none());
+    assert!(sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 2.5, 1.5)
+        .unwrap()
+        .is_none());
+
+    // Large batch exercises Rayon parallel path and matches scalar calls
+    let mut pts = Vec::with_capacity(2500 * 2);
+    for i in 0..2500 {
+        let t = i as f64 / 2499.0;
+        pts.push(-0.2 + t * 4.4);
+        pts.push(-0.2 + t * 3.4);
+    }
+    let arr = sample_grid_field_array(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, &pts).unwrap();
+    assert_eq!(arr.len(), 2500);
+    for i in 0..2500 {
+        let expected =
+            sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, pts[i * 2], pts[i * 2 + 1])
+                .unwrap();
+        match expected {
+            Some(val) => assert!((arr[i] - val).abs() < 1e-14),
+            None => assert!(arr[i].is_nan()),
+        }
+    }
+}
+
+#[test]
+fn test_compute_display_cell_valid_seam_and_nan() {
+    let ny = 4;
+    let nx = 5;
+    let mut display_grid = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            // Inject a huge antimeridian seam jump at ix >= 3
+            let px = if ix >= 3 {
+                (ix as f64) * 10.0 + 500.0
+            } else {
+                (ix as f64) * 10.0
+            };
+            let py = (iy as f64) * 10.0;
+            display_grid.push(px);
+            display_grid.push(py);
+        }
+    }
+    // Inject a NaN at (iy=0, ix=0)
+    display_grid[0] = f64::NAN;
+
+    let valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+    assert_eq!(valid.len(), (ny - 1) * (nx - 1));
+    // (0, 0) touches NaN
+    assert!(!valid[0]);
+    // (1, 0) is clean
+    assert!(valid[1 * (nx - 1)]);
+    // (iy, 2) spans ix=2 -> ix=3 seam jump
+    for iy in 0..(ny - 1) {
+        assert!(!valid[iy * (nx - 1) + 2]);
+        assert!(valid[iy * (nx - 1) + 3]);
+    }
+}
+
+#[test]
+fn test_sample_display_grid_jacobian_and_parallel() {
+    let ny = 4;
+    let nx = 4;
+    let mut display_grid = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            // Linear affine map: dx = 100 + 20*x + 5*y, dy = 50 - 3*x + 15*y
+            let x = ix as f64 * 2.0;
+            let y = iy as f64 * 3.0;
+            display_grid.push(100.0 + 20.0 * x + 5.0 * y);
+            display_grid.push(50.0 - 3.0 * x + 15.0 * y);
+        }
+    }
+    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+
+    let mut pts = Vec::with_capacity(2200 * 2);
+    for i in 0..2200 {
+        let f = i as f64 / 2199.0;
+        pts.push(0.5 + f * 5.0);
+        pts.push(0.5 + f * 8.0);
+    }
+    pts[0] = -1.0; // out of bounds
+
+    let res = sample_display_grid(
+        &display_grid,
+        ny,
+        nx,
+        &cell_valid,
+        0.0,
+        0.0,
+        2.0,
+        3.0,
+        &pts,
+        true,
+    )
+    .unwrap();
+    assert!(!res.valid[0]);
+    assert!(res.display_points[0].is_nan());
+    let jacs = res.jacobians.as_ref().unwrap();
+    assert!(jacs[0].is_nan());
+
+    for i in 1..2200 {
+        assert!(res.valid[i]);
+        let x = pts[i * 2];
+        let y = pts[i * 2 + 1];
+        assert!((res.display_points[i * 2] - (100.0 + 20.0 * x + 5.0 * y)).abs() < 1e-11);
+        assert!((res.display_points[i * 2 + 1] - (50.0 - 3.0 * x + 15.0 * y)).abs() < 1e-11);
+        assert!((jacs[i * 4] - 20.0).abs() < 1e-11);
+        assert!((jacs[i * 4 + 1] - 5.0).abs() < 1e-11);
+        assert!((jacs[i * 4 + 2] - (-3.0)).abs() < 1e-11);
+        assert!((jacs[i * 4 + 3] - 15.0).abs() < 1e-11);
+    }
+}
+
+#[test]
+fn test_thin_candidates_exact_scan_order_parity() {
+    // Deterministic pseudo-random cloud plus NaNs and exact duplicates
+    let mut pts = Vec::new();
+    let mut seed: u64 = 0x1234_5678_9ABC_DEF0;
+    for i in 0..500 {
+        if i == 7 || i == 111 {
+            pts.push(f64::NAN);
+            pts.push(0.5);
+            continue;
+        }
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let x = ((seed >> 33) as f64) / ((1u64 << 31) as f64);
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let y = ((seed >> 33) as f64) / ((1u64 << 31) as f64);
+        pts.push(x);
+        pts.push(y);
+    }
+
+    let spacing = 0.08;
+    let selected = thin_mapped_candidates(&pts, spacing).unwrap();
+
+    // Brute-force O(N^2) reference oracle in exact scan order
+    let n = pts.len() / 2;
+    let mut culled = vec![false; n];
+    let mut oracle = Vec::new();
+    let spacing_sq = spacing * spacing;
+    for i in 0..n {
+        if culled[i] || !pts[i * 2].is_finite() || !pts[i * 2 + 1].is_finite() {
+            continue;
+        }
+        oracle.push(i);
+        for j in (i + 1)..n {
+            if culled[j] || !pts[j * 2].is_finite() || !pts[j * 2 + 1].is_finite() {
+                continue;
+            }
+            let dx = pts[i * 2] - pts[j * 2];
+            let dy = pts[i * 2 + 1] - pts[j * 2 + 1];
+            if dx * dx + dy * dy < spacing_sq {
+                culled[j] = true;
+            }
+        }
+    }
+    assert_eq!(selected, oracle);
+
+    // Verify thin_display_candidates viewport normalization matches thin_mapped_candidates
+    let disp: Vec<f64> = pts
+        .chunks_exact(2)
+        .flat_map(|p| [10.0 + p[0] * 200.0, 20.0 + p[1] * 100.0])
+        .collect();
+    let selected_disp =
+        thin_display_candidates(&disp, 10.0, 20.0, 200.0, 100.0, spacing).unwrap();
+    assert_eq!(selected_disp, oracle);
+}
+
+#[test]
+fn test_generate_cell_candidates_parity() {
+    let corners = vec![
+        0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, // cell 0
+        2.0, 0.0, 3.0, 0.0, 3.0, 1.0, 2.0, 1.0, // cell 1 (invalid mapped)
+    ];
+    let mapped_corners = vec![
+        0.0, 0.0, 0.05, 0.0, 0.05, 0.02, 0.0, 0.02, // ceil(0.05/0.03)=2, ceil(0.02/0.03)=1
+        0.1, 0.0, f64::NAN, 0.0, 0.2, 0.1, 0.1, 0.1, // invalid corner
+    ];
+    let source_points = vec![0.5, 0.5, 2.5, 0.5];
+    let res = generate_cell_candidates(&corners, &mapped_corners, &source_points, 0.03).unwrap();
+    assert_eq!(res.source_positions, vec![0, 0, 1]);
+    assert!((res.candidate_points[0] - 0.25).abs() < 1e-12);
+    assert!((res.candidate_points[1] - 0.5).abs() < 1e-12);
+    assert!((res.candidate_points[2] - 0.75).abs() < 1e-12);
+    assert!((res.candidate_points[3] - 0.5).abs() < 1e-12);
+    assert!((res.candidate_points[4] - 2.5).abs() < 1e-12);
+    assert!((res.candidate_points[5] - 0.5).abs() < 1e-12);
+}
+
+#[test]
+fn test_validate_display_curve_thresholds() {
+    // Straight horizontal line
+    let straight = vec![0.0, 0.0, 10.0, 0.0, 20.0, 0.0];
+    assert!(validate_display_curve(&straight, 100.0, 100.0).unwrap());
+
+    // Jump exceeding 0.35 * viewport_diag
+    let jumped = vec![0.0, 0.0, 60.0, 0.0];
+    assert!(!validate_display_curve(&jumped, 100.0, 100.0).unwrap());
+
+    // Sharp turn > 52 degrees
+    let sharp = vec![0.0, 0.0, 10.0, 0.0, 10.0, 10.0];
+    assert!(!validate_display_curve(&sharp, 500.0, 500.0).unwrap());
+
+    // S-curve with sign change and total_turn > 70 deg
+    let s_curve = vec![
+        0.0, 0.0, 10.0, 0.0, 17.0, 7.0, 27.0, 7.0,
+    ];
+    assert!(!validate_display_curve(&s_curve, 500.0, 500.0).unwrap());
+}
+
+#[test]
+fn test_arrow_geometry_builders() {
+    let display_points = vec![
+        0.0, 0.0, 10.0, 0.0, 20.0, 0.0, // curve 0: horizontal right
+        0.0, 0.0, // curve 1: too short (1 point)
+        5.0, 5.0, 5.0, 15.0, // curve 2: vertical up
+    ];
+    let curve_offsets = vec![0, 3, 4, 6];
+    let head_lengths = vec![4.0, 4.0, 6.0];
+    let head_widths = vec![2.0, 2.0, 4.0];
+
+    let open = build_open_arrow_segments(
+        &display_points,
+        &curve_offsets,
+        &head_lengths,
+        &head_widths,
+    )
+    .unwrap();
+    assert_eq!(open.source_positions, vec![0, 2]);
+    // Curve 0 open head: base at (16, 0), normal=(0, 1) -> left=(16, 1), tip=(20, 0), right=(16, -1)
+    assert!((open.vertices[0] - 16.0).abs() < 1e-12);
+    assert!((open.vertices[1] - 1.0).abs() < 1e-12);
+    assert!((open.vertices[2] - 20.0).abs() < 1e-12);
+    assert!((open.vertices[3] - 0.0).abs() < 1e-12);
+    assert!((open.vertices[4] - 16.0).abs() < 1e-12);
+    assert!((open.vertices[5] - (-1.0)).abs() < 1e-12);
+
+    let filled = build_filled_arrow_polygons(
+        &display_points,
+        &curve_offsets,
+        &head_lengths,
+        &head_widths,
+    )
+    .unwrap();
+    assert_eq!(filled.source_positions, vec![0, 2]);
+    // Curve 0 filled head: tip=(20, 0), left=(16, 1), right=(16, -1)
+    assert!((filled.vertices[0] - 20.0).abs() < 1e-12);
+    assert!((filled.vertices[1] - 0.0).abs() < 1e-12);
+    assert!((filled.vertices[2] - 16.0).abs() < 1e-12);
+    assert!((filled.vertices[3] - 1.0).abs() < 1e-12);
+    assert!((filled.vertices[4] - 16.0).abs() < 1e-12);
+    assert!((filled.vertices[5] - (-1.0)).abs() < 1e-12);
+}
+
+#[test]
+fn test_trace_ncl_direction_and_batch_parity() {
+    let ny = 15;
+    let nx = 15;
+    // Rotational vortex around (7, 7) mapped to display [0..1400, 0..1400]
+    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
+        ny,
+        nx,
+        |x, y| (-(y - 7.0), x - 7.0),
+        |x, y| (x * 100.0, y * 100.0),
+    );
+
+    let single = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        7.0,
+        3.0,
+        30.0,
+        1.0,
+        3.0,
+        10.0,
+        0.0,
+        0.0,
+        1400.0,
+        1400.0,
+        512,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    let n_pts = single.curve.len() / 2;
+    assert!(n_pts >= 4);
+    assert_eq!(single.display_curve.as_ref().unwrap().len(), single.curve.len());
+
+    // Batch trace 16 centers across all three anchor modes and verify exact match with sequential single-branch calls
+    let mut centers = Vec::new();
+    let mut lengths = Vec::new();
+    for iy in 2..6 {
+        for ix in 2..6 {
+            centers.push(ix as f64 * 2.0);
+            centers.push(iy as f64 * 2.0);
+            lengths.push(28.0);
+        }
+    }
+    // Add one out-of-bounds center to verify valid_indices preserves alignment
+    centers.push(99.0);
+    centers.push(99.0);
+    lengths.push(28.0);
+
+    for anchor in [TraceAnchor::Center, TraceAnchor::Tail, TraceAnchor::Head] {
+        let batch = trace_ncl_glyphs_batch(
+            &u,
+            &v,
+            &display_grid,
+            &cell_valid,
+            ny,
+            nx,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            &centers,
+            &lengths,
+            anchor,
+            3.0,
+            10.0,
+            0.0,
+            0.0,
+            1400.0,
+            1400.0,
+        )
+        .unwrap();
+
+        assert!(!batch.valid_indices.is_empty());
+        assert!(!batch.valid_indices.contains(&16));
+        assert_eq!(batch.curve_offsets.len(), batch.valid_indices.len() + 1);
+        assert_eq!(
+            *batch.curve_offsets.last().unwrap() * 2,
+            batch.data_points.len()
+        );
+        assert_eq!(batch.display_points.len(), batch.data_points.len());
+
+        // Check exact stitch parity against trace_ncl_direction for the first valid glyph
+        let first_idx = batch.valid_indices[0];
+        let sx = centers[first_idx * 2];
+        let sy = centers[first_idx * 2 + 1];
+        let start = batch.curve_offsets[0] * 2;
+        let end = batch.curve_offsets[1] * 2;
+        let got_curve = &batch.data_points[start..end];
+
+        match anchor {
+            TraceAnchor::Tail => {
+                let fwd = trace_ncl_direction(
+                    &u,
+                    &v,
+                    &display_grid,
+                    &cell_valid,
+                    ny,
+                    nx,
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    sx,
+                    sy,
+                    lengths[first_idx],
+                    1.0,
+                    3.0,
+                    10.0,
+                    0.0,
+                    0.0,
+                    1400.0,
+                    1400.0,
+                    trace_step_budget(lengths[first_idx]),
+                    true,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(got_curve, fwd.curve.as_slice());
+            }
+            TraceAnchor::Head => {
+                let mut bwd = trace_ncl_direction(
+                    &u,
+                    &v,
+                    &display_grid,
+                    &cell_valid,
+                    ny,
+                    nx,
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    sx,
+                    sy,
+                    lengths[first_idx],
+                    -1.0,
+                    3.0,
+                    10.0,
+                    0.0,
+                    0.0,
+                    1400.0,
+                    1400.0,
+                    trace_step_budget(lengths[first_idx]),
+                    true,
+                )
+                .unwrap()
+                .unwrap();
+                reverse_xy_in_place(&mut bwd.curve);
+                assert_eq!(got_curve, bwd.curve.as_slice());
+            }
+            TraceAnchor::Center => {
+                // Seed center point must appear along the stitched curve
+                let has_seed = got_curve
+                    .chunks_exact(2)
+                    .any(|p| (p[0] - sx).abs() < 1e-12 && (p[1] - sy).abs() < 1e-12);
+                assert!(has_seed);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_trace_ncl_glyphs_batch_truncation_count() {
+    let ny = 10;
+    let nx = 10;
+    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
+        ny,
+        nx,
+        |_x, _y| (1.0, 0.0),
+        |x, y| (x * 1000.0, y * 1000.0),
+    );
+    // With 1/3 backward correction, steady-state net step is ~(2/3)*step_px.
+    // Using step_px=0.36 gives net step ~0.24 > 0.2, so 4096 steps reach ~983 px < 2000.0.
+    let batch = trace_ncl_glyphs_batch(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        &[0.5, 4.5],
+        &[2000.0],
+        TraceAnchor::Tail,
+        0.36,
+        1.0,
+        0.0,
+        0.0,
+        9000.0,
+        9000.0,
+    )
+    .unwrap();
+    assert!(batch.truncated_count >= 1);
+    assert_eq!(batch.valid_indices, vec![0]);
+    assert_eq!(batch.curve_offsets[1], 4097);
+}
+
+#[test]
+fn test_trace_viewport_clipping_and_edge_cases() {
+    let ny = 6;
+    let nx = 6;
+    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
+        ny,
+        nx,
+        |_x, _y| (1.0, 0.0),
+        |x, y| (x * 100.0, y * 100.0),
+    );
+    // Viewport right boundary at x=250.0, starting at x=2.0 (display 200.0)
+    let clipped = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        2.0,
+        2.0,
+        200.0,
+        1.0,
+        20.0,
+        1.0,
+        0.0,
+        0.0,
+        250.0,
+        500.0,
+        512,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    let disp = clipped.display_curve.unwrap();
+    let last_x = disp[disp.len() - 2];
+    assert!((last_x - 250.0).abs() < 1e-11);
+
+    // 1xN grid returns None gracefully
+    let tiny = trace_ncl_direction(
+        &[1.0, 1.0],
+        &[0.0, 0.0],
+        &[0.0, 0.0, 1.0, 0.0],
+        &[],
+        1,
+        2,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.5,
+        0.0,
+        10.0,
+        1.0,
+        2.0,
+        1.0,
+        0.0,
+        0.0,
+        10.0,
+        10.0,
+        64,
+        false,
+    )
+    .unwrap();
+    assert!(tiny.is_none());
+}
+
+#[test]
+fn test_parallel_thresholds_thin_cells_valid_and_arrows() {
+    // 1) compute_display_cell_valid above PARALLEL_CELL_VALID_THRESHOLD (70x70 = 4761 cells)
+    let ny = 70;
+    let nx = 70;
+    let mut display_grid = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            display_grid.push(ix as f64 * 5.0);
+            display_grid.push(iy as f64 * 5.0);
+        }
+    }
+    let valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+    assert_eq!(valid.len(), (ny - 1) * (nx - 1));
+    assert!(valid.iter().all(|&v| v));
+
+    // 2) thin_mapped_candidates above PARALLEL_THIN_THRESHOLD (17000 points)
+    let n_thin = 17_000usize;
+    let mut pts = Vec::with_capacity(n_thin * 2);
+    let mut seed: u64 = 0xCAFE_BABE_1234_5678;
+    for _ in 0..n_thin {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let x = ((seed >> 33) as f64) / ((1u64 << 31) as f64);
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let y = ((seed >> 33) as f64) / ((1u64 << 31) as f64);
+        pts.push(x);
+        pts.push(y);
+    }
+    let selected = thin_mapped_candidates(&pts, 0.04).unwrap();
+    assert!(!selected.is_empty());
+    // Verify all selected pairs respect spacing >= 0.04 and remain strictly increasing
+    for w in selected.windows(2) {
+        assert!(w[0] < w[1]);
+    }
+    for i in 0..selected.len().min(200) {
+        for j in (i + 1)..selected.len().min(200) {
+            let a = selected[i];
+            let b = selected[j];
+            let dx = pts[a * 2] - pts[b * 2];
+            let dy = pts[a * 2 + 1] - pts[b * 2 + 1];
+            assert!(dx * dx + dy * dy >= 0.04 * 0.04 - 1e-15);
+        }
+    }
+
+    // 3) generate_cell_candidates above PARALLEL_CELL_CANDIDATE_THRESHOLD (4200 cells)
+    let n_cells = 4200usize;
+    let mut corners = Vec::with_capacity(n_cells * 8);
+    let mut mapped_corners = Vec::with_capacity(n_cells * 8);
+    let mut source_points = Vec::with_capacity(n_cells * 2);
+    for c in 0..n_cells {
+        let x0 = c as f64;
+        corners.extend_from_slice(&[x0, 0.0, x0 + 1.0, 0.0, x0 + 1.0, 1.0, x0, 1.0]);
+        mapped_corners.extend_from_slice(&[0.0, 0.0, 0.04, 0.0, 0.04, 0.02, 0.0, 0.02]);
+        source_points.extend_from_slice(&[x0 + 0.5, 0.5]);
+    }
+    let cand = generate_cell_candidates(&corners, &mapped_corners, &source_points, 0.03).unwrap();
+    assert_eq!(cand.source_positions.len(), n_cells * 2);
+    assert_eq!(cand.candidate_points.len(), n_cells * 4);
+
+    // 4) build_open_arrow_segments & build_filled_arrow_polygons above PARALLEL_ARROW_THRESHOLD (600 curves)
+    let n_curves = 600usize;
+    let mut curve_pts = Vec::with_capacity(n_curves * 4);
+    let mut offsets = Vec::with_capacity(n_curves + 1);
+    offsets.push(0);
+    for c in 0..n_curves {
+        curve_pts.extend_from_slice(&[0.0, c as f64, 10.0, c as f64]);
+        offsets.push((c + 1) * 2);
+    }
+    let hl = vec![4.0; n_curves];
+    let hw = vec![2.0; n_curves];
+    let open = build_open_arrow_segments(&curve_pts, &offsets, &hl, &hw).unwrap();
+    let filled = build_filled_arrow_polygons(&curve_pts, &offsets, &hl, &hw).unwrap();
+    assert_eq!(open.source_positions.len(), n_curves);
+    assert_eq!(filled.source_positions.len(), n_curves);
+}
