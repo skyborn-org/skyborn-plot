@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="470" viewBox="0 0 880 470">
+  <title>ref_length_px Cross-Subplot &amp; plt.quiver-Compatible Key Scaling</title>
+  <rect x="0" y="0" width="880" height="470" fill="#ffffff"/>
+  <rect x="16" y="10" width="848" height="48" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="30" y="31" font-family="Arial, Helvetica, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a">Cross-Subplot Vector Scaling: ref_length_px vs. Axes-Relative ref_length</text>
+  <text x="30" y="48" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#475569">Absolute pixel calibration guarantees identical wind-speed lengths across wide maps, narrow regional zooms, and CurlyVectorKey</text>
+  <rect x="16" y="68" width="416" height="270" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="30" y="91" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#000000">a</text>
+  <text x="48" y="91" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Axes-Relative ref_length = 0.12 (Mismatch)</text>
+  <rect x="30.0" y="101.0" width="344.0" height="20.0" rx="10.0" fill="#fff7ed" stroke="#D95F02" stroke-width="0.9"/>
+  <text x="202.0" y="114.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#D95F02">Length scales with subplot width (axes.bbox.width × 0.12)</text>
+  <rect x="30" y="134" width="212" height="128" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.1"/>
+  <text x="38" y="150" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#334155">Wide Panel (w = 350 px)</text>
+  <path d="M 46.0 180.0 Q 67.8 175.0 88.0 178.2" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="80.5,180.7 88.0,178.2 81.7,173.6" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 112.0 180.0 Q 133.8 175.0 154.0 178.2" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="146.5,180.7 154.0,178.2 147.7,173.6" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 56.0 212.0 Q 77.8 207.0 98.0 210.2" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="90.5,212.7 98.0,210.2 91.7,205.6" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 124.0 212.0 Q 145.8 207.0 166.0 210.2" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="158.5,212.7 166.0,210.2 159.7,205.6" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <rect x="144.0" y="220.0" width="86.0" height="34.0" rx="4" fill="#ffffff" stroke="#334155" stroke-width="1"/>
+  <text x="187.0" y="232.5" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#0f172a">10 m/s → 42 px</text>
+  <line x1="166.0" y1="243.0" x2="208.0" y2="243.0" stroke="#D95F02" stroke-width="1.8"/>
+  <polyline points="202.0,239.8 208.0,243.0 202.0,246.2" fill="none" stroke="#D95F02" stroke-width="1.8" stroke-linejoin="round"/>
+  <rect x="256" y="134" width="162" height="128" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.1"/>
+  <text x="264" y="150" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#334155">Narrow (w = 175 px)</text>
+  <path d="M 272.0 180.0 Q 282.9 177.0 293.0 178.9" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="285.4,181.2 293.0,178.9 286.8,174.1" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 324.0 180.0 Q 334.9 177.0 345.0 178.9" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="337.4,181.2 345.0,178.9 338.8,174.1" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 280.0 212.0 Q 290.9 209.0 301.0 210.9" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="293.4,213.2 301.0,210.9 294.8,206.1" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 334.0 212.0 Q 344.9 209.0 355.0 210.9" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="347.4,213.2 355.0,210.9 348.8,206.1" fill="none" stroke="#D95F02" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <rect x="318.0" y="220.0" width="86.0" height="34.0" rx="4" fill="#ffffff" stroke="#334155" stroke-width="1"/>
+  <text x="361.0" y="232.5" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#0f172a">10 m/s → 21 px</text>
+  <line x1="350.5" y1="243.0" x2="371.5" y2="243.0" stroke="#D95F02" stroke-width="1.8"/>
+  <polyline points="365.5,239.8 371.5,243.0 365.5,246.2" fill="none" stroke="#D95F02" stroke-width="1.8" stroke-linejoin="round"/>
+  <rect x="30" y="274" width="388" height="50" rx="7" fill="#fff7ed" stroke="#D95F02" stroke-width="0.9"/>
+  <text x="42" y="293" font-family="Arial, Helvetica, sans-serif" font-size="10.8" font-weight="700" fill="#D95F02">Visual Distortion Across Panels (2× Difference)</text>
+  <text x="42" y="311" font-family="Arial, Helvetica, sans-serif" font-size="10.2" fill="#334155">Identical 10 m s⁻¹ wind renders as 42 px on left vs. 21 px on right.</text>
+  <rect x="448" y="68" width="416" height="270" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="462" y="91" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#000000">b</text>
+  <text x="480" y="91" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Absolute ref_length_px = 36 (Calibrated)</text>
+  <rect x="462.0" y="101.0" width="336.0" height="20.0" rx="10.0" fill="#ecfdf5" stroke="#1B9E77" stroke-width="0.9"/>
+  <text x="630.0" y="114.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1B9E77">Fixed pixel target · ref_magnitude = 10.0 → 36.0 px</text>
+  <rect x="462" y="134" width="212" height="128" rx="6" fill="#ffffff" stroke="#1D4E89" stroke-width="1.2"/>
+  <text x="470" y="150" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#1D4E89">Wide Panel (w = 350 px)</text>
+  <path d="M 478.0 180.0 Q 496.7 175.2 514.0 178.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="506.5,180.6 514.0,178.3 507.8,173.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 544.0 180.0 Q 562.7 175.2 580.0 178.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="572.5,180.6 580.0,178.3 573.8,173.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 488.0 212.0 Q 506.7 207.2 524.0 210.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="516.5,212.6 524.0,210.3 517.8,205.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 556.0 212.0 Q 574.7 207.2 592.0 210.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="584.5,212.6 592.0,210.3 585.8,205.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <rect x="576.0" y="220.0" width="86.0" height="34.0" rx="4" fill="#ffffff" stroke="#334155" stroke-width="1"/>
+  <text x="619.0" y="232.5" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#0f172a">10 m/s → 36 px</text>
+  <line x1="601.0" y1="243.0" x2="637.0" y2="243.0" stroke="#1D4E89" stroke-width="1.8"/>
+  <polyline points="631.0,239.8 637.0,243.0 631.0,246.2" fill="none" stroke="#1D4E89" stroke-width="1.8" stroke-linejoin="round"/>
+  <rect x="688" y="134" width="162" height="128" rx="6" fill="#ffffff" stroke="#1D4E89" stroke-width="1.2"/>
+  <text x="696" y="150" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#1D4E89">Narrow (w = 175 px)</text>
+  <path d="M 702.0 180.0 Q 720.7 175.2 738.0 178.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="730.5,180.6 738.0,178.3 731.8,173.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 766.0 180.0 Q 784.7 175.2 802.0 178.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="794.5,180.6 802.0,178.3 795.8,173.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 708.0 212.0 Q 726.7 207.2 744.0 210.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="736.5,212.6 744.0,210.3 737.8,205.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <path d="M 772.0 212.0 Q 790.7 207.2 808.0 210.3" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linecap="butt"/>
+  <polyline points="800.5,212.6 808.0,210.3 801.8,205.5" fill="none" stroke="#1D4E89" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="butt"/>
+  <rect x="750.0" y="220.0" width="86.0" height="34.0" rx="4" fill="#ffffff" stroke="#334155" stroke-width="1"/>
+  <text x="793.0" y="232.5" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#0f172a">10 m/s → 36 px</text>
+  <line x1="775.0" y1="243.0" x2="811.0" y2="243.0" stroke="#1D4E89" stroke-width="1.8"/>
+  <polyline points="805.0,239.8 811.0,243.0 805.0,246.2" fill="none" stroke="#1D4E89" stroke-width="1.8" stroke-linejoin="round"/>
+  <rect x="462" y="274" width="388" height="50" rx="7" fill="#ecfdf5" stroke="#1B9E77" stroke-width="0.9"/>
+  <text x="474" y="293" font-family="Arial, Helvetica, sans-serif" font-size="10.8" font-weight="700" fill="#1B9E77">Exact Cross-Panel Physical Parity (36 px = 36 px)</text>
+  <text x="474" y="311" font-family="Arial, Helvetica, sans-serif" font-size="10.2" fill="#334155">CurlyVectorKey reads glyph_length_axes_fraction(U) per axes width.</text>
+  <rect x="16" y="350" width="416" height="108" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="16" y="350" width="6" height="108" rx="3" fill="#2E86AB"/>
+  <text x="32" y="373" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">Resolution Priority &amp; Key Sync Formula</text>
+  <text x="32" y="395" font-family="Arial, Helvetica, sans-serif" font-size="10.6" fill="#334155">1. Priority: <tspan font-family="Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="700" fill="#1D4E89">ref_length_px</tspan> &gt; <tspan font-family="Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="700">ref_length</tspan> × <tspan font-style="italic">W</tspan><tspan dy="2.5" font-size="8.2">ax</tspan><tspan dy="-2.5"> &gt; NCL default</tspan></text>
+  <text x="32" y="417" font-family="Arial, Helvetica, sans-serif" font-size="10.6" fill="#334155">2. Glyph length: <tspan font-style="italic">L</tspan><tspan dy="2.5" font-size="8.2">px</tspan><tspan dy="-2.5">(<tspan font-style="italic">U</tspan>) = (<tspan font-style="italic">U</tspan> / <tspan font-style="italic">U</tspan></tspan><tspan dy="2.5" font-size="8.2">ref</tspan><tspan dy="-2.5">) × ref_length_px</tspan></text>
+  <text x="32" y="439" font-family="Arial, Helvetica, sans-serif" font-size="10.6" fill="#334155">3. Key arrow: <tspan font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5">glyph_length_axes_fraction(U)</tspan> = <tspan font-style="italic">L</tspan><tspan dy="2.5" font-size="8.2">px</tspan><tspan dy="-2.5">(<tspan font-style="italic">U</tspan>) / <tspan font-style="italic">W</tspan></tspan><tspan dy="2.5" font-size="8.2">ax</tspan><tspan dy="-2.5"></tspan></text>
+  <rect x="448" y="350" width="416" height="108" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="448" y="350" width="6" height="108" rx="3" fill="#1D4E89"/>
+  <text x="464" y="373" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">plt.quiver-Compatible Parameter Aliases</text>
+  <rect x="464.0" y="385.0" width="82.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="505.0" y="399.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89">ax= / ds</text>
+  <rect x="554.0" y="385.0" width="96.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="602.0" y="399.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89">c= → color</text>
+  <rect x="658.0" y="385.0" width="98.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="707.0" y="399.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89">linewidths=</text>
+  <rect x="764.0" y="385.0" width="84.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="806.0" y="399.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89">vmin/vmax</text>
+  <rect x="464.0" y="415.0" width="178.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="553.0" y="429.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#2E86AB">pivot='tail'|'mid'|'tip'</text>
+  <rect x="650.0" y="415.0" width="198.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="749.0" y="429.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#D95F02">facecolors / edgecolors</text>
+  <text x="464" y="450" font-family="Arial, Helvetica, sans-serif" font-size="9.8" fill="#475569">Drop-in transition from matplotlib.pyplot.quiver &amp; quiverkey</text>
+</svg>
