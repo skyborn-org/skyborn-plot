@@ -30,19 +30,19 @@
 
 ### 1. Streamline Integration &amp; Contour Kernel Pipeline
 
-<p align="center"><img src="assets/skyborn_plot_pipeline.svg" alt="Pure-Rust Curly-Vector and Contour Kernel Architecture" width="880"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/skyborn-org/skyborn-plot/main/assets/skyborn_plot_pipeline.svg" alt="Pure-Rust Curly-Vector and Contour Kernel Architecture" width="880"/></p>
 
 `curly_vector` normalizes regular, non-uniform (`ncl_preset="profile"`), curvilinear, and Cartopy-projected grids into display-space coordinates, applies `O(1)` spatial-hash thinning (`thin_display_candidates`), integrates curved glyphs in parallel across `rayon` threads (`trace_ncl_glyphs_batch`), and builds batched Matplotlib `LineCollection` (closed-apex open `"->"` heads) and `PolyCollection` (`"-|>"` filled heads) artists. Display-thinned `scatter` stippling and `arrow_contour` / `arrow_contour_clabel` reuse the same Pure-Rust spatial-hashing and `PathProfile` kernels.
 
 ### 2. Cross-Subplot `ref_length_px` &amp; `plt.quiver`-Compatible Key Scaling
 
-<p align="center"><img src="assets/skyborn_plot_ref_length_px.svg" alt="ref_length_px Cross-Subplot and plt.quiver-Compatible Key Scaling" width="880"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/skyborn-org/skyborn-plot/main/assets/skyborn_plot_ref_length_px.svg" alt="ref_length_px Cross-Subplot and plt.quiver-Compatible Key Scaling" width="880"/></p>
 
 ---
 
 ## Pure-Rust vs. Legacy C / Python Benchmarks
 
-<p align="center"><img src="assets/skyborn_plot_benchmark.svg" alt="skyborn-plot Pure-Rust vs. Legacy Benchmarks" width="880"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/skyborn-org/skyborn-plot/main/assets/skyborn_plot_benchmark.svg" alt="skyborn-plot Pure-Rust vs. Legacy Benchmarks" width="880"/></p>
 
 *Measured on Apple Silicon (`Apple M5`, `arm64`, 10 CPU, 32 GB RAM) comparing Pure-Rust `_plot_rs` against legacy C/Python kernels and full Matplotlib `Agg` rendering (`24.80×` contour arrows, `5.92×` 400-glyph Rust batch vs Python loop, `2.63×` candidate thinning, and `1.46×` end-to-end `curly_vector` Agg draw).*
 
