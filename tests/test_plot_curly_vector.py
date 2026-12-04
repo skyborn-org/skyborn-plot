@@ -1205,6 +1205,50 @@ class TestCurlyVectorKey:
 
         plt.close(fig)
 
+    def test_short_key_matches_plot_scale_in_display_pixels(self):
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
+        ax.set(xlim=(0, 10), ylim=(0, 10))
+        grid = np.arange(11.0)
+        u = np.full((11, 11), 10.0)
+        glyphs = curly_vector(
+            ax,
+            grid,
+            grid,
+            u,
+            np.zeros_like(u),
+            start_points=np.array([[5.0, 5.0]]),
+            ref_magnitude=10,
+            ref_length_px=4,
+        )
+        key = curly_vector_key(ax, glyphs, U=10)
+        fig.canvas.draw()
+
+        endpoints = key.arrow.get_transform().transform(key.arrow.get_xydata())
+        assert endpoints[1, 0] - endpoints[0, 0] == pytest.approx(4)
+
+    def test_tight_png_includes_axes_external_key(self, mock_curly_vector_set):
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
+        key = curly_vector_key(
+            ax,
+            mock_curly_vector_set,
+            U=10,
+            x=1.1,
+            y=0.5,
+            patch_props={"facecolor": "magenta", "alpha": 1.0},
+        )
+        # Layout queries can precede the first draw.
+        bounds = key.get_tightbbox(fig.canvas.get_renderer())
+        assert bounds is not None and bounds.x0 > ax.bbox.x1
+        assert bounds.x1 >= key.patch.get_window_extent().x1
+
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", bbox_inches="tight")
+        buf.seek(0)
+        rgb = plt.imread(buf)[..., :3]
+        colored_columns = np.where(np.all(rgb == [1, 0, 1], axis=2).any(axis=0))[0]
+        # Allow for the frame stroke and antialiasing on both sides.
+        assert colored_columns.size >= key.patch.get_window_extent().width - 5
+
     def test_curly_vector_legend_supports_horizontal_layout(
         self, mock_curly_vector_set
     ):
@@ -1437,15 +1481,16 @@ class TestCurlyVectorKeyInternals:
 
         plt.close(fig)
 
+    @pytest.mark.parametrize("speed", [10.0, 1.0])
     def test_calculate_arrow_length_uses_ref_length_fraction_fallback(
-        self, mock_curly_vector_set
+        self, mock_curly_vector_set, speed
     ):
         fig, ax = plt.subplots(figsize=(8, 6))
         mock_curly_vector_set.glyph_length_axes_fraction.side_effect = ValueError("bad")
 
-        legend = CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=10.0)
+        legend = CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=speed)
 
-        assert legend._calculate_arrow_length() == pytest.approx(0.06)
+        assert legend._calculate_arrow_length() == pytest.approx(speed / 20.0 * 0.12)
 
         plt.close(fig)
 
