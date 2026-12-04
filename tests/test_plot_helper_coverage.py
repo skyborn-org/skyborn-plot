@@ -3699,9 +3699,7 @@ class TestPlotGeometryAndBugFixRegressions:
             )
 
             key = curly_vector_key(ax, res, U=6.0)
-            assert key.arrow_length == pytest.approx(
-                max(res.glyph_length_axes_fraction(6.0), 0.012)
-            )
+            assert key.arrow_length == pytest.approx(res.glyph_length_axes_fraction(6.0))
             with pytest.raises(TypeError, match="multiple values for argument 'ax'"):
                 curly_vector_key(ax, res, ax=ax)
         finally:
