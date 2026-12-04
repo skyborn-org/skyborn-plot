@@ -36,7 +36,8 @@ impl<'py> F64Buffer<'py> {
     pub(crate) fn extract(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
         if let Ok(arr64) = obj.extract::<PyReadonlyArrayDyn<'py, f64>>() {
             let shape = arr64.shape().to_vec();
-            if arr64.as_slice().is_ok() {
+            // The kernels index flat buffers in row-major order.
+            if arr64.is_c_contiguous() && arr64.as_slice().is_ok() {
                 return Ok(Self::Borrowed(arr64, shape));
             }
             let contig = arr64.as_array().as_standard_layout().into_owned();
@@ -49,7 +50,7 @@ impl<'py> F64Buffer<'py> {
             return Ok(Self::Owned(vec, shape));
         }
         let np = py.import("numpy")?;
-        let arr_obj = np.call_method1("asarray", (obj, np.getattr("float64")?))?;
+        let arr_obj = np.call_method1("asarray", (obj, np.getattr("float64")?, "C"))?;
         let arr64 = arr_obj.extract::<PyReadonlyArrayDyn<'py, f64>>()?;
         let shape = arr64.shape().to_vec();
         if let Ok(slice) = arr64.as_slice() {
@@ -86,7 +87,7 @@ impl<'py> BoolBuffer<'py> {
     pub(crate) fn extract(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
         if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, bool>>() {
             let shape = arr.shape().to_vec();
-            if arr.as_slice().is_ok() {
+            if arr.is_c_contiguous() && arr.as_slice().is_ok() {
                 return Ok(Self::Borrowed(arr, shape));
             }
             let contig = arr.as_array().as_standard_layout().into_owned();
@@ -94,7 +95,7 @@ impl<'py> BoolBuffer<'py> {
             return Ok(Self::Owned(vec, shape));
         }
         let np = py.import("numpy")?;
-        let arr_obj = np.call_method1("asarray", (obj, np.getattr("bool_")?))?;
+        let arr_obj = np.call_method1("asarray", (obj, np.getattr("bool_")?, "C"))?;
         let arr = arr_obj.extract::<PyReadonlyArrayDyn<'py, bool>>()?;
         let shape = arr.shape().to_vec();
         if let Ok(slice) = arr.as_slice() {
