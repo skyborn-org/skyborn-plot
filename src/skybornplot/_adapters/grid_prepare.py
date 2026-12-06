@@ -47,19 +47,87 @@ def _default_curvilinear_regrid_shape(x, density):
     return nx, ny
 
 
+def _is_geographic_curvilinear_grid(x, y=None) -> bool:
+    """Return whether curvilinear coordinates look like geographic degrees."""
+    lon2d = np.asarray(x, dtype=float)
+    lon_finite = np.isfinite(lon2d)
+    if not np.any(lon_finite):
+        return False
+    lon_vals = lon2d[lon_finite]
+    if (
+        float(np.min(lon_vals)) < -360.0 - 1e-6
+        or float(np.max(lon_vals)) > 360.0 + 1e-6
+    ):
+        return False
+    if y is not None:
+        lat2d = np.asarray(y, dtype=float)
+        lat_finite = np.isfinite(lat2d)
+        if not np.any(lat_finite):
+            return False
+        lat_vals = lat2d[lat_finite]
+        if (
+            float(np.min(lat_vals)) < -90.0 - 1e-6
+            or float(np.max(lat_vals)) > 90.0 + 1e-6
+        ):
+            return False
+    return True
+
+
 def _unwrap_curvilinear_longitudes(lon2d):
     lon_arr = np.asarray(lon2d, dtype=float)
+    if not _is_geographic_curvilinear_grid(lon_arr):
+        return lon_arr.copy()
+
     lon_work = np.atleast_2d(lon_arr).copy()
-    for row in range(lon_work.shape[0]):
-        row_finite = np.isfinite(lon_work[row])
-        if np.count_nonzero(row_finite) > 1:
-            lon_work[row, row_finite] = np.rad2deg(
-                np.unwrap(np.deg2rad(lon_work[row, row_finite]))
+    ny, nx = lon_work.shape
+    finite = np.isfinite(lon_work)
+    if np.all(finite):
+        if nx > 1:
+            lon_work = np.unwrap(lon_work, period=360.0, axis=1)
+        if ny > 1:
+            row_diffs = np.median(np.diff(lon_work, axis=0), axis=1)
+            step_shifts = -360.0 * np.round(row_diffs / 360.0)
+            if np.any(step_shifts != 0.0):
+                row_shifts = np.empty(ny, dtype=float)
+                row_shifts[0] = 0.0
+                np.cumsum(step_shifts, out=row_shifts[1:])
+                lon_work = lon_work + row_shifts[:, np.newaxis]
+        return lon_work.reshape(lon_arr.shape)
+
+    ref_row = np.full(nx, np.nan, dtype=float)
+    ref_valid = np.zeros(nx, dtype=bool)
+    has_ref = False
+    for row in range(ny):
+        row_finite = finite[row]
+        finite_count = int(np.count_nonzero(row_finite))
+        if finite_count == 0:
+            continue
+        if finite_count > 1:
+            lon_work[row, row_finite] = np.unwrap(
+                lon_work[row, row_finite], period=360.0
             )
+        if has_ref:
+            overlap = row_finite & ref_valid
+            if np.any(overlap):
+                delta = float(
+                    np.median(lon_work[row, overlap] - ref_row[overlap])
+                )
+            else:
+                delta = float(
+                    np.median(lon_work[row, row_finite])
+                    - np.median(ref_row[ref_valid])
+                )
+            shift = -360.0 * round(delta / 360.0)
+            if shift != 0.0:
+                lon_work[row, row_finite] += shift
+        ref_row[row_finite] = lon_work[row, row_finite]
+        ref_valid |= row_finite
+        has_ref = True
+
     return lon_work.reshape(lon_arr.shape)
 
 
-def _build_curvilinear_target_grid(x, y, target_shape):
+def _build_curvilinear_target_grid(x, y, target_shape, *, unwrap: bool | None = None):
     nx, ny = _normalize_regrid_shape(target_shape)
     lon2d = np.asarray(x, dtype=float)
     lat2d = np.asarray(y, dtype=float)
@@ -67,7 +135,12 @@ def _build_curvilinear_target_grid(x, y, target_shape):
     if not np.any(finite):
         raise ValueError("Curvilinear x/y coordinates contain no finite points")
 
-    lon_work = _unwrap_curvilinear_longitudes(lon2d)
+    should_unwrap = (
+        _is_geographic_curvilinear_grid(lon2d, lat2d)
+        if unwrap is None
+        else bool(unwrap)
+    )
+    lon_work = _unwrap_curvilinear_longitudes(lon2d) if should_unwrap else lon2d
     lon1d = np.linspace(
         float(np.nanmin(lon_work[finite])), float(np.nanmax(lon_work[finite])), nx
     )
@@ -113,10 +186,23 @@ def _maybe_as_scalar_field(value, expected_shape):
     return _filled_scalar_field_array(array)
 
 
-def _regrid_curvilinear_vectors(x, y, u, v, *scalars, target_shape):
-    lon_work = _unwrap_curvilinear_longitudes(x)
-    lon1d, lat1d = _build_curvilinear_target_grid(lon_work, y, target_shape)
-    regridded_fields = _rcm2rgrid_fields(y, lon_work, (u, v, *scalars), lat1d, lon1d)
+def _regrid_curvilinear_vectors(
+    x, y, u, v, *scalars, target_shape, unwrap_longitudes: bool | None = None
+):
+    lon2d = np.asarray(x, dtype=float)
+    lat2d = np.asarray(y, dtype=float)
+    should_unwrap = (
+        _is_geographic_curvilinear_grid(lon2d, lat2d)
+        if unwrap_longitudes is None
+        else bool(unwrap_longitudes)
+    )
+    lon_work = _unwrap_curvilinear_longitudes(lon2d) if should_unwrap else lon2d
+    lon1d, lat1d = _build_curvilinear_target_grid(
+        lon_work, lat2d, target_shape, unwrap=False
+    )
+    regridded_fields = _rcm2rgrid_fields(
+        lat2d, lon_work, (u, v, *scalars), lat1d, lon1d
+    )
     u_reg, v_reg, *scalar_regs = regridded_fields
     return (lon1d, lat1d, u_reg, v_reg, *scalar_regs)
 

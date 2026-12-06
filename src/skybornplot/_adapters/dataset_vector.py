@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import sys
 import warnings
 from collections.abc import Hashable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
-    import xarray as xr
-except ImportError:  # pragma: no cover
-    xr = None  # type: ignore[assignment]
-
 from .._shared.coords import _filled_scalar_field_array
 
+if TYPE_CHECKING:  # pragma: no cover
+    import xarray as xr  # pragma: no cover
+
 _ISSUED_PLOT_WARNINGS: set[str] = set()
+
+
+def _is_xarray_dataarray(value: Any) -> bool:
+    xr = sys.modules.get("xarray")
+    return xr is not None and isinstance(value, xr.DataArray)
 
 
 def _warn_plot_once(key: str, message: str) -> None:
@@ -41,7 +45,7 @@ def _apply_dataset_isel(da: xr.DataArray, isel):
 
 
 def _get_plot_dataarray(ds: xr.Dataset, value, *, isel=None, role: str) -> xr.DataArray:
-    if xr is not None and isinstance(value, xr.DataArray):
+    if _is_xarray_dataarray(value):
         da = value
     else:
         da = ds[value]
@@ -170,7 +174,7 @@ def _prepare_dataset_style_field(
     if value is None or isinstance(value, str) or np.isscalar(value):
         return value
 
-    if xr is not None and isinstance(value, xr.DataArray):
+    if _is_xarray_dataarray(value):
         da = _apply_dataset_isel(value, isel).squeeze(drop=True)
         if da.ndim == 2:
             da = _transpose_2d_dataarray_to_dims(da, vector_dims, role=role)
