@@ -22,7 +22,7 @@
 - **Zero-Copy C-Order Buffers &amp; GIL Release**: Borrows contiguous `float64`/`bool` slices directly across the PyO3 boundary and automatically releases the Python GIL (`py.detach`) for workloads with `>= 2,048` elements.
 - **Cross-Subplot `ref_length_px` &amp; `plt.quiver` Compatibility**: Calibrate vector glyph lengths in absolute display pixels across panels of different widths or aspect ratios, with automatic `CurlyVectorKey` synchronization and `plt.quiver`-style aliases (`ax=`, `c=`, `linewidths=`, `facecolors=`, `edgecolors=`, `pivot=`, `vmin`/`vmax`).
 - **Swept &amp; Straight Contour Arrowheads**: `O(log N)` cumulative arc-length `PathProfile` queries, local straightness scoring, and label-avoiding placement via `arrow_contour` and `arrow_contour_clabel`.
-- **Broad Platform &amp; Python Support**: **Python 3.10+** and NumPy, with prebuilt wheels for Linux (`manylinux2014_x86_64`), macOS (`arm64` &amp; `x86_64`), and Windows (`win_amd64`).
+- **Broad Platform &amp; Python Support**: **Python 3.10+** and NumPy, with prebuilt wheels for Linux (`manylinux2014_x86_64` &amp; `manylinux2014_aarch64`), macOS (`arm64` &amp; `x86_64`), and Windows (`win_amd64`).
 
 ---
 
