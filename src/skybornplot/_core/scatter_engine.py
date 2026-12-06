@@ -100,6 +100,30 @@ def _field_implies_grid(
     return array.ndim == 2 and array.shape == grid_shape
 
 
+def _datalim_bounds_points(
+    ax: Any,
+    x_values: np.ndarray,
+    y_values: np.ndarray,
+) -> np.ndarray:
+    """Return a minimal 2-point (or 3-point for log scales) bbox for ``update_datalim``."""
+    xmin = float(np.min(x_values))
+    xmax = float(np.max(x_values))
+    ymin = float(np.min(y_values))
+    ymax = float(np.max(y_values))
+    if (xmin <= 0.0 and ax.get_xscale() != "linear") or (
+        ymin <= 0.0 and ax.get_yscale() != "linear"
+    ):
+        pos_x = x_values[x_values > 0.0]
+        pos_y = y_values[y_values > 0.0]
+        minpos_x = float(np.min(pos_x)) if pos_x.size else xmax
+        minpos_y = float(np.min(pos_y)) if pos_y.size else ymax
+        return np.array(
+            [[xmin, ymin], [minpos_x, minpos_y], [xmax, ymax]],
+            dtype=float,
+        )
+    return np.array([[xmin, ymin], [xmax, ymax]], dtype=float)
+
+
 def _prepare_1d_grid_candidates(
     x: Any,
     y: Any,
@@ -108,6 +132,7 @@ def _prepare_1d_grid_candidates(
     where: Any,
     mask: Any,
     resolved_placement: str,
+    geographic: bool = False,
 ) -> dict[str, Any] | None:
     """Prepare selected points from 1D rectilinear axes without a full meshgrid."""
     x_axis_info = _as_1d_axis(x)
@@ -140,20 +165,28 @@ def _prepare_1d_grid_candidates(
         candidate_shape=candidate_shape,
         target_dims=target_dims,
     )
-    source_indices = np.flatnonzero(selection.ravel())
-    if source_indices.size == 0:
+    x_finite = np.isfinite(x_axis)
+    y_finite = np.isfinite(y_axis)
+    if not np.all(x_finite) or not np.all(y_finite):
+        selection = selection & y_finite[:, np.newaxis] & x_finite[np.newaxis, :]
+
+    iy, ix = np.nonzero(selection)
+    n_selected = int(iy.size)
+    if n_selected == 0:
+        source_indices = np.empty(0, dtype=np.intp)
         source_points = np.empty((0, 2), dtype=float)
     else:
-        iy, ix = np.unravel_index(source_indices, candidate_shape)
-        finite = np.isfinite(x_axis[ix]) & np.isfinite(y_axis[iy])
-        if not np.all(finite):
-            source_indices = source_indices[finite]
-            iy = iy[finite]
-            ix = ix[finite]
-        source_points = np.column_stack([x_axis[ix], y_axis[iy]])
+        source_indices = iy * int(x_axis.size) + ix
+        source_points = np.empty((n_selected, 2), dtype=float)
+        source_points[:, 0] = x_axis[ix]
+        source_points[:, 1] = y_axis[iy]
 
     cell_geometry = (
-        _coord_helpers._scatter_cell_geometry(x_axis, y_axis)
+        _coord_helpers._scatter_cell_geometry(
+            x_axis,
+            y_axis,
+            geographic=geographic,
+        )
         if resolved_placement == "cells"
         else None
     )
@@ -283,32 +316,38 @@ def _generate_cell_candidates(
         empty = np.empty((0, 2), dtype=float)
         return empty, np.empty(0, dtype=int)
 
+    n_cells = int(source_indices.size)
     iy, ix = np.unravel_index(source_indices, candidate_shape)
     kind = str(np.asarray(cell_geometry["kind"]).item())
+    corners = np.empty((n_cells, 4, 2), dtype=float)
     if kind == "rectilinear":
         x_edges = np.asarray(cell_geometry["x_edges"], dtype=float)
         y_edges = np.asarray(cell_geometry["y_edges"], dtype=float)
-        corners = np.stack(
-            [
-                np.column_stack([x_edges[ix], y_edges[iy]]),
-                np.column_stack([x_edges[ix + 1], y_edges[iy]]),
-                np.column_stack([x_edges[ix + 1], y_edges[iy + 1]]),
-                np.column_stack([x_edges[ix], y_edges[iy + 1]]),
-            ],
-            axis=1,
-        )
+        x0 = x_edges[ix]
+        x1 = x_edges[ix + 1]
+        y0 = y_edges[iy]
+        y1 = y_edges[iy + 1]
+        corners[:, 0, 0] = x0
+        corners[:, 0, 1] = y0
+        corners[:, 1, 0] = x1
+        corners[:, 1, 1] = y0
+        corners[:, 2, 0] = x1
+        corners[:, 2, 1] = y1
+        corners[:, 3, 0] = x0
+        corners[:, 3, 1] = y1
     elif kind == "curvilinear":
         x_corners = np.asarray(cell_geometry["x_corners"], dtype=float)
         y_corners = np.asarray(cell_geometry["y_corners"], dtype=float)
-        corners = np.stack(
-            [
-                np.column_stack([x_corners[iy, ix], y_corners[iy, ix]]),
-                np.column_stack([x_corners[iy, ix + 1], y_corners[iy, ix + 1]]),
-                np.column_stack([x_corners[iy + 1, ix + 1], y_corners[iy + 1, ix + 1]]),
-                np.column_stack([x_corners[iy + 1, ix], y_corners[iy + 1, ix]]),
-            ],
-            axis=1,
-        )
+        iy1 = iy + 1
+        ix1 = ix + 1
+        corners[:, 0, 0] = x_corners[iy, ix]
+        corners[:, 0, 1] = y_corners[iy, ix]
+        corners[:, 1, 0] = x_corners[iy, ix1]
+        corners[:, 1, 1] = y_corners[iy, ix1]
+        corners[:, 2, 0] = x_corners[iy1, ix1]
+        corners[:, 2, 1] = y_corners[iy1, ix1]
+        corners[:, 3, 0] = x_corners[iy1, ix]
+        corners[:, 3, 1] = y_corners[iy1, ix]
     else:
         raise ValueError(f"Unsupported cell geometry kind {kind!r}")
 
@@ -316,15 +355,13 @@ def _generate_cell_candidates(
     try:
         display_corners = np.asarray(transform.transform(corner_points), dtype=float)
     except Exception:
-        return source_points.copy(), np.arange(source_indices.size, dtype=int)
+        return source_points.copy(), np.arange(n_cells, dtype=int)
 
-    display_corners = display_corners.reshape(4, source_indices.size, 2).transpose(
-        1, 0, 2
-    )
+    display_corners = display_corners.reshape(n_cells, 4, 2)
     mapped_corners = _map_ncl_display_points_to_viewport(
         display_corners.reshape(-1, 2),
         ax.bbox,
-    ).reshape(source_indices.size, 4, 2)
+    ).reshape(n_cells, 4, 2)
 
     spacing = max(
         float(spacing_fraction if spacing_fraction is not None else 0.03), 1e-6
@@ -367,6 +404,7 @@ def _scatter_impl(
         distance = min_distance
 
     resolved_placement = _normalize_placement_name(placement)
+    geographic = _coord_helpers._is_geographic_transform(ax, transform)
     reference_fields = (where, mask, s, c, *tuple(kwargs.values()))
     grid_state = _prepare_1d_grid_candidates(
         x,
@@ -375,6 +413,7 @@ def _scatter_impl(
         where=where,
         mask=mask,
         resolved_placement=resolved_placement,
+        geographic=geographic,
     )
     if grid_state is None:
         x_values, y_values, candidate_shape, grid_like, target_dims = (
@@ -391,7 +430,11 @@ def _scatter_impl(
             target_dims=target_dims,
         )
         cell_geometry = (
-            _coord_helpers._scatter_cell_geometry(x_values, y_values)
+            _coord_helpers._scatter_cell_geometry(
+                x_values,
+                y_values,
+                geographic=geographic,
+            )
             if resolved_placement == "cells" and grid_like
             else None
         )
@@ -400,9 +443,13 @@ def _scatter_impl(
         y_flat = np.ravel(np.asarray(y_values, dtype=float))
         source_valid = selection.ravel() & np.isfinite(x_flat) & np.isfinite(y_flat)
         source_indices = np.flatnonzero(source_valid)
-        source_points = np.column_stack(
-            [x_flat[source_indices], y_flat[source_indices]]
-        )
+        n_selected = int(source_indices.size)
+        if n_selected == 0:
+            source_points = np.empty((0, 2), dtype=float)
+        else:
+            source_points = np.empty((n_selected, 2), dtype=float)
+            source_points[:, 0] = x_flat[source_indices]
+            source_points[:, 1] = y_flat[source_indices]
     else:
         candidate_shape = grid_state["candidate_shape"]
         grid_like = grid_state["grid_like"]
@@ -433,6 +480,7 @@ def _scatter_impl(
             candidate_source_positions=empty_indices,
             retained_indices=empty_indices,
             target_dims=target_dims,
+            key="c",
         )
         plot_kwargs = _subset_scatter_kwargs(
             kwargs,
@@ -462,32 +510,35 @@ def _scatter_impl(
         if resolved_placement == "cells" and cell_geometry is not None:
             kind = str(np.asarray(cell_geometry["kind"]).item())
             if kind == "rectilinear":
-                extent_points = np.array(
-                    [
-                        [
-                            float(np.nanmin(cell_geometry["x_edges"])),
-                            float(np.nanmin(cell_geometry["y_edges"])),
-                        ],
-                        [
-                            float(np.nanmax(cell_geometry["x_edges"])),
-                            float(np.nanmax(cell_geometry["y_edges"])),
-                        ],
-                    ],
-                    dtype=float,
-                )
+                x_edges = np.asarray(cell_geometry["x_edges"], dtype=float)
+                y_edges = np.asarray(cell_geometry["y_edges"], dtype=float)
+                x_finite_edges = x_edges[np.isfinite(x_edges)]
+                y_finite_edges = y_edges[np.isfinite(y_edges)]
+                if x_finite_edges.size > 0 and y_finite_edges.size > 0:
+                    ax.update_datalim(
+                        _datalim_bounds_points(ax, x_finite_edges, y_finite_edges)
+                    )
+                    ax.autoscale_view()
             else:
-                extent_points = np.column_stack(
-                    [
-                        np.ravel(np.asarray(cell_geometry["x_corners"], dtype=float)),
-                        np.ravel(np.asarray(cell_geometry["y_corners"], dtype=float)),
-                    ]
-                )
-            extent_points = extent_points[np.isfinite(extent_points).all(axis=1)]
-            if len(extent_points) > 0:
-                ax.update_datalim(extent_points)
-                ax.autoscale_view()
+                x_corners = np.asarray(cell_geometry["x_corners"], dtype=float)
+                y_corners = np.asarray(cell_geometry["y_corners"], dtype=float)
+                finite_corners = np.isfinite(x_corners) & np.isfinite(y_corners)
+                if np.all(finite_corners):
+                    ax.update_datalim(_datalim_bounds_points(ax, x_corners, y_corners))
+                    ax.autoscale_view()
+                elif np.any(finite_corners):
+                    ax.update_datalim(
+                        _datalim_bounds_points(
+                            ax,
+                            x_corners[finite_corners],
+                            y_corners[finite_corners],
+                        )
+                    )
+                    ax.autoscale_view()
         else:
-            ax.update_datalim(source_points)
+            ax.update_datalim(
+                _datalim_bounds_points(ax, source_points[:, 0], source_points[:, 1])
+            )
             ax.autoscale_view()
 
     if resolved_placement == "cells" and cell_geometry is not None:

@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
-    import xarray as xr
-except ImportError:  # pragma: no cover
-    xr = None  # type: ignore[assignment]
-
 from .types import CoordinateShape, TargetDims
+
+if TYPE_CHECKING:  # pragma: no cover
+    import xarray as xr
+
+
+def _is_xarray_dataarray(value: Any) -> bool:
+    """Return whether *value* is an ``xarray.DataArray`` without eager import."""
+    xr_mod = sys.modules.get("xarray")
+    dataarray_cls = getattr(xr_mod, "DataArray", None)
+    return dataarray_cls is not None and isinstance(value, dataarray_cls)
 
 
 def _filled_float_array(values: Any) -> np.ndarray:
@@ -29,6 +35,13 @@ def _subset_ready_array(value: Any) -> np.ndarray:
     """Normalize one array so it can be subset safely by retained points."""
     if np.ma.isMaskedArray(value):
         array = np.ma.asarray(value)
+        if np.issubdtype(array.dtype, np.bool_):
+            return np.asarray(array.filled(False), dtype=bool)
+        if np.issubdtype(array.dtype, np.integer):
+            return np.asarray(
+                np.ma.asarray(array, dtype=float).filled(np.nan),
+                dtype=float,
+            )
         fill_value = np.nan if np.issubdtype(array.dtype, np.number) else None
         return np.asarray(array.filled(fill_value))
     return np.asarray(value)
@@ -36,7 +49,7 @@ def _subset_ready_array(value: Any) -> np.ndarray:
 
 def _maybe_squeezed_dataarray(value: Any) -> xr.DataArray | None:
     """Return a squeezed DataArray or ``None`` for non-xarray inputs."""
-    if xr is None or not isinstance(value, xr.DataArray):
+    if not _is_xarray_dataarray(value):
         return None
     return value.squeeze(drop=True)
 
@@ -54,7 +67,7 @@ def _transpose_dataarray_if_possible(value: Any, target_dims: TargetDims) -> Any
 def _normalized_field_array(value: Any, target_dims: TargetDims = None) -> np.ndarray:
     """Return one style or mask field as an ndarray in plotting dimension order."""
     value = _transpose_dataarray_if_possible(value, target_dims)
-    if xr is not None and isinstance(value, xr.DataArray):
+    if _is_xarray_dataarray(value):
         value = value.data
     return _subset_ready_array(value)
 
@@ -136,7 +149,15 @@ def _normalize_selection_mask(
     if selector is None:
         return np.ones(candidate_shape, dtype=bool)
 
-    selector_array = _normalized_field_array(selector, target_dims=target_dims)
+    selector = _transpose_dataarray_if_possible(selector, target_dims)
+    if _is_xarray_dataarray(selector):
+        selector = selector.data
+
+    explicit_masked: np.ndarray | None = None
+    if np.ma.isMaskedArray(selector):
+        explicit_masked = np.asarray(np.ma.getmaskarray(selector), dtype=bool)
+
+    selector_array = _subset_ready_array(selector)
     if selector_array.shape != candidate_shape:
         raise ValueError(
             f"Selection mask shape {selector_array.shape} must match candidate shape "
@@ -144,14 +165,38 @@ def _normalize_selection_mask(
         )
 
     if np.issubdtype(selector_array.dtype, np.bool_):
-        return np.asarray(selector_array, dtype=bool)
+        result = np.asarray(selector_array, dtype=bool)
+    elif np.issubdtype(selector_array.dtype, np.number):
+        finite = np.isfinite(selector_array)
+        result = finite & (selector_array != 0)
+    else:
+        result = np.asarray(selector_array, dtype=bool)
 
-    finite = np.isfinite(selector_array)
-    return finite & (selector_array != 0)
+    if explicit_masked is not None:
+        result = result & ~explicit_masked
+    return result
+
+
+def _axis_as_floating_array(values: Any) -> np.ndarray:
+    """Return a floating ndarray preserving sub-float64 precision (e.g. float32)."""
+    if _is_xarray_dataarray(values):
+        values = values.data
+    if np.ma.isMaskedArray(values):
+        masked = np.ma.asarray(values)
+        if np.issubdtype(masked.dtype, np.floating):
+            return np.asarray(masked.filled(np.nan), dtype=masked.dtype)
+        return np.asarray(
+            np.ma.asarray(masked, dtype=float).filled(np.nan),
+            dtype=float,
+        )
+    raw = np.asarray(values)
+    if np.issubdtype(raw.dtype, np.floating):
+        return raw
+    return np.asarray(raw, dtype=float)
 
 
 def _axis_coordinate_1d(values: Any, axis_name: str) -> np.ndarray | None:
-    values = np.asarray(values, dtype=float)
+    values = _axis_as_floating_array(values)
     if values.ndim == 1:
         return values
     if values.ndim != 2:
@@ -164,18 +209,121 @@ def _axis_coordinate_1d(values: Any, axis_name: str) -> np.ndarray | None:
 
 
 def _axis_is_uniform(values: Any, rtol: float = 1e-6, atol: float = 1e-10) -> bool:
-    values = np.asarray(values, dtype=float)
-    if values.ndim != 1 or values.size < 3:
+    raw = _axis_as_floating_array(values)
+    src_dtype = raw.dtype
+    arr = np.asarray(raw, dtype=np.float64)
+    if arr.ndim != 1 or arr.size < 3:
         return True
-    diffs = np.diff(values)
+    diffs = np.diff(arr)
     if not np.all(np.isfinite(diffs)):
         return False
     reference = float(np.nanmedian(diffs))
     tolerance = max(float(atol), abs(reference) * float(rtol))
-    return np.all(np.abs(diffs - reference) <= tolerance)
+    if np.issubdtype(src_dtype, np.floating):
+        src_eps = float(np.finfo(src_dtype).eps)
+        if src_eps > float(np.finfo(np.float64).eps):
+            max_abs = float(np.max(np.abs(arr)))
+            tolerance = max(tolerance, 4.0 * src_eps * max(max_abs, abs(reference)))
+    return bool(np.all(np.abs(diffs - reference) <= tolerance))
 
 
-def _cell_edges_from_axis(values: Any) -> np.ndarray:
+def _extract_source_crs(ax: Any, transform: Any) -> Any:
+    """Return the source Cartopy CRS associated with *transform* on *ax*, if any."""
+    if transform is not None:
+        if hasattr(transform, "source_projection"):
+            return transform.source_projection
+        inner_a = getattr(transform, "_a", None)
+        if inner_a is not None and hasattr(inner_a, "source_projection"):
+            return inner_a.source_projection
+        if hasattr(transform, "proj4_params") or hasattr(transform, "is_geographic"):
+            return transform
+        if transform is getattr(ax, "transData", None):
+            return getattr(ax, "projection", None)
+        return None
+    return getattr(ax, "projection", None)
+
+
+def _is_geographic_crs(crs: Any) -> bool:
+    """Return whether a Cartopy CRS uses geographic degree coordinates."""
+    if crs is None:
+        return False
+    is_geo = getattr(crs, "is_geographic", None)
+    if isinstance(is_geo, bool):
+        return is_geo
+    is_geodetic = getattr(crs, "is_geodetic", None)
+    if callable(is_geodetic):
+        try:
+            is_geodetic_flag = bool(is_geodetic())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            is_geodetic_flag = False
+        if is_geodetic_flag:
+            return True
+    proj4 = getattr(crs, "proj4_params", None)
+    if isinstance(proj4, dict):
+        proj = str(proj4.get("proj", "")).lower()
+        if proj in {"latlong", "longlat", "lonlat", "latlon"}:
+            return True
+        if proj == "ob_tran" and str(proj4.get("o_proj", "")).lower() in {
+            "latlong",
+            "longlat",
+            "lonlat",
+            "latlon",
+        }:
+            return True
+    return False
+
+
+def _is_geographic_transform(ax: Any, transform: Any) -> bool:
+    """Return whether plotting coordinates represent geographic degrees."""
+    return _is_geographic_crs(_extract_source_crs(ax, transform))
+
+
+def _unwrap_longitudes_2d(lon2d: Any) -> np.ndarray:
+    """Continuously unwrap 2D geographic longitudes across columns and rows."""
+    arr = np.asarray(lon2d, dtype=float)
+    work = np.atleast_2d(arr).copy()
+    if work.size == 0:
+        return work.reshape(arr.shape)
+
+    if np.all(np.isfinite(work)):
+        if work.shape[0] > 1:
+            work[:, 0] = np.unwrap(work[:, 0], period=360.0)
+        if work.shape[1] > 1:
+            work = np.unwrap(work, axis=1, period=360.0)
+        return work.reshape(arr.shape)
+
+    ny = work.shape[0]
+    for row in range(ny):
+        valid = np.isfinite(work[row])
+        if np.count_nonzero(valid) > 1:
+            work[row, valid] = np.unwrap(work[row, valid], period=360.0)
+
+    last_valid_row: int | None = None
+    for row in range(ny):
+        valid = np.isfinite(work[row])
+        if not np.any(valid):
+            continue
+        if last_valid_row is not None:
+            ref = work[last_valid_row]
+            overlap = valid & np.isfinite(ref)
+            if np.any(overlap):
+                delta = float(np.median(work[row, overlap] - ref[overlap]))
+            else:
+                delta = float(
+                    np.median(work[row, valid]) - np.median(ref[np.isfinite(ref)])
+                )
+            shift = -360.0 * np.round(delta / 360.0)
+            if shift != 0.0:
+                work[row, valid] += shift
+        last_valid_row = row
+    return work.reshape(arr.shape)
+
+
+def _cell_edges_from_axis(
+    values: Any,
+    *,
+    bounds: tuple[float, float] | None = None,
+) -> np.ndarray:
     """Return inferred cell edges for one center-coordinate axis."""
     axis = np.asarray(values, dtype=float)
     if axis.ndim != 1 or axis.size == 0:
@@ -186,18 +334,24 @@ def _cell_edges_from_axis(values: Any) -> np.ndarray:
         center = float(axis[0])
         edges[0] = center - 0.5
         edges[1] = center + 0.5
-        return edges
+    else:
+        midpoints = 0.5 * (axis[:-1] + axis[1:])
+        edges[1:-1] = midpoints
+        edges[0] = axis[0] - 0.5 * (axis[1] - axis[0])
+        edges[-1] = axis[-1] + 0.5 * (axis[-1] - axis[-2])
 
-    midpoints = 0.5 * (axis[:-1] + axis[1:])
-    edges[1:-1] = midpoints
-    edges[0] = axis[0] - 0.5 * (axis[1] - axis[0])
-    edges[-1] = axis[-1] + 0.5 * (axis[-1] - axis[-2])
+    if bounds is not None:
+        lower, upper = float(bounds[0]), float(bounds[1])
+        edges = np.clip(edges, lower, upper)
     return edges
 
 
 def _rectilinear_cell_edges(
     x: Any,
     y: Any,
+    *,
+    y_bounds: tuple[float, float] | None = None,
+    unwrap_x: bool = False,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Return cell edges for 1D or meshgrid-like rectilinear coordinates."""
     x_values = np.asarray(x, dtype=float)
@@ -216,7 +370,16 @@ def _rectilinear_cell_edges(
     ):
         return None
 
-    return _cell_edges_from_axis(x_axis), _cell_edges_from_axis(y_axis)
+    if unwrap_x and x_axis.size >= 3:
+        x_finite = np.isfinite(x_axis)
+        if np.count_nonzero(x_finite) >= 3:
+            x_axis = x_axis.copy()
+            x_axis[x_finite] = np.unwrap(x_axis[x_finite], period=360.0)
+
+    return (
+        _cell_edges_from_axis(x_axis),
+        _cell_edges_from_axis(y_axis, bounds=y_bounds),
+    )
 
 
 def _center_grid_to_corner_grid(values: Any) -> np.ndarray:
@@ -269,9 +432,20 @@ def _center_grid_to_corner_grid(values: Any) -> np.ndarray:
     )
 
 
-def _scatter_cell_geometry(x: Any, y: Any) -> dict[str, np.ndarray] | None:
+def _scatter_cell_geometry(
+    x: Any,
+    y: Any,
+    *,
+    geographic: bool = False,
+) -> dict[str, np.ndarray] | None:
     """Return cell geometry metadata for rectilinear or curvilinear grids."""
-    rectilinear_edges = _rectilinear_cell_edges(x, y)
+    lat_bounds = (-90.0, 90.0) if geographic else None
+    rectilinear_edges = _rectilinear_cell_edges(
+        x,
+        y,
+        y_bounds=lat_bounds,
+        unwrap_x=geographic,
+    )
     if rectilinear_edges is not None:
         x_edges, y_edges = rectilinear_edges
         return {
@@ -285,10 +459,17 @@ def _scatter_cell_geometry(x: Any, y: Any) -> dict[str, np.ndarray] | None:
     if x_values.ndim != 2 or y_values.ndim != 2 or x_values.shape != y_values.shape:
         return None
 
+    if geographic:
+        x_values = _unwrap_longitudes_2d(x_values)
+    x_corners = _center_grid_to_corner_grid(x_values)
+    y_corners = _center_grid_to_corner_grid(y_values)
+    if lat_bounds is not None:
+        y_corners = np.clip(y_corners, lat_bounds[0], lat_bounds[1])
+
     return {
         "kind": np.asarray("curvilinear"),
-        "x_corners": _center_grid_to_corner_grid(x_values),
-        "y_corners": _center_grid_to_corner_grid(y_values),
+        "x_corners": x_corners,
+        "y_corners": y_corners,
     }
 
 
@@ -307,8 +488,8 @@ def _coerce_matching_plot_field(
 
 
 def _extract_meshgrid_axes(x: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
-    x_values = np.asarray(x, dtype=float)
-    y_values = np.asarray(y, dtype=float)
+    x_values = _axis_as_floating_array(x)
+    y_values = _axis_as_floating_array(y)
 
     if x_values.ndim == 1 and y_values.ndim == 1:
         return x_values, y_values
@@ -320,8 +501,8 @@ def _extract_meshgrid_axes(x: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
     if x_values.shape != y_values.shape:
         raise ValueError("2D x and y coordinates must have the same shape")
 
-    x_axis = np.asarray(x_values[0, :], dtype=float)
-    y_axis = np.asarray(y_values[:, 0], dtype=float)
+    x_axis = x_values[0, :]
+    y_axis = y_values[:, 0]
     if not np.allclose(x_values, x_axis[np.newaxis, :], equal_nan=True):
         raise ValueError(
             "2D x coordinates must be meshgrid-like when allow_non_uniform_grid=True"
@@ -356,8 +537,8 @@ def _normalize_regular_grid_orientation(
     color_field, _ = _coerce_matching_plot_field(color, expected_shape)
     linewidth_field, _ = _coerce_matching_plot_field(linewidth, expected_shape)
 
-    x_norm = np.asarray(x_axis, dtype=float)
-    y_norm = np.asarray(y_axis, dtype=float)
+    x_norm = x_axis
+    y_norm = y_axis
     u_norm = u_values
     v_norm = v_values
 

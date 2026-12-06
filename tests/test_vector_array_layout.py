@@ -31,29 +31,35 @@ def test_curly_vector_preserves_geometry_across_dataset_dimension_orders():
     v = np.broadcast_to(x, (len(y), len(x)))
     u = np.ones_like(v)
     fig, ax = plt.subplots()
-    ax.set(xlim=(0, 1), ylim=(0, 1))
-    fig.canvas.draw()
-    curves = []
-    for dims, u_data, v_data in [(("y", "x"), u, v), (("x", "y"), u.T, v.T)]:
-        ds = xr.Dataset(
-            {"u": (dims, u_data.copy(order="C")), "v": (dims, v_data.copy(order="C"))},
-            coords={"x": x, "y": y},
-        )
-        plot = curly_vector(
-            ds,
-            "x",
-            "y",
-            "u",
-            "v",
-            ax=ax,
-            start_points=[[0.2, 0.8]],
-            integration_direction="forward",
-            ref_magnitude=1,
-            ref_length_px=25,
-        )
-        curves.append(plot.lines.get_segments()[0])
+    try:
+        ax.set(xlim=(0, 1), ylim=(0, 1))
+        fig.canvas.draw()
+        curves = []
+        for dims, u_data, v_data in [(("y", "x"), u, v), (("x", "y"), u.T, v.T)]:
+            ds = xr.Dataset(
+                {
+                    "u": (dims, u_data.copy(order="C")),
+                    "v": (dims, v_data.copy(order="C")),
+                },
+                coords={"x": x, "y": y},
+            )
+            plot = curly_vector(
+                ds,
+                "x",
+                "y",
+                "u",
+                "v",
+                ax=ax,
+                start_points=[[0.2, 0.8]],
+                integration_direction="forward",
+                ref_magnitude=1,
+                ref_length_px=25,
+            )
+            curves.append(plot.lines.get_segments()[0])
 
-    np.testing.assert_allclose(curves[0][0], [0.2, 0.8])
-    dx, dy = curves[0][1] - curves[0][0]
-    assert dy / dx == pytest.approx(0.2, abs=0.02)
-    np.testing.assert_allclose(curves[0], curves[1])
+        np.testing.assert_allclose(curves[0][0], [0.2, 0.8])
+        dx, dy = curves[0][1] - curves[0][0]
+        assert dy / dx == pytest.approx(0.2, abs=0.02)
+        np.testing.assert_allclose(curves[0], curves[1])
+    finally:
+        plt.close(fig)
