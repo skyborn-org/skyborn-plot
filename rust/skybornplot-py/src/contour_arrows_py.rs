@@ -45,7 +45,7 @@ impl<'py> StrictVertices<'py> {
         }
         let arr2 = obj.extract::<PyReadonlyArray2<'py, f64>>()?;
         let nverts = shape[0];
-        if arr2.as_slice().is_ok() {
+        if arr2.is_c_contiguous() && arr2.as_slice().is_ok() {
             return Ok(Self::Borrowed(arr2, nverts));
         }
         let contig = arr2.as_array().as_standard_layout().into_owned();

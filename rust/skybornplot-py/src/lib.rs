@@ -78,7 +78,8 @@ impl<'py> F64Buffer<'py> {
     pub(crate) fn extract(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
         if let Ok(arr64) = obj.extract::<PyReadonlyArrayDyn<'py, f64>>() {
             let shape = ShapeBuf::from_slice(arr64.shape());
-            if arr64.as_slice().is_ok() {
+            // The kernels index flat buffers in row-major order.
+            if arr64.is_c_contiguous() && arr64.as_slice().is_ok() {
                 return Ok(Self::Borrowed(arr64, shape));
             }
             let contig = arr64.as_array().as_standard_layout().into_owned();
@@ -87,18 +88,22 @@ impl<'py> F64Buffer<'py> {
         }
         if let Ok(arr32) = obj.extract::<PyReadonlyArrayDyn<'py, f32>>() {
             let shape = ShapeBuf::from_slice(arr32.shape());
-            let vec: Vec<f64> = if let Ok(slice32) = arr32.as_slice() {
-                slice32.iter().map(|&v| v as f64).collect()
+            let vec: Vec<f64> = if arr32.is_c_contiguous() {
+                if let Ok(slice32) = arr32.as_slice() {
+                    slice32.iter().map(|&v| v as f64).collect()
+                } else {
+                    arr32.as_array().iter().map(|&v| v as f64).collect()
+                }
             } else {
                 arr32.as_array().iter().map(|&v| v as f64).collect()
             };
             return Ok(Self::Owned(vec, shape));
         }
         let np = py.import("numpy")?;
-        let arr_obj = np.call_method1("asarray", (obj, np.getattr("float64")?))?;
+        let arr_obj = np.call_method1("asarray", (obj, np.getattr("float64")?, "C"))?;
         let arr64 = arr_obj.extract::<PyReadonlyArrayDyn<'py, f64>>()?;
         let shape = ShapeBuf::from_slice(arr64.shape());
-        if arr64.as_slice().is_ok() {
+        if arr64.is_c_contiguous() && arr64.as_slice().is_ok() {
             return Ok(Self::Borrowed(arr64, shape));
         }
         let contig = arr64.as_array().as_standard_layout().into_owned();
@@ -132,7 +137,7 @@ impl<'py> BoolBuffer<'py> {
     pub(crate) fn extract(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
         if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, bool>>() {
             let shape = ShapeBuf::from_slice(arr.shape());
-            if arr.as_slice().is_ok() {
+            if arr.is_c_contiguous() && arr.as_slice().is_ok() {
                 return Ok(Self::Borrowed(arr, shape));
             }
             let contig = arr.as_array().as_standard_layout().into_owned();
@@ -140,10 +145,10 @@ impl<'py> BoolBuffer<'py> {
             return Ok(Self::Owned(vec, shape));
         }
         let np = py.import("numpy")?;
-        let arr_obj = np.call_method1("asarray", (obj, np.getattr("bool_")?))?;
+        let arr_obj = np.call_method1("asarray", (obj, np.getattr("bool_")?, "C"))?;
         let arr = arr_obj.extract::<PyReadonlyArrayDyn<'py, bool>>()?;
         let shape = ShapeBuf::from_slice(arr.shape());
-        if arr.as_slice().is_ok() {
+        if arr.is_c_contiguous() && arr.as_slice().is_ok() {
             return Ok(Self::Borrowed(arr, shape));
         }
         let contig = arr.as_array().as_standard_layout().into_owned();
