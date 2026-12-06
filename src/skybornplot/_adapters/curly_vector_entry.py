@@ -5,6 +5,21 @@ from __future__ import annotations
 from collections.abc import Hashable
 from typing import Any
 
+import numpy as np
+
+
+def _transform_regridded_start_points(start_points, *, src_crs, target_proj):
+    """Transform source-CRS start_points into target_proj coordinates after regridding."""
+    if start_points is None:
+        return None
+    points = np.asanyarray(start_points, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 2:
+        raise ValueError("'start_points' must be an (N, 2) array")
+    if points.shape[0] == 0:
+        return points
+    transformed = target_proj.transform_points(src_crs, points[:, 0], points[:, 1])
+    return np.asarray(transformed[..., :2], dtype=float)
+
 
 def _prepare_curly_vector_dataset_inputs_impl(
     ax,
@@ -53,13 +68,20 @@ def _prepare_curly_vector_dataset_inputs_impl(
             if curvilinear_regrid_shape is not None
             else default_curvilinear_regrid_shape_fn(x, density)
         )
+        curvilinear_kwargs: dict[str, Any] = {"target_shape": target_shape}
+        effective_crs = (
+            src_crs if src_crs is not None else getattr(ax, "projection", None)
+        )
+        is_geographic = getattr(effective_crs, "is_geographic", None)
+        if isinstance(is_geographic, bool):
+            curvilinear_kwargs["unwrap_longitudes"] = is_geographic
         regrid_result = regrid_curvilinear_vectors_fn(
             x,
             y,
             u,
             v,
             *scalar_fields,
-            target_shape=target_shape,
+            **curvilinear_kwargs,
         )
         x, y, u, v, *scalar_grids = regrid_result
         for key, scalar_grid in zip(scalar_keys, scalar_grids):
@@ -216,6 +238,7 @@ def _curly_vector_from_dataset_impl(
 
     if ax is None:
         ax = gca_fn()
+    source_transform = transform
     x, y, u, v, color, linewidth, transform = prepare_curly_vector_dataset_inputs_fn(
         ax=ax,
         x=x,
@@ -230,6 +253,12 @@ def _curly_vector_from_dataset_impl(
         linewidth=linewidth,
         density=density,
     )
+    if regrid_shape is not None and start_points is not None:
+        start_points = _transform_regridded_start_points(
+            start_points,
+            src_crs=source_transform,
+            target_proj=ax.projection,
+        )
 
     scope = {
         "density": density,
@@ -334,6 +363,7 @@ def _curly_vector_from_arrays_impl(
         vmax=vmax,
     )
 
+    source_transform = transform
     x, y, u, v, color, linewidth, transform = prepare_curly_vector_dataset_inputs_fn(
         ax=ax,
         x=asarray_fn(x),
@@ -348,6 +378,12 @@ def _curly_vector_from_arrays_impl(
         linewidth=linewidth,
         density=density,
     )
+    if regrid_shape is not None and start_points is not None:
+        start_points = _transform_regridded_start_points(
+            start_points,
+            src_crs=source_transform,
+            target_proj=ax.projection,
+        )
 
     scope = {
         "density": density,

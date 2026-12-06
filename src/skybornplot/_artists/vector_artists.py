@@ -32,11 +32,13 @@ def _pack_display_curves(display_curves):
 def _build_open_arrow_segments_batch(
     *,
     transform,
-    display_curves,
+    display_curves=None,
     head_lengths_px,
     head_widths_px,
     inverse_transform=None,
     build_open_arrow_segments_batch_fn=None,
+    display_points=None,
+    curve_offsets=None,
 ):
     """Build many open-arrow head line segments in one batch.
 
@@ -47,7 +49,15 @@ def _build_open_arrow_segments_batch(
 
     if build_open_arrow_segments_batch_fn is None:
         return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
-    packed_points, curve_offsets = _pack_display_curves(display_curves)
+    if display_points is not None and curve_offsets is not None:
+        packed_points = np.asarray(display_points, dtype=float)
+        curve_offsets = np.asarray(curve_offsets, dtype=np.intp)
+        if len(curve_offsets) <= 1:
+            return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
+    else:
+        if display_curves is None:
+            return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
+        packed_points, curve_offsets = _pack_display_curves(display_curves)
     native_result = build_open_arrow_segments_batch_fn(
         packed_points,
         curve_offsets,
@@ -142,18 +152,76 @@ def _assemble_open_head_streamlines(
         counts = np.zeros(shaft_count, dtype=np.intp)
     else:
         counts = np.bincount(source_positions, minlength=shaft_count)
+    repeat_counts = counts + 1
+
+    total_streamlines = shaft_count + len(head_segments)
+    colors_is_ndarray = use_multicolor_lines and isinstance(shaft_colors, np.ndarray)
+    widths_is_ndarray = use_linewidth_field and isinstance(shaft_linewidths, np.ndarray)
+
+    if len(head_segments) == 0:
+        streamlines = list(shafts)
+        if not use_multicolor_lines:
+            line_colors = None
+        elif colors_is_ndarray:
+            line_colors = shaft_colors
+        else:
+            line_colors = list(shaft_colors)
+        if not use_linewidth_field:
+            line_widths = None
+        elif widths_is_ndarray:
+            line_widths = shaft_linewidths
+        else:
+            line_widths = list(shaft_linewidths)
+        return streamlines, line_colors, line_widths
+
+    if (
+        len(head_segments) == shaft_count
+        and np.array_equal(source_positions, np.arange(shaft_count, dtype=source_positions.dtype))
+    ):
+        streamlines = [None] * total_streamlines
+        streamlines[0::2] = shafts
+        streamlines[1::2] = list(head_segments)
+        if not use_multicolor_lines:
+            line_colors = None
+        elif colors_is_ndarray:
+            line_colors = np.repeat(shaft_colors, 2, axis=0)
+        else:
+            line_colors = [None] * total_streamlines
+            line_colors[0::2] = shaft_colors
+            line_colors[1::2] = shaft_colors
+        if not use_linewidth_field:
+            line_widths = None
+        elif widths_is_ndarray:
+            line_widths = np.repeat(shaft_linewidths, 2, axis=0)
+        else:
+            line_widths = [None] * total_streamlines
+            line_widths[0::2] = shaft_linewidths
+            line_widths[1::2] = shaft_linewidths
+        return streamlines, line_colors, line_widths
+
     offsets = np.zeros(shaft_count + 1, dtype=np.intp)
     np.cumsum(counts, out=offsets[1:])
 
-    total_streamlines = shaft_count + len(head_segments)
     streamlines = [None] * total_streamlines
-    line_colors = [None] * total_streamlines if use_multicolor_lines else None
-    line_widths = [None] * total_streamlines if use_linewidth_field else None
+    if not use_multicolor_lines:
+        line_colors = None
+    elif colors_is_ndarray:
+        line_colors = np.repeat(shaft_colors, repeat_counts, axis=0)
+    else:
+        line_colors = [None] * total_streamlines
 
+    if not use_linewidth_field:
+        line_widths = None
+    elif widths_is_ndarray:
+        line_widths = np.repeat(shaft_linewidths, repeat_counts, axis=0)
+    else:
+        line_widths = [None] * total_streamlines
+
+    offsets_list = offsets.tolist()
     cursor = 0
     for idx in range(shaft_count):
-        seg_start = int(offsets[idx])
-        seg_end = int(offsets[idx + 1])
+        seg_start = offsets_list[idx]
+        seg_end = offsets_list[idx + 1]
         seg_count = seg_end - seg_start
 
         streamlines[cursor] = shafts[idx]
@@ -165,9 +233,9 @@ def _assemble_open_head_streamlines(
             )
 
         style_span = 1 + seg_count
-        if line_colors is not None:
+        if line_colors is not None and not colors_is_ndarray:
             line_colors[cursor : cursor + style_span] = [shaft_colors[idx]] * style_span
-        if line_widths is not None:
+        if line_widths is not None and not widths_is_ndarray:
             line_widths[cursor : cursor + style_span] = [
                 shaft_linewidths[idx]
             ] * style_span
@@ -180,12 +248,14 @@ def _assemble_open_head_streamlines(
 def _build_filled_arrow_polygons_batch(
     *,
     transform,
-    display_curves,
+    display_curves=None,
     head_lengths_px,
     head_widths_px,
     inverse_transform=None,
     build_filled_arrow_polygons_batch_fn=None,
     display_points_to_data_fn=None,
+    display_points=None,
+    curve_offsets=None,
 ):
     """Build many filled-arrow polygons in one batch.
 
@@ -194,7 +264,14 @@ def _build_filled_arrow_polygons_batch(
     rather than as a production fallback path.
     """
 
-    count = len(display_curves)
+    use_packed = display_points is not None and curve_offsets is not None
+    if use_packed:
+        curve_offsets = np.asarray(curve_offsets, dtype=np.intp)
+        count = max(len(curve_offsets) - 1, 0)
+    else:
+        if display_curves is None:
+            return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
+        count = len(display_curves)
     head_lengths_px = np.asarray(head_lengths_px, dtype=float)
     head_widths_px = np.asarray(head_widths_px, dtype=float)
     if head_lengths_px.shape != (count,) or head_widths_px.shape != (count,):
@@ -204,7 +281,10 @@ def _build_filled_arrow_polygons_batch(
 
     if build_filled_arrow_polygons_batch_fn is None:
         return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
-    packed_points, curve_offsets = _pack_display_curves(display_curves)
+    if use_packed:
+        packed_points = np.asarray(display_points, dtype=float)
+    else:
+        packed_points, curve_offsets = _pack_display_curves(display_curves)
     native_result = build_filled_arrow_polygons_batch_fn(
         packed_points,
         curve_offsets,
@@ -231,6 +311,26 @@ def _build_filled_arrow_polygons_batch(
         data_polygons[finite_valid],
         np.asarray(source_positions, dtype=int)[finite_valid],
     )
+
+
+def _is_per_item_color_list(value, count):
+    if not isinstance(value, list) or len(value) != count:
+        return False
+    return not (
+        count in (3, 4)
+        and all(
+            isinstance(item, (int, float, np.number)) and not isinstance(item, bool)
+            for item in value
+        )
+    )
+
+
+def _is_per_item_color_ndarray(value, count):
+    if not isinstance(value, np.ndarray) or value.ndim == 0 or value.shape[0] != count:
+        return False
+    if value.ndim == 2:
+        return True
+    return value.ndim == 1 and not np.issubdtype(value.dtype, np.number)
 
 
 def _assemble_filled_head_artists(
@@ -274,21 +374,55 @@ def _assemble_filled_head_artists(
     """
 
     streamlines = list(shafts)
-    line_colors = list(shaft_colors) if use_multicolor_lines else None
-    line_widths = list(shaft_linewidths) if use_linewidth_field else None
+    if not use_multicolor_lines:
+        line_colors = None
+    elif isinstance(shaft_colors, np.ndarray):
+        line_colors = shaft_colors
+    else:
+        line_colors = list(shaft_colors)
 
-    polygon_sources = np.asarray(polygon_sources, dtype=int)
+    if not use_linewidth_field:
+        line_widths = None
+    elif isinstance(shaft_linewidths, np.ndarray):
+        line_widths = shaft_linewidths
+    else:
+        line_widths = list(shaft_linewidths)
+
+    polygon_sources = np.asarray(polygon_sources, dtype=np.intp)
     if polygon_sources.shape != (len(filled_polygons),):
         raise ValueError("polygon_sources must match filled_polygons")
     if len(polygon_sources) == 0:
         return streamlines, line_colors, line_widths, [], [], []
 
-    polygon_facecolors = [facecolors[int(source_idx)] for source_idx in polygon_sources]
-    polygon_edgecolors = [edgecolors[int(source_idx)] for source_idx in polygon_sources]
-    polygon_linewidths = [
-        max(float(shaft_linewidths[int(source_idx)]) * 0.5, 0.5)
-        for source_idx in polygon_sources
-    ]
+    if _is_per_item_color_ndarray(facecolors, len(shafts)):
+        polygon_facecolors = facecolors[polygon_sources]
+    elif _is_per_item_color_list(facecolors, len(shafts)):
+        polygon_facecolors = [
+            facecolors[int(source_idx)] for source_idx in polygon_sources
+        ]
+    else:
+        polygon_facecolors = facecolors
+
+    if _is_per_item_color_ndarray(edgecolors, len(shafts)):
+        polygon_edgecolors = edgecolors[polygon_sources]
+    elif _is_per_item_color_list(edgecolors, len(shafts)):
+        polygon_edgecolors = [
+            edgecolors[int(source_idx)] for source_idx in polygon_sources
+        ]
+    else:
+        polygon_edgecolors = edgecolors
+
+    if isinstance(shaft_linewidths, np.ndarray):
+        polygon_linewidths = np.maximum(
+            shaft_linewidths[polygon_sources] * 0.5, 0.5
+        )
+    elif np.isscalar(shaft_linewidths):
+        polygon_linewidths = max(float(shaft_linewidths) * 0.5, 0.5)
+    else:
+        polygon_linewidths = [
+            max(float(shaft_linewidths[int(source_idx)]) * 0.5, 0.5)
+            for source_idx in polygon_sources
+        ]
     return (
         streamlines,
         line_colors,
