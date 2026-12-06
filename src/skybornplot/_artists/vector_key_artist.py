@@ -144,9 +144,10 @@ class CurlyVectorKey(Artist):
         self._text_measure_cache: dict[Any, tuple[float, float]] = {}
         self._layout_cache_key: Any = None
 
+        # The key may extend outside the axes, just like its children.
+        self.set_clip_on(False)
         self.set_zorder(10)
         self.ax.add_artist(self)
-        self.set_clip_on(False)
 
     def _format_reference_value(self) -> str:
         rounded = round(self.U)
@@ -489,7 +490,7 @@ class CurlyVectorKey(Artist):
                 except (TypeError, ValueError):
                     arrow_length = np.nan
                 if np.isfinite(arrow_length) and arrow_length > 0.0:
-                    return max(arrow_length, 0.012)
+                    return arrow_length
 
             max_magnitude = getattr(self.curly_vector_set, "max_magnitude", None)
             ref_length_fraction = getattr(
@@ -503,7 +504,7 @@ class CurlyVectorKey(Artist):
                 except (TypeError, ValueError):
                     arrow_length = np.nan
                 if np.isfinite(arrow_length) and arrow_length > 0.0:
-                    return max(arrow_length, 0.012)
+                    return arrow_length
 
             reference_speed = max(float(getattr(self, "reference_speed", 2.0)), 1e-12)
             scale_factor = float(self.U) / reference_speed
@@ -585,9 +586,8 @@ class CurlyVectorKey(Artist):
             "alpha": self.arrow_props.get("alpha", 1.0),
         }
 
-    def set_figure(self, fig: Figure) -> None:
-        super().set_figure(fig)
-        for artist in (
+    def get_children(self) -> list[Artist]:
+        return [
             self.patch,
             self.arrow,
             self.head_left,
@@ -595,7 +595,11 @@ class CurlyVectorKey(Artist):
             self.head_fill,
             self.text,
             self.text2,
-        ):
+        ]
+
+    def set_figure(self, fig: Figure) -> None:
+        super().set_figure(fig)
+        for artist in self.get_children():
             artist.set_figure(fig)
 
     def get_window_extent(self, renderer: RendererBase | None = None) -> Bbox:
@@ -617,15 +621,7 @@ class CurlyVectorKey(Artist):
             return Bbox.null()
 
         fig = self.figure or getattr(self.ax, "figure", None)
-        child_artists = (
-            self.patch,
-            self.arrow,
-            self.head_left,
-            self.head_right,
-            self.head_fill,
-            self.text,
-            self.text2,
-        )
+        child_artists = self.get_children()
         if fig is not None:
             for artist in child_artists:
                 if artist.figure is None:
@@ -655,15 +651,7 @@ class CurlyVectorKey(Artist):
             return
 
         self._update_layout(renderer)
-        for artist in (
-            self.patch,
-            self.arrow,
-            self.head_left,
-            self.head_right,
-            self.head_fill,
-            self.text,
-            self.text2,
-        ):
+        for artist in self.get_children():
             if artist.get_visible():
                 artist.draw(renderer)
         self.stale = False

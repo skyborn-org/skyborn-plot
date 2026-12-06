@@ -1637,7 +1637,9 @@ class TestCoordinateHelpers:
             [1000, 925, 850, 700, 500, 300, 200, 100, 50, 10], dtype=np.float32
         )
         assert _axis_is_uniform(plev_f32) is False
-        assert _axis_is_uniform(np.array([0.0, 1.0, 2.01, 3.0], dtype=np.float32)) is False
+        assert (
+            _axis_is_uniform(np.array([0.0, 1.0, 2.01, 3.0], dtype=np.float32)) is False
+        )
 
         # _extract_meshgrid_axes and _normalize_regular_grid_orientation preserve float32.
         x_ex, y_ex = _extract_meshgrid_axes(lon_f32[:5], lat_f32[:4])
@@ -1697,8 +1699,13 @@ class TestCoordinateHelpers:
         assert _is_geographic_crs(None) is False
         assert _is_geographic_crs(SimpleNamespace(is_geographic=True)) is True
         assert _is_geographic_crs(SimpleNamespace(is_geographic=False)) is False
-        assert _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "latlong"})) is True
-        assert _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "merc"})) is False
+        assert (
+            _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "latlong"}))
+            is True
+        )
+        assert (
+            _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "merc"})) is False
+        )
 
     def test_vectorized_open_arrow_and_edge_size_helpers_match_scalar(self):
         mags = np.array([-2.0, 0.0, 3.5, 10.0, 25.0, np.nan])
@@ -3861,7 +3868,7 @@ class TestPlotGeometryAndBugFixRegressions:
 
             key = curly_vector_key(ax, res, U=6.0)
             assert key.arrow_length == pytest.approx(
-                max(res.glyph_length_axes_fraction(6.0), 0.012)
+                res.glyph_length_axes_fraction(6.0)
             )
             with pytest.raises(TypeError, match="multiple values for argument 'ax'"):
                 curly_vector_key(ax, res, ax=ax)
