@@ -14,7 +14,13 @@ from ..contour_core import (
     build_swept_arrow_segments as _native_build_swept_arrow_segments,
 )
 
-# Import C-accelerated functions
+# Import C-accelerated / Rust-accelerated functions
+from .contour_arrows_core import (
+    build_filled_arrow_triangles as _native_build_filled_arrow_triangles,
+)
+from .contour_arrows_core import (
+    build_line_arrow_segments as _native_build_line_arrow_segments,
+)
 from .contour_arrows_core import local_straightness_score as _local_straightness_score_c
 from .contour_arrows_core import (
     local_tangent_at_distance as _local_tangent_at_distance_c,
@@ -380,6 +386,10 @@ def _build_arrow_segments(
     )
 
 
+_DEFAULT_BUILD_ARROW_TRIANGLES_PY = _build_arrow_triangles_python
+_DEFAULT_BUILD_ARROW_SEGMENTS_PY = _build_arrow_segments_python
+
+
 def _add_contour_arrows(
     contour_set: Any,
     ax: Any,
@@ -457,15 +467,28 @@ def _add_contour_arrows(
 
         # Build arrows based on style
         if arrow_style == "filled":
-            # Use filled triangles for better visual appearance
-            display_triangles, display_head_metadata = _build_arrow_triangles_python(
-                display_vertices,
-                total_length,
-                arrow_count,
-                local_arrow_length,
-                arrow_size,
-                arrow_min_spacing,
-            )
+            if _build_arrow_triangles_python is _DEFAULT_BUILD_ARROW_TRIANGLES_PY:
+                display_triangles, display_head_metadata = (
+                    _native_build_filled_arrow_triangles(
+                        display_vertices,
+                        total_length,
+                        arrow_count,
+                        local_arrow_length,
+                        arrow_size,
+                        arrow_min_spacing,
+                    )
+                )
+            else:
+                display_triangles, display_head_metadata = (
+                    _build_arrow_triangles_python(
+                        display_vertices,
+                        total_length,
+                        arrow_count,
+                        local_arrow_length,
+                        arrow_size,
+                        arrow_min_spacing,
+                    )
+                )
 
             # Draw contour line
             line = LineCollection(
@@ -485,9 +508,10 @@ def _add_contour_arrows(
 
             # Draw filled triangle arrowheads
             if len(display_triangles):
-                data_triangles = [
-                    inverted_transform.transform(tri) for tri in display_triangles
-                ]
+                triangles_arr = np.asarray(display_triangles, dtype=float)
+                data_triangles = inverted_transform.transform(
+                    triangles_arr.reshape(-1, 2)
+                ).reshape(triangles_arr.shape)
                 poly = PolyCollection(
                     data_triangles,
                     facecolors=[color],
@@ -527,6 +551,17 @@ def _add_contour_arrows(
                         local_arrow_length,
                         arrow_size,
                         arrow_angle,
+                        arrow_min_spacing,
+                    )
+                )
+            elif _build_arrow_segments_python is _DEFAULT_BUILD_ARROW_SEGMENTS_PY:
+                display_head_segments, display_head_metadata = (
+                    _native_build_line_arrow_segments(
+                        display_vertices,
+                        total_length,
+                        arrow_count,
+                        local_arrow_length,
+                        arrow_size,
                         arrow_min_spacing,
                     )
                 )

@@ -457,6 +457,165 @@ pub(crate) fn select_arrow_end_distances_with_profile(
     selected
 }
 
+/// Batched arrowhead geometry and span metadata produced in display space.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArrowHeadBatch {
+    /// Flattened coordinates:
+    /// - `filled`: `count * 6` `f64`s representing `(count, 3, 2)` triangle vertices `[end, left, right]`.
+    /// - `line`: `count * 8` `f64`s representing `(count * 2, 2, 2)` barb segments `[[end, left], [end, right]]`.
+    pub heads: Vec<f64>,
+    /// Flattened `[start_x, start_y, end_x, end_y]` spans (`count * 4` `f64`s, shape `(count, 2, 2)`).
+    pub meta: Vec<f64>,
+    /// Number of arrowheads emitted.
+    pub count: usize,
+}
+
+#[inline]
+fn allclose_2d(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() <= 1e-8 + 1e-5 * b[0].abs()
+        && (a[1] - b[1]).abs() <= 1e-8 + 1e-5 * b[1].abs()
+}
+
+fn build_arrow_heads_impl(
+    vertices: &[f64],
+    nverts: usize,
+    total_length: f64,
+    arrow_count: usize,
+    arrow_length: f64,
+    arrow_size: f64,
+    min_spacing_override: Option<f64>,
+    filled: bool,
+) -> ArrowHeadBatch {
+    if nverts < 2
+        || vertices.len() < nverts * 2
+        || !total_length.is_finite()
+        || total_length <= 0.0
+        || arrow_count == 0
+        || !arrow_length.is_finite()
+        || arrow_length <= 0.0
+        || !arrow_size.is_finite()
+        || arrow_size <= 0.0
+    {
+        return ArrowHeadBatch::default();
+    }
+
+    let Some(profile) = PathProfile::from_vertices(vertices, nverts) else {
+        return ArrowHeadBatch::default();
+    };
+
+    let distances = select_arrow_end_distances_with_profile(
+        vertices,
+        nverts,
+        &profile,
+        total_length,
+        arrow_count,
+        arrow_length,
+        min_spacing_override,
+    );
+
+    let per_head = if filled { 6 } else { 8 };
+    let mut heads = Vec::with_capacity(distances.len() * per_head);
+    let mut meta = Vec::with_capacity(distances.len() * 4);
+    let mut written = 0usize;
+
+    for &end_distance in &distances {
+        let Some(start) =
+            profile.point_at_distance(vertices, nverts, 0.0_f64.max(end_distance - arrow_length))
+        else {
+            continue;
+        };
+        let Some(end) = profile.point_at_distance(vertices, nverts, end_distance) else {
+            continue;
+        };
+        if allclose_2d(start, end) {
+            continue;
+        }
+
+        let vx = end[0] - start[0];
+        let vy = end[1] - start[1];
+        let vector_length = hypot2(vx, vy);
+        if !vector_length.is_finite() || vector_length <= 0.0 {
+            continue;
+        }
+
+        let tangent = profile
+            .local_tangent_at_distance(
+                vertices,
+                nverts,
+                end_distance,
+                total_length,
+                arrow_length * 0.25,
+            )
+            .unwrap_or([vx / vector_length, vy / vector_length]);
+        let normal = [-tangent[1], tangent[0]];
+        let half_width = vector_length * arrow_size * 0.5;
+        let left_x = start[0] + normal[0] * half_width;
+        let left_y = start[1] + normal[1] * half_width;
+        let right_x = start[0] - normal[0] * half_width;
+        let right_y = start[1] - normal[1] * half_width;
+
+        if filled {
+            heads.extend_from_slice(&[end[0], end[1], left_x, left_y, right_x, right_y]);
+        } else {
+            heads.extend_from_slice(&[
+                end[0], end[1], left_x, left_y, end[0], end[1], right_x, right_y,
+            ]);
+        }
+        meta.extend_from_slice(&[start[0], start[1], end[0], end[1]]);
+        written += 1;
+    }
+
+    ArrowHeadBatch {
+        heads,
+        meta,
+        count: written,
+    }
+}
+
+/// Build filled triangle arrowheads (`"filled"` style) in a single batched pass.
+pub fn build_filled_arrow_triangles(
+    vertices: &[f64],
+    nverts: usize,
+    total_length: f64,
+    arrow_count: usize,
+    arrow_length: f64,
+    arrow_size: f64,
+    min_spacing_override: Option<f64>,
+) -> ArrowHeadBatch {
+    build_arrow_heads_impl(
+        vertices,
+        nverts,
+        total_length,
+        arrow_count,
+        arrow_length,
+        arrow_size,
+        min_spacing_override,
+        true,
+    )
+}
+
+/// Build flat-backed V-shaped arrowhead segments (`"line"` style) in a single batched pass.
+pub fn build_line_arrow_segments(
+    vertices: &[f64],
+    nverts: usize,
+    total_length: f64,
+    arrow_count: usize,
+    arrow_length: f64,
+    arrow_size: f64,
+    min_spacing_override: Option<f64>,
+) -> ArrowHeadBatch {
+    build_arrow_heads_impl(
+        vertices,
+        nverts,
+        total_length,
+        arrow_count,
+        arrow_length,
+        arrow_size,
+        min_spacing_override,
+        false,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +737,43 @@ mod tests {
         let nan_verts = [0.0, f64::NAN, 10.0, 0.0];
         let fallback = select_arrow_end_distances(&nan_verts, 2, 10.0, 2, 1.0, None);
         assert_eq!(fallback.len(), 2);
+    }
+
+    #[test]
+    fn batched_filled_and_line_arrow_builders_match_geometry() {
+        let line = [0.0, 0.0, 100.0, 0.0];
+        let tri = build_filled_arrow_triangles(&line, 2, 100.0, 2, 10.0, 0.5, None);
+        assert_eq!(tri.count, 2);
+        assert_eq!(tri.heads.len(), 12);
+        assert_eq!(tri.meta.len(), 8);
+        // Horizontal line: tangent=(1,0), normal=(0,1), width=10*0.5=5 -> half=2.5
+        let ex0 = tri.heads[0];
+        let ey0 = tri.heads[1];
+        assert!(ey0.abs() < 1e-12);
+        assert!((tri.heads[2] - (ex0 - 10.0)).abs() < 1e-12);
+        assert!((tri.heads[3] - 2.5).abs() < 1e-12);
+        assert!((tri.heads[4] - (ex0 - 10.0)).abs() < 1e-12);
+        assert!((tri.heads[5] - (-2.5)).abs() < 1e-12);
+
+        let seg = build_line_arrow_segments(&line, 2, 100.0, 2, 10.0, 0.5, None);
+        assert_eq!(seg.count, 2);
+        assert_eq!(seg.heads.len(), 16);
+        assert_eq!(seg.meta, tri.meta);
+        assert!((seg.heads[0] - ex0).abs() < 1e-12);
+        assert!((seg.heads[2] - (ex0 - 10.0)).abs() < 1e-12);
+        assert!((seg.heads[3] - 2.5).abs() < 1e-12);
+        assert!((seg.heads[6] - (ex0 - 10.0)).abs() < 1e-12);
+        assert!((seg.heads[7] - (-2.5)).abs() < 1e-12);
+
+        // Degenerate skip
+        let short = [0.0, 0.0, 1e-10, 0.0];
+        assert_eq!(
+            build_filled_arrow_triangles(&short, 2, 1e-10, 1, 1.0, 0.4, None).count,
+            0
+        );
+        assert_eq!(
+            build_line_arrow_segments(&short, 2, 1e-10, 1, 1.0, 0.4, None).count,
+            0
+        );
     }
 }
