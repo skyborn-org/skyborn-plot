@@ -72,9 +72,7 @@ class CurlyVectorPlotSet:
                 else None
             )
         else:
-            self.max_magnitude = (
-                None if max_magnitude is None else float(max_magnitude)
-            )
+            self.max_magnitude = None if max_magnitude is None else float(max_magnitude)
         self.scale_factor = 2.0 if integration_direction == "both" else 1.0
 
     def remove(self) -> None:
@@ -109,6 +107,10 @@ class CurlyVectorPlotSet:
         if not np.isfinite(magnitude_value) or magnitude_value <= 0.0:
             return 0.0
 
+        # The key may be measured or drawn before the vector collections.
+        geometry = getattr(self.lines, "geometry", None)
+        if geometry is not None:
+            geometry.refresh()
         if self.length_scale is not None and self.axes is not None:
             axes_width_px = max(
                 float(self.length_scale.get("axes_width_px") or self.axes.bbox.width),

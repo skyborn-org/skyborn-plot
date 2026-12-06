@@ -10,6 +10,7 @@ import matplotlib.collections as mcollections
 import matplotlib.colors as mcolors
 import matplotlib.lines as mlines
 import numpy as np
+from matplotlib.artist import allow_rasterization
 
 from .._artists import vector_artists as _artist_helpers
 from .._shared.coords import _coerce_matching_plot_field
@@ -31,9 +32,7 @@ _OPEN_ARROW_TWO_SIN_HALF = float(2.0 * np.sin(0.5))
 def _as_finite_or_nan_float64(values):
     """Return a float64 ndarray with masked and +/-inf entries converted to NaN."""
     if np.ma.isMaskedArray(values):
-        arr = np.asarray(
-            np.ma.asarray(values, dtype=float).filled(np.nan), dtype=float
-        )
+        arr = np.asarray(np.ma.asarray(values, dtype=float).filled(np.nan), dtype=float)
     else:
         arr = np.asarray(values, dtype=float)
     if np.isinf(arr).any():
@@ -51,9 +50,7 @@ def _validate_positive_finite_optional(value, name):
     return numeric
 
 
-def _resolve_open_arrow_sizes_vectorized(
-    magnitudes, max_mag, min_edge_px, max_edge_px
-):
+def _resolve_open_arrow_sizes_vectorized(magnitudes, max_mag, min_edge_px, max_edge_px):
     """Vectorized equivalent of ``_resolve_open_arrow_size(_ncl_arrow_edge_size_px(...))``."""
     mags = np.asarray(magnitudes, dtype=float)
     safe_max_mag = max(float(max_mag), 1e-12)
@@ -960,6 +957,50 @@ def _build_ncl_curve(
     return None
 
 
+class _VectorGeometry:
+    """Rebuild the existing artists when a draw changes their display transform."""
+
+    def __init__(self, result, transform, rebuild):
+        self.result = result
+        self.transform = transform
+        self.rebuild = rebuild
+        self.view = self._view()
+
+    def _view(self):
+        axes = self.result.axes
+        return (
+            tuple(axes.bbox.bounds),
+            tuple(axes.viewLim.bounds),
+            tuple(self.transform.get_affine().get_matrix().flat),
+            axes.get_xscale(),
+            axes.get_yscale(),
+        )
+
+    def refresh(self):
+        view = self._view()
+        if view != self.view:
+            self.view = view
+            self.rebuild(existing_result=self.result)
+
+
+class _VectorGeometryOnDraw:
+    geometry = None
+
+    @allow_rasterization
+    def draw(self, renderer):
+        if self.geometry is not None:
+            self.geometry.refresh()
+        super().draw(renderer)
+
+
+class _VectorLines(_VectorGeometryOnDraw, mcollections.LineCollection):
+    pass
+
+
+class _VectorHeads(_VectorGeometryOnDraw, mcollections.PolyCollection):
+    pass
+
+
 def _curly_vector_ncl_impl(
     axes,
     x,
@@ -1006,9 +1047,12 @@ def _curly_vector_ncl_impl(
     display_points_to_data_fn=None,
     trace_ncl_glyphs_batch_fn=None,
     result_cls=None,
+    existing_result=None,
+    rebuild=None,
 ):
     grid = grid_cls(x, y, allow_non_uniform=allow_non_uniform_grid)
-    _warn_legacy_streamline_controls(grains, broken_streamlines)
+    if existing_result is None:
+        _warn_legacy_streamline_controls(grains, broken_streamlines)
 
     ref_magnitude_value = _validate_positive_finite_optional(
         ref_magnitude, "ref_magnitude"
@@ -1027,11 +1071,7 @@ def _curly_vector_ncl_impl(
     if linewidth is None:
         linewidth = mpl.rcParams["lines.linewidth"]
 
-    artist_transform, artist_inverse_transform, bake_display_geometry = (
-        _resolve_artist_coordinate_context(axes, transform)
-    )
-
-    if transform is axes.transData:
+    if existing_result is None and transform is axes.transData:
         axes.update_datalim(
             np.array(
                 [
@@ -1042,18 +1082,32 @@ def _curly_vector_ncl_impl(
         )
         axes.autoscale_view()
 
+    if existing_result is None:
+        axes.apply_aspect()
+    artist_transform, artist_inverse_transform, bake_display_geometry = (
+        _resolve_artist_coordinate_context(axes, transform)
+    )
+
     if u.shape != grid.shape or v.shape != grid.shape:
         raise ValueError("'u' and 'v' must match the shape of the (x, y) grid")
 
-    u = _as_finite_or_nan_float64(u)
-    v = _as_finite_or_nan_float64(v)
-    magnitude = np.hypot(u, v)
+    if existing_result is None:
+        u = _as_finite_or_nan_float64(u)
+        v = _as_finite_or_nan_float64(v)
+        magnitude = np.hypot(u, v)
+    else:
+        magnitude = existing_result.magnitude
     valid_magnitude = magnitude[np.isfinite(magnitude)]
 
     resolved_anchor = _resolve_curly_anchor(anchor, integration_direction)
 
     if valid_magnitude.size == 0:
-        lc = mcollections.LineCollection(
+        if existing_result is not None:
+            existing_result.lines.set_segments([])
+            if existing_result.arrows:
+                existing_result.arrows[0].set_verts([])
+            return existing_result
+        lc = _VectorLines(
             [],
             transform=artist_transform,
             zorder=zorder,
@@ -1219,14 +1273,15 @@ def _curly_vector_ncl_impl(
             )
     else:
         raise ValueError(f"Unsupported arrowstyle {arrowstyle!r}")
+    if isinstance(edgecolor, str) and edgecolor.strip().lower() == "face":
+        edgecolor = "face"
 
     supports_packed_trace = (
         isinstance(trace_ncl_glyphs_batch_fn, partial)
         and trace_ncl_glyphs_batch_fn.func
         is _native_helpers._call_native_trace_ncl_glyphs_batch
     ) or (
-        trace_ncl_glyphs_batch_fn
-        is _native_helpers._call_native_trace_ncl_glyphs_batch
+        trace_ncl_glyphs_batch_fn is _native_helpers._call_native_trace_ncl_glyphs_batch
     )
     supports_packed_open = (
         isinstance(build_open_arrow_segments_batch_fn, partial)
@@ -1288,14 +1343,17 @@ def _curly_vector_ncl_impl(
                     valid_centers = selected_centers_arr[valid_indices]
                     valid_mags = selected_mags_arr[valid_indices]
                     if bake_display_geometry:
-                        shaft_points, packed_display_points, packed_curve_offsets, keep = (
-                            _bake_packed_display_curves(
-                                display_points,
-                                curve_offsets,
-                                artist_transform,
-                                artist_inverse_transform,
-                                display_points_to_data_fn,
-                            )
+                        (
+                            shaft_points,
+                            packed_display_points,
+                            packed_curve_offsets,
+                            keep,
+                        ) = _bake_packed_display_curves(
+                            display_points,
+                            curve_offsets,
+                            artist_transform,
+                            artist_inverse_transform,
+                            display_points_to_data_fn,
                         )
                         if not np.all(keep):
                             valid_centers = valid_centers[keep]
@@ -1396,6 +1454,7 @@ def _curly_vector_ncl_impl(
             )
         )
         if use_batch_field_sampler:
+
             def _batch_sample_field(field):
                 if sample_grid_field_array_fn is not None:
                     return sample_grid_field_array_fn(grid, field, valid_centers)
@@ -1448,15 +1507,17 @@ def _curly_vector_ncl_impl(
                     valid_centers[idx, 1],
                 )
                 glyph_scalars[idx] = (
-                    float(sampled_color)
-                    if sampled_color is not None
-                    else color_default
+                    float(sampled_color) if sampled_color is not None else color_default
                 )
 
     streamlines = []
     line_scalars = np.empty(0, dtype=float) if use_multicolor_lines else None
     line_widths = None
     arrows = []
+    filled_polygons = []
+    polygon_facecolors = []
+    polygon_edgecolors = []
+    polygon_linewidths = []
 
     if n_valid > 0:
         head_lengths_px, head_widths_px = _resolve_open_arrow_sizes_vectorized(
@@ -1514,15 +1575,13 @@ def _curly_vector_ncl_impl(
             )
         else:
             if packed_mode and supports_packed_filled:
-                filled_polygons, polygon_sources = (
-                    build_filled_arrow_polygons_batch_fn(
-                        transform=artist_transform,
-                        display_points=packed_display_points,
-                        curve_offsets=packed_curve_offsets,
-                        head_lengths_px=head_lengths_px,
-                        head_widths_px=head_widths_px,
-                        inverse_transform=artist_inverse_transform,
-                    )
+                filled_polygons, polygon_sources = build_filled_arrow_polygons_batch_fn(
+                    transform=artist_transform,
+                    display_points=packed_display_points,
+                    curve_offsets=packed_curve_offsets,
+                    head_lengths_px=head_lengths_px,
+                    head_widths_px=head_widths_px,
+                    inverse_transform=artist_inverse_transform,
                 )
             else:
                 filled_display = (
@@ -1530,14 +1589,12 @@ def _curly_vector_ncl_impl(
                     if packed_mode
                     else display_curve_list
                 )
-                filled_polygons, polygon_sources = (
-                    build_filled_arrow_polygons_batch_fn(
-                        transform=artist_transform,
-                        display_curves=filled_display,
-                        head_lengths_px=head_lengths_px,
-                        head_widths_px=head_widths_px,
-                        inverse_transform=artist_inverse_transform,
-                    )
+                filled_polygons, polygon_sources = build_filled_arrow_polygons_batch_fn(
+                    transform=artist_transform,
+                    display_curves=filled_display,
+                    head_lengths_px=head_lengths_px,
+                    head_widths_px=head_widths_px,
+                    inverse_transform=artist_inverse_transform,
                 )
 
             glyph_rgba = (
@@ -1576,19 +1633,67 @@ def _curly_vector_ncl_impl(
                 use_linewidth_field=line_width_field is not None,
             )
 
-            if len(filled_polygons) > 0:
-                arrows.append(
-                    mcollections.PolyCollection(
-                        filled_polygons,
-                        closed=True,
-                        transform=artist_transform,
-                        facecolors=polygon_facecolors,
-                        edgecolors=polygon_edgecolors,
-                        linewidths=polygon_linewidths,
-                        alpha=alpha,
-                        zorder=zorder,
-                    )
-                )
+    if existing_result is not None:
+        existing_result.lines.set_segments(streamlines)
+        if use_multicolor_lines:
+            existing_result.lines.set_array(
+                np.asarray(line_scalars, dtype=float)
+                if line_scalars is not None
+                else np.empty(0, dtype=float)
+            )
+            existing_result.lines.update_scalarmappable()
+        if line_width_field is not None:
+            existing_result.lines.set_linewidth(
+                line_widths if line_widths is not None else np.empty(0, dtype=float)
+            )
+        if use_batched_filled_heads:
+            heads = existing_result.arrows[0]
+            heads.set_verts(filled_polygons)
+            if use_multicolor_lines:
+                if facecolor is None:
+                    heads.set_facecolor(polygon_facecolors)
+                if edgecolor is None or edgecolor == "face":
+                    heads.set_edgecolor(polygon_edgecolors)
+            if line_width_field is not None:
+                heads.set_linewidth(polygon_linewidths)
+        existing_result.resolution = ref_length_frac
+        existing_result.ref_length_fraction = ref_length_frac
+        existing_result.length_scale = length_scale
+        return existing_result
+
+    if use_batched_filled_heads:
+        # Keep the collection even when the current viewport has no glyphs.
+        # A later pan can reveal them without replacing the user's artist.
+        if len(filled_polygons) > 0:
+            head_face = polygon_facecolors
+            head_edge = polygon_edgecolors
+            head_widths = polygon_linewidths
+        else:
+            head_face = (
+                facecolor
+                if facecolor is not None
+                else ([] if use_multicolor_lines else color)
+            )
+            head_edge = (
+                edgecolor
+                if edgecolor is not None
+                else ([] if use_multicolor_lines else color)
+            )
+            head_widths = (
+                [] if line_width_field is not None else max(float(linewidth) * 0.5, 0.5)
+            )
+        arrows.append(
+            _VectorHeads(
+                filled_polygons,
+                closed=True,
+                transform=artist_transform,
+                facecolors=head_face,
+                edgecolors=head_edge,
+                linewidths=head_widths,
+                alpha=alpha,
+                zorder=zorder,
+            )
+        )
 
     line_kw = {"zorder": zorder, "capstyle": "butt", "joinstyle": "round"}
     if use_multicolor_lines:
@@ -1606,7 +1711,7 @@ def _curly_vector_ncl_impl(
     if alpha is not None:
         line_kw["alpha"] = alpha
 
-    lc = mcollections.LineCollection(streamlines, transform=artist_transform, **line_kw)
+    lc = _VectorLines(streamlines, transform=artist_transform, **line_kw)
     if use_multicolor_lines:
         lc.set_array(
             np.asarray(line_scalars, dtype=float)
@@ -1623,9 +1728,7 @@ def _curly_vector_ncl_impl(
             artist.set_rasterized(bool(rasterized))
         axes.add_collection(artist, autolim=False)
 
-    if transform is axes.transData:
-        axes.autoscale_view()
-    return result_cls(
+    result = result_cls(
         lc,
         tuple(arrows),
         ref_length_frac,
@@ -1650,3 +1753,11 @@ def _curly_vector_ncl_impl(
         rasterized=rasterized,
         max_magnitude=max_mag,
     )
+
+    if rebuild is not None:
+        # Retain the validated inputs and the original color-cycle selection.
+        rebuild.keywords.update(u=u, v=v, color=color, linewidth=linewidth)
+        geometry = _VectorGeometry(result, transform, rebuild)
+        for artist in (lc, *arrows):
+            artist.geometry = geometry
+    return result

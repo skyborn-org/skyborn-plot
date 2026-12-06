@@ -56,11 +56,14 @@ def _filled_array_preserving_float32(values: Any) -> np.ndarray:
     """Return a plain float ndarray (preserving float32) with masks filled to NaN."""
     if np.ma.isMaskedArray(values):
         dtype = np.float32 if values.dtype == np.float32 else float
-        return np.asarray(np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype)
+        return np.asarray(
+            np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype
+        )
     arr = np.asarray(values)
     if arr.dtype == np.float32 or arr.dtype == np.float64:
         return arr
     return np.asarray(arr, dtype=float)
+
 
 __all__ = [
     "CurlyVectorKey",
@@ -277,7 +280,9 @@ def _regrid_non_uniform_vectors_to_uniform(
             v_sorted = v_sorted[:, x_idx]
             scalar_sorted = [field[:, x_idx] for field in scalar_sorted]
             if not np.all(np.diff(x_sorted) > 0):
-                raise ValueError("x coordinates must be strictly monotonic after sorting")
+                raise ValueError(
+                    "x coordinates must be strictly monotonic after sorting"
+                )
     if y_sorted.size > 1:
         y_diffs = np.diff(y_sorted)
         if not np.all(y_diffs > 0):
@@ -287,7 +292,9 @@ def _regrid_non_uniform_vectors_to_uniform(
             v_sorted = v_sorted[y_idx, :]
             scalar_sorted = [field[y_idx, :] for field in scalar_sorted]
             if not np.all(np.diff(y_sorted) > 0):
-                raise ValueError("y coordinates must be strictly monotonic after sorting")
+                raise ValueError(
+                    "y coordinates must be strictly monotonic after sorting"
+                )
 
     x_uniform = np.linspace(float(x_sorted[0]), float(x_sorted[-1]), x_sorted.size)
     y_uniform = np.linspace(float(y_sorted[0]), float(y_sorted[-1]), y_sorted.size)
@@ -600,6 +607,8 @@ def _curly_vector_ncl(
     min_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
+    *,
+    existing_result=None,
 ):
     sample_grid_field_fn = partial(
         _native_helpers._call_native_sample_grid_field,
@@ -669,39 +678,21 @@ def _curly_vector_ncl(
         _native_helpers._call_native_trace_ncl_glyphs_batch,
         _trace_ncl_glyphs_batch_native,
     )
+    plot_args = _collect_named_kwargs(locals(), _CURLY_VECTOR_NCL_KWARG_NAMES)
+    rebuild = None
+    if existing_result is None:
+        # Retain only plot arguments. The native adapters above are local to a
+        # render and need not be serialised when a Figure is pickled.
+        rebuild = partial(_curly_vector_ncl, axes, x, y, u=u, v=v, **plot_args)
     return _vector_engine._curly_vector_ncl_impl(
         axes=axes,
         x=x,
         y=y,
         u=u,
         v=v,
-        density=density,
-        linewidth=linewidth,
-        color=color,
-        vmin=vmin,
-        vmax=vmax,
-        cmap=cmap,
-        norm=norm,
-        alpha=alpha,
-        facecolor=facecolor,
-        edgecolor=edgecolor,
-        rasterized=rasterized,
-        arrowsize=arrowsize,
-        arrowstyle=arrowstyle,
-        transform=transform,
-        zorder=zorder,
-        start_points=start_points,
-        integration_direction=integration_direction,
-        grains=grains,
-        broken_streamlines=broken_streamlines,
-        anchor=anchor,
-        ref_magnitude=ref_magnitude,
-        ref_length=ref_length,
-        ref_length_px=ref_length_px,
-        min_frac_length=min_frac_length,
-        min_distance=min_distance,
-        allow_non_uniform_grid=allow_non_uniform_grid,
-        ncl_preset=ncl_preset,
+        **plot_args,
+        existing_result=existing_result,
+        rebuild=rebuild,
         grid_cls=Grid,
         prepare_ncl_display_sampler_fn=_prepare_ncl_display_sampler,
         prepare_ncl_native_trace_context_fn=_prepare_ncl_native_trace_context,
