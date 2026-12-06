@@ -132,6 +132,30 @@ def test_arrow_contour_robinson_180_cyclic_no_floating_arrows(arrow_style):
     truth_polylines = _projected_truth_polylines(cs)
     _assert_all_arrows_on_projected_contours(cs, ax, truth_polylines)
 
+    # Positive seam-split loops (+0.5, +0.9) must be oriented clockwise and
+    # negative closed loops (-0.5, -0.9) counterclockwise.
+    line_artists = [
+        a
+        for a in cs._skyborn_arrow_contour_artists
+        if getattr(a, "_skyborn_contour_kind", None) == "arrow_contour"
+    ]
+    by_level = {a._skyborn_contour_level: a for a in line_artists}
+    assert by_level[0.5]._skyborn_contour_direction == "clockwise"
+    assert by_level[0.9]._skyborn_contour_direction == "clockwise"
+    assert by_level[-0.5]._skyborn_contour_direction == "counterclockwise"
+    assert by_level[-0.9]._skyborn_contour_direction == "counterclockwise"
+
+    # Right-edge Western arcs of the positive seam-split cell move upward (dy > 0)
+    x_mid = 0.5 * (ax.get_xlim()[0] + ax.get_xlim()[1])
+    x_span = ax.get_xlim()[1] - ax.get_xlim()[0]
+    right_arc_dy = [
+        end[1] - start[1]
+        for lvl in (0.5, 0.9)
+        for start, end in by_level[lvl]._skyborn_contour_arrow_segments
+        if 0.5 * (start[0] + end[0]) > x_mid + 0.3 * x_span
+    ]
+    assert right_arc_dy and all(dy > 0.0 for dy in right_arc_dy)
+
     labels = arrow_contour_clabel(cs, fontsize=8, inline=False)
     assert len(labels) >= 4
     for label in labels:
@@ -214,6 +238,71 @@ def test_arrow_contour_robinson_0_crossing_antimeridian_and_orientation(arrow_st
     assert len(labels) >= 4
 
     fig.canvas.draw()
+    plt.close(fig)
+
+
+def test_arrow_contour_robinson_0_neg180_to_180_and_zonal_ring_stays_open():
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    # -180..180 grid with closed positive blob straddling ±180° (array & map seam)
+    lon = np.linspace(-180.0, 180.0, 73)
+    lat = np.linspace(-80.0, 80.0, 33)
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    z_blob = _gaussian_blob(lon2d, lat2d, 180.0, 20.0, amp=1.0)
+
+    fig = plt.figure(figsize=(8, 4), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=0))
+    ax.set_global()
+    cs = arrow_contour(
+        lon,
+        lat,
+        z_blob,
+        levels=[0.5],
+        ax=ax,
+        transform=ccrs.PlateCarree(),
+        arrow_count=2,
+        colors="black",
+    )
+    truth = _projected_truth_polylines(cs)
+    _assert_all_arrows_on_projected_contours(cs, ax, truth)
+    assert len(cs._skyborn_arrow_contour_artists) == 1
+    artist = cs._skyborn_arrow_contour_artists[0]
+    assert artist._skyborn_contour_direction == "clockwise"
+    x_mid = 0.5 * (ax.get_xlim()[0] + ax.get_xlim()[1])
+    x_span = ax.get_xlim()[1] - ax.get_xlim()[0]
+    left_dy = [
+        e[1] - s[1]
+        for s, e in artist._skyborn_contour_arrow_segments
+        if 0.5 * (s[0] + e[0]) < x_mid - 0.3 * x_span
+    ]
+    right_dy = [
+        e[1] - s[1]
+        for s, e in artist._skyborn_contour_arrow_segments
+        if 0.5 * (s[0] + e[0]) > x_mid + 0.3 * x_span
+    ]
+    assert left_dy and all(dy < 0.0 for dy in left_dy)
+    assert right_dy and all(dy > 0.0 for dy in right_dy)
+    plt.close(fig)
+
+    # 360° zonal ring (net longitude shift ±360 != 0) must remain open ("forward")
+    z_zonal = np.sin(np.deg2rad(lat2d))
+    fig = plt.figure(figsize=(8, 4), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=180))
+    ax.set_global()
+    cs_z = arrow_contour(
+        lon,
+        lat,
+        z_zonal,
+        levels=[0.3],
+        ax=ax,
+        transform=ccrs.PlateCarree(),
+        arrow_count=2,
+        colors="black",
+    )
+    assert len(cs_z._skyborn_arrow_contour_artists) == 1
+    assert (
+        cs_z._skyborn_arrow_contour_artists[0]._skyborn_contour_direction == "forward"
+    )
     plt.close(fig)
 
 
@@ -401,4 +490,363 @@ def test_shadow_contourf_blur_filter_tight_bbox_and_validation():
     z = np.arange(9.0).reshape(3, 3)
     with pytest.raises(ValueError, match="finite"):
         shadow_contourf(ax, z, shadow_offset=(float("nan"), 1.0))
+    plt.close(fig)
+
+
+def _make_batched_rust_stubs(call_counts: dict[str, int]):
+    """Build exact reference Python stubs matching the 3 batched Rust kernels."""
+    import skybornplot._core.contour_arrows as arrow_mod
+
+    def stitch_stub(
+        vertices,
+        poly_offsets,
+        segment_ids,
+        group_ids,
+        raw_closed_flags,
+        orient_modes,
+        tol_px=1e-2,
+        min_length_px=0.5,
+    ):
+        call_counts["stitch"] += 1
+        assert vertices.dtype == np.float64 and vertices.flags["C_CONTIGUOUS"]
+        assert vertices.ndim == 2 and vertices.shape[1] == 2
+        assert poly_offsets.dtype == np.intp
+        assert segment_ids.dtype == np.intp
+        assert group_ids.dtype == np.intp
+        assert raw_closed_flags.dtype == bool
+        assert orient_modes.dtype == np.int8
+        n_polys = len(poly_offsets) - 1
+        assert len(segment_ids) == n_polys
+        assert len(group_ids) == n_polys
+        assert len(raw_closed_flags) == n_polys
+        assert len(orient_modes) == n_polys
+
+        # Group polygons by (group_id, segment_id) preserving input order
+        by_group: dict[int, list[tuple[np.ndarray, bool, int]]] = {}
+        seg_order: list[tuple[int, int]] = []
+        seg_polys: dict[tuple[int, int], list[np.ndarray]] = {}
+        seg_meta: dict[tuple[int, int], tuple[bool, int]] = {}
+        for i in range(n_polys):
+            key = (int(group_ids[i]), int(segment_ids[i]))
+            if key not in seg_polys:
+                seg_order.append(key)
+                seg_polys[key] = []
+                seg_meta[key] = (bool(raw_closed_flags[i]), int(orient_modes[i]))
+            seg_polys[key].append(
+                vertices[int(poly_offsets[i]) : int(poly_offsets[i + 1])]
+            )
+
+        for gid, sid in seg_order:
+            raw_cl, omode = seg_meta[(gid, sid)]
+            stitched = arrow_mod._stitch_contiguous_display_subpaths(
+                seg_polys[(gid, sid)], tol=tol_px, min_length=min_length_px
+            )
+            by_group.setdefault(gid, [])
+            for sp in stitched:
+                by_group[gid].append((sp, raw_cl, omode))
+
+        out_verts_list = []
+        out_offsets = [0]
+        out_gids = []
+        out_raw_closed = []
+        out_closed = []
+        out_lengths = []
+        for gid, items in by_group.items():
+            omode = items[0][2]
+            reunited = arrow_mod._stitch_level_cyclic_subpaths(
+                [(p, rc) for p, rc, _ in items], tol=tol_px
+            )
+            for pts, rc in reunited:
+                closed = arrow_mod._is_closed_path(pts)
+                if closed and omode != 0:
+                    area = arrow_mod._signed_area(pts)
+                    if area != 0.0 and (area < 0.0) != (omode < 0):
+                        pts = np.ascontiguousarray(pts[::-1], dtype=np.float64)
+                length = arrow_mod._segment_total_length(pts)
+                if np.isfinite(length) and length > min_length_px:
+                    out_verts_list.append(pts)
+                    out_offsets.append(out_offsets[-1] + pts.shape[0])
+                    out_gids.append(gid)
+                    out_raw_closed.append(rc)
+                    out_closed.append(closed)
+                    out_lengths.append(length)
+
+        out_vertices = (
+            np.ascontiguousarray(
+                np.concatenate(out_verts_list, axis=0), dtype=np.float64
+            )
+            if out_verts_list
+            else np.empty((0, 2), dtype=np.float64)
+        )
+        return (
+            out_vertices,
+            np.asarray(out_offsets, dtype=np.intp),
+            np.asarray(out_gids, dtype=np.intp),
+            np.asarray(out_raw_closed, dtype=bool),
+            np.asarray(out_closed, dtype=bool),
+            np.asarray(out_lengths, dtype=np.float64),
+        )
+
+    def build_arrows_batch_stub(
+        vertices,
+        path_offsets,
+        arrow_style,
+        arrow_count,
+        arrow_lengths,
+        arrow_size,
+        arrow_angle=22.5,
+        min_spacing_override=None,
+    ):
+        call_counts["arrows"] += 1
+        assert vertices.dtype == np.float64 and vertices.flags["C_CONTIGUOUS"]
+        assert path_offsets.dtype == np.intp
+        assert arrow_lengths.dtype == np.float64
+        n_paths = len(path_offsets) - 1
+        assert arrow_lengths.shape == (n_paths,)
+        assert arrow_style in {"swept", "line", "filled"}
+
+        heads_list = []
+        head_offsets = [0]
+        meta_list = []
+        meta_offsets = [0]
+        for i in range(n_paths):
+            pts = vertices[int(path_offsets[i]) : int(path_offsets[i + 1])]
+            total_length = arrow_mod._segment_total_length(pts)
+            h, m = arrow_mod._build_display_arrows(
+                pts,
+                total_length,
+                arrow_count,
+                float(arrow_lengths[i]),
+                arrow_size,
+                arrow_style,
+                arrow_angle,
+                min_spacing_override,
+            )
+            if h.size:
+                heads_list.append(h)
+                head_offsets.append(head_offsets[-1] + h.shape[0])
+            else:
+                head_offsets.append(head_offsets[-1])
+            if m.size:
+                m_arr = m.reshape(-1, 2, 2)
+                meta_list.append(m_arr)
+                meta_offsets.append(meta_offsets[-1] + m_arr.shape[0])
+            else:
+                meta_offsets.append(meta_offsets[-1])
+
+        empty_h_shape = (0, 3, 2) if arrow_style == "filled" else (0, 2, 2)
+        heads = (
+            np.concatenate(heads_list, axis=0)
+            if heads_list
+            else np.empty(empty_h_shape, dtype=np.float64)
+        )
+        meta = (
+            np.concatenate(meta_list, axis=0)
+            if meta_list
+            else np.empty((0, 2, 2), dtype=np.float64)
+        )
+        return (
+            heads,
+            np.asarray(head_offsets, dtype=np.intp),
+            meta,
+            np.asarray(meta_offsets, dtype=np.intp),
+        )
+
+    def select_anchors_batch_stub(
+        vertices,
+        path_offsets,
+        arrow_midpoints,
+        midpoint_offsets,
+        closed_flags,
+        n_candidates=200,
+    ):
+        call_counts["labels"] += 1
+        assert vertices.dtype == np.float64 and vertices.flags["C_CONTIGUOUS"]
+        assert path_offsets.dtype == np.intp
+        assert (
+            arrow_midpoints.dtype == np.float64
+            and arrow_midpoints.flags["C_CONTIGUOUS"]
+        )
+        assert midpoint_offsets.dtype == np.intp
+        assert closed_flags.dtype == bool
+        assert n_candidates == 200
+        n_paths = len(path_offsets) - 1
+        assert len(midpoint_offsets) == n_paths + 1
+        assert len(closed_flags) == n_paths
+
+        anchors = np.full((n_paths, 2), np.nan, dtype=np.float64)
+        valid = np.zeros(n_paths, dtype=bool)
+        for i in range(n_paths):
+            pts = vertices[int(path_offsets[i]) : int(path_offsets[i + 1])]
+            mids = arrow_midpoints[
+                int(midpoint_offsets[i]) : int(midpoint_offsets[i + 1])
+            ]
+            anchor = arrow_mod._label_anchor_away_from_arrows(
+                pts, mids, bool(closed_flags[i])
+            )
+            if anchor is not None and np.all(np.isfinite(anchor)):
+                anchors[i] = anchor
+                valid[i] = True
+        return anchors, valid
+
+    return stitch_stub, build_arrows_batch_stub, select_anchors_batch_stub
+
+
+@pytest.mark.parametrize("arrow_style", ["swept", "line", "filled"])
+def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(
+    monkeypatch, arrow_style
+):
+    import skybornplot._core.contour_arrows as arrow_mod
+
+    ccrs = pytest.importorskip("cartopy.crs")
+    lon_cyc, lat, z_cyc = _global_wave_cyclic()
+
+    # Baseline: pure-Python fallback path
+    monkeypatch.setattr(arrow_mod, "_native_stitch_display_contour_subpaths", None)
+    monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", None)
+    monkeypatch.setattr(
+        arrow_mod, "_native_select_contour_label_anchors_batch", None
+    )
+    fig_py = plt.figure(figsize=(8, 4), dpi=100)
+    ax_py = fig_py.add_subplot(
+        1, 1, 1, projection=ccrs.Robinson(central_longitude=180)
+    )
+    ax_py.set_global()
+    cs_py = arrow_contour(
+        lon_cyc,
+        lat,
+        z_cyc,
+        levels=[-0.9, -0.5, 0.5, 0.9],
+        ax=ax_py,
+        transform=ccrs.PlateCarree(),
+        arrow_count=2,
+        arrow_style=arrow_style,
+        colors="black",
+    )
+    pos_py = _arrow_contour_label_positions(cs_py)
+
+    # Batched Rust-dispatch path via exact-contract stubs
+    counts = {"stitch": 0, "arrows": 0, "labels": 0}
+    stitch_stub, arrows_stub, labels_stub = _make_batched_rust_stubs(counts)
+    monkeypatch.setattr(
+        arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub
+    )
+    monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", arrows_stub)
+    monkeypatch.setattr(
+        arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub
+    )
+    fig_rs = plt.figure(figsize=(8, 4), dpi=100)
+    ax_rs = fig_rs.add_subplot(
+        1, 1, 1, projection=ccrs.Robinson(central_longitude=180)
+    )
+    ax_rs.set_global()
+    cs_rs = arrow_contour(
+        lon_cyc,
+        lat,
+        z_cyc,
+        levels=[-0.9, -0.5, 0.5, 0.9],
+        ax=ax_rs,
+        transform=ccrs.PlateCarree(),
+        arrow_count=2,
+        arrow_style=arrow_style,
+        colors="black",
+    )
+    pos_rs = _arrow_contour_label_positions(cs_rs)
+
+    # Exactly 1 batched FFI call for each kernel
+    assert counts == {"stitch": 1, "arrows": 1, "labels": 1}
+
+    # Exact parity in artists, geometry, metadata, and label anchor positions
+    assert len(cs_rs._skyborn_arrow_contour_artists) == len(
+        cs_py._skyborn_arrow_contour_artists
+    )
+    for a_rs, a_py in zip(
+        cs_rs._skyborn_arrow_contour_artists, cs_py._skyborn_arrow_contour_artists
+    ):
+        assert a_rs._skyborn_contour_level == a_py._skyborn_contour_level
+        assert a_rs._skyborn_contour_direction == a_py._skyborn_contour_direction
+        assert a_rs._skyborn_contour_kind == a_py._skyborn_contour_kind
+        if hasattr(a_py, "get_segments"):
+            segs_rs = a_rs.get_segments()
+            segs_py = a_py.get_segments()
+            assert len(segs_rs) == len(segs_py)
+            for s_rs, s_py in zip(segs_rs, segs_py):
+                np.testing.assert_allclose(s_rs, s_py, rtol=1e-12, atol=1e-12)
+        if hasattr(a_py, "get_paths"):
+            paths_rs = a_rs.get_paths()
+            paths_py = a_py.get_paths()
+            assert len(paths_rs) == len(paths_py)
+            for p_rs, p_py in zip(paths_rs, paths_py):
+                np.testing.assert_allclose(
+                    p_rs.vertices, p_py.vertices, rtol=1e-12, atol=1e-12
+                )
+        meta_rs = getattr(a_rs, "_skyborn_contour_arrow_segments", [])
+        meta_py = getattr(a_py, "_skyborn_contour_arrow_segments", [])
+        np.testing.assert_allclose(meta_rs, meta_py, rtol=1e-12, atol=1e-12)
+
+    np.testing.assert_allclose(pos_rs, pos_py, rtol=1e-12, atol=1e-12)
+    plt.close(fig_py)
+    plt.close(fig_rs)
+
+
+def test_batched_rust_dispatch_respects_monkeypatches_and_warns_on_bad_transform(
+    monkeypatch,
+):
+    import warnings
+    from unittest.mock import Mock
+
+    import skybornplot._core.contour_arrows as arrow_mod
+
+    x = np.linspace(-2.0, 2.0, 30)
+    y = np.linspace(-2.0, 2.0, 30)
+    xx, yy = np.meshgrid(x, y)
+    zz = np.sin(xx * 2.0) * np.cos(yy * 2.0)
+
+    counts = {"stitch": 0, "arrows": 0, "labels": 0}
+    stitch_stub, arrows_stub, labels_stub = _make_batched_rust_stubs(counts)
+    monkeypatch.setattr(
+        arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub
+    )
+    monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", arrows_stub)
+    monkeypatch.setattr(
+        arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub
+    )
+
+    # Plain XY axes should NOT call stitch_stub, SHOULD call arrows_stub & labels_stub
+    fig, ax = plt.subplots()
+    cs = arrow_contour(xx, yy, zz, levels=[-0.4, 0.4], ax=ax, arrow_count=2)
+    pos = _arrow_contour_label_positions(cs)
+    assert counts == {"stitch": 0, "arrows": 1, "labels": 1}
+    assert len(pos) > 0
+
+    # Monkeypatching _build_arrow_segments_python bypasses batched Rust for "line"
+    monkeypatch.setattr(
+        arrow_mod,
+        "_build_arrow_segments_python",
+        lambda *args: (np.empty((0, 2, 2)), np.empty((0, 2, 2))),
+    )
+    arrow_contour(
+        xx, yy, zz, levels=[0.4], ax=ax, arrow_count=1, arrow_style="line"
+    )
+    assert counts["arrows"] == 1  # Still 1; bypassed for monkeypatched "line"
+
+    # Corrupt one artist's inverse transform under batched label anchor dispatch:
+    # must warn and skip only that artist without crashing the remaining ones.
+    bad_inv = Mock()
+    bad_inv.transform.side_effect = ValueError("Inverse transform failure")
+    bad_tr = Mock()
+    good_tr = cs._skyborn_arrow_contour_artists[0].get_transform()
+    bad_tr.transform.side_effect = good_tr.transform
+    bad_tr.inverted.return_value = bad_inv
+    cs._skyborn_arrow_contour_artists[0].get_transform = lambda: bad_tr
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        partial_pos = _arrow_contour_label_positions(cs)
+    assert len(partial_pos) < len(pos)
+    assert any(
+        "Failed to compute label position" in str(item.message)
+        for item in caught
+        if issubclass(item.category, RuntimeWarning)
+    )
     plt.close(fig)

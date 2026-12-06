@@ -135,6 +135,7 @@ def _blur_filter_factory(sigma_points: float, color: Any = None):
             mode="constant",
             cval=0.0,
         )
+        np.clip(blurred_alpha, 0.0, 1.0, out=blurred_alpha)
 
         rgb = shadow_rgb
         if rgb is None:
