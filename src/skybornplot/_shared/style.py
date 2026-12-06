@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
 
 _SUPPORTED_CURLY_ARROWSTYLES = ("->", "-|>")
+_OPEN_ARROW_HALF_ANGLE = 0.5
+_OPEN_ARROW_COS_HALF = math.cos(_OPEN_ARROW_HALF_ANGLE)
+_OPEN_ARROW_TWO_SIN_HALF = 2.0 * math.sin(_OPEN_ARROW_HALF_ANGLE)
 
 
 def _collect_named_kwargs(
@@ -41,20 +45,51 @@ def _ncl_arrow_edge_size_px(
     max_mag: Any,
     min_edge_px: Any,
     max_edge_px: Any,
-) -> float:
+) -> float | np.ndarray:
     """Scale the NCL-like arrow edge size between configured pixel bounds."""
-    max_mag = max(float(max_mag), 1e-12)
-    vmf = np.clip(float(magnitude_value) / max_mag, 0.0, 1.0)
-    return float(min_edge_px) + (float(max_edge_px) - float(min_edge_px)) * vmf
+    max_mag_val = max(float(max_mag), 1e-12)
+    min_edge = float(min_edge_px)
+    max_edge = float(max_edge_px)
+    if isinstance(magnitude_value, (int, float, np.number)):
+        ratio = float(magnitude_value) / max_mag_val
+        if ratio <= 0.0:
+            vmf = 0.0
+        elif ratio >= 1.0:
+            vmf = 1.0
+        else:
+            vmf = ratio
+        return min_edge + (max_edge - min_edge) * vmf
+
+    arr = np.asarray(magnitude_value, dtype=float)
+    if arr.ndim == 0:
+        ratio = float(arr.item()) / max_mag_val
+        if ratio <= 0.0:
+            vmf = 0.0
+        elif ratio >= 1.0:
+            vmf = 1.0
+        else:
+            vmf = ratio
+        return min_edge + (max_edge - min_edge) * vmf
+
+    vmf_arr = np.clip(arr / max_mag_val, 0.0, 1.0)
+    return min_edge + (max_edge - min_edge) * vmf_arr
 
 
-def _resolve_open_arrow_size(edge_size_px: Any) -> tuple[float, float]:
+def _resolve_open_arrow_size(
+    edge_size_px: Any,
+) -> tuple[float, float] | tuple[np.ndarray, np.ndarray]:
     """Convert an NCL-like edge size into open-head length/width pixels."""
-    edge_size_px = max(float(edge_size_px), 1.0)
-    half_angle = 0.5
-    shaft_length_px = edge_size_px * np.cos(half_angle)
-    head_width_px = 2.0 * edge_size_px * np.sin(half_angle)
-    return shaft_length_px, head_width_px
+    if isinstance(edge_size_px, (int, float, np.number)):
+        edge = max(float(edge_size_px), 1.0)
+        return edge * _OPEN_ARROW_COS_HALF, edge * _OPEN_ARROW_TWO_SIN_HALF
+
+    arr = np.asarray(edge_size_px, dtype=float)
+    if arr.ndim == 0:
+        edge = max(float(arr.item()), 1.0)
+        return edge * _OPEN_ARROW_COS_HALF, edge * _OPEN_ARROW_TWO_SIN_HALF
+
+    edge_arr = np.maximum(arr, 1.0)
+    return edge_arr * _OPEN_ARROW_COS_HALF, edge_arr * _OPEN_ARROW_TWO_SIN_HALF
 
 
 def _curly_head_axes_dimensions(

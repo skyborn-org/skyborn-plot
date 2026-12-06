@@ -62,8 +62,23 @@ def add_equal_axes(ax, loc, pad, width):
         New Axes object.
     """
     # Whether ax is a single Axes or a group of Axes, get the size and position of ax.
-    axes = np.atleast_1d(ax).ravel()
-    bbox = mtransforms.Bbox.union([ax.get_position() for ax in axes])
+    if isinstance(ax, Axes):
+        axes = [ax]
+    else:
+        axes = list(np.atleast_1d(ax).ravel())
+    if not axes:
+        raise ValueError("ax must contain at least one matplotlib.axes.Axes instance")
+    if not all(isinstance(item, Axes) for item in axes):
+        raise TypeError(
+            "ax must be a matplotlib.axes.Axes instance or an array-like of Axes"
+        )
+    fig = axes[0].get_figure()
+    if fig is None:
+        raise ValueError("All axes must belong to a figure")
+    if any(item.get_figure() is not fig for item in axes[1:]):
+        raise ValueError("All axes must belong to the same figure")
+
+    bbox = mtransforms.Bbox.union([item.get_position() for item in axes])
 
     # Determine the size and position of the new Axes.
     if loc == "left":
@@ -92,7 +107,6 @@ def add_equal_axes(ax, loc, pad, width):
         )
 
     # Create new Axes.
-    fig = axes[0].get_figure()
     bbox_new = mtransforms.Bbox.from_extents(x0_new, y0_new, x1_new, y1_new)
     ax_new = fig.add_axes(bbox_new)
 
@@ -200,18 +214,73 @@ def createFigure(figsize=(12, 8), dpi=300, subplotAdj=None, **kwargs):
     return figure
 
 
+def _filled_float64_array(values: Any) -> np.ndarray:
+    """Convert array-like inputs to float64, filling masked values with NaN."""
+    if np.ma.isMaskedArray(values):
+        masked = np.ma.asarray(values, dtype=np.float64)
+        return np.asarray(masked.filled(np.nan), dtype=np.float64)
+    return np.asarray(values, dtype=np.float64)
+
+
 def _convert_x_to_float(x: Any) -> np.ndarray:
-    values = np.asarray(x)
+    mask: np.ndarray | None = None
+    if np.ma.isMaskedArray(x):
+        masked = np.ma.asarray(x)
+        mask = np.asarray(np.ma.getmaskarray(masked), dtype=bool)
+        values = np.asarray(masked.data)
+    else:
+        values = np.asarray(x)
+
+    has_mask = mask is not None and bool(np.any(mask))
+
     if np.issubdtype(values.dtype, np.datetime64):
-        return mpl.dates.date2num(values.astype("datetime64[us]").astype(object))
+        result = np.asarray(
+            mpl.dates.date2num(values.astype("datetime64[us]").astype(object)),
+            dtype=np.float64,
+        )
+        if has_mask:
+            result = result.copy()
+            result[mask] = np.nan
+        return result
 
     if values.dtype == object:
+        if has_mask:
+            valid = ~mask
+            result = np.full(values.shape, np.nan, dtype=np.float64)
+            if np.any(valid):
+                try:
+                    result[valid] = np.asarray(
+                        mpl.dates.date2num(values[valid]), dtype=np.float64
+                    )
+                except (TypeError, ValueError):
+                    result[valid] = values[valid].astype(np.float64)
+            return result
         try:
-            return mpl.dates.date2num(values)
+            return np.asarray(mpl.dates.date2num(values), dtype=np.float64)
         except (TypeError, ValueError):
             pass
 
-    return values.astype(np.float64)
+    result = values.astype(np.float64, copy=has_mask)
+    if has_mask:
+        result[mask] = np.nan
+    return result
+
+
+def _sort_segment_by_x(
+    x: np.ndarray,
+    y1: np.ndarray,
+    y2: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``(x, y1, y2)`` sorted by ascending ``x``, avoiding unnecessary argsort."""
+    if x.size <= 1:
+        return x, y1, y2
+    dx = np.diff(x)
+    if np.all(dx >= 0.0):
+        return x, y1, y2
+    if np.all(dx <= 0.0):
+        return x[::-1], y1[::-1], y2[::-1]
+    order = np.argsort(x)
+    return x[order], y1[order], y2[order]
 
 
 def _iter_valid_runs(valid: np.ndarray) -> Iterable[slice]:
@@ -267,15 +336,19 @@ def _gradient_segment(
     zorder: float | None,
     interpolation: str,
     edge_mode: Literal["auto", "y1", "y2"],
+    bounds: tuple[float, float, float, float] | None = None,
+    presorted: bool = False,
 ) -> tuple[AxesImage, PathPatch]:
-    order = np.argsort(x)
-    x = x[order]
-    y1 = y1[order]
-    y2 = y2[order]
+    if not presorted:
+        x, y1, y2 = _sort_segment_by_x(x, y1, y2)
 
-    xmin, xmax = float(x[0]), float(x[-1])
-    ymin = float(min(np.min(y1), np.min(y2)))
-    ymax = float(max(np.max(y1), np.max(y2)))
+    if bounds is None:
+        xmin, xmax = float(x[0]), float(x[-1])
+        ymin = float(min(np.min(y1), np.min(y2)))
+        ymax = float(max(np.max(y1), np.max(y2)))
+    else:
+        xmin, xmax, ymin, ymax = bounds
+
     if xmin == xmax or ymin == ymax:
         raise ValueError("gradient_fill_between requires non-zero x and y ranges")
 
@@ -310,23 +383,30 @@ def _gradient_segment(
     )
     values = np.ma.clip(values, 0.0, 1.0)
 
-    prev_aspect = ax.get_aspect()
-    image = ax.imshow(
-        values,
-        extent=(xmin, xmax, ymin, ymax),
-        origin="lower",
-        aspect="auto",
-        cmap=cmap,
-        alpha=alpha,
-        interpolation=interpolation,
-        zorder=zorder,
-    )
-    ax.set_aspect(prev_aspect)
+    image_kwargs: dict[str, Any] = {
+        "cmap": cmap,
+        "interpolation": interpolation,
+        "origin": "lower",
+        "extent": [xmin, xmax, ymin, ymax],
+        "alpha": alpha,
+    }
+    if zorder is not None:
+        image_kwargs["zorder"] = zorder
+    image = AxesImage(ax, **image_kwargs)
+    image.set_data(values)
+    image.autoscale_None()
+    ax.add_image(image)
 
-    vertices = np.column_stack([x, y1]).tolist()
-    vertices.extend(np.column_stack([x[::-1], y2[::-1]]).tolist())
-    vertices.append(vertices[0])
-    codes = [Path.MOVETO] + [Path.LINETO] * (len(vertices) - 2) + [Path.CLOSEPOLY]
+    n_pts = int(x.size)
+    vertices = np.empty((2 * n_pts + 1, 2), dtype=np.float64)
+    vertices[:n_pts, 0] = x
+    vertices[:n_pts, 1] = y1
+    vertices[n_pts : 2 * n_pts, 0] = x[::-1]
+    vertices[n_pts : 2 * n_pts, 1] = y2[::-1]
+    vertices[2 * n_pts] = vertices[0]
+    codes = np.full(2 * n_pts + 1, Path.LINETO, dtype=Path.code_type)
+    codes[0] = Path.MOVETO
+    codes[-1] = Path.CLOSEPOLY
     patch = PathPatch(
         Path(vertices, codes),
         facecolor="none",
@@ -394,14 +474,14 @@ def gradient_fill_between(
         raise ValueError("edge_mode must be one of: 'auto', 'y1', or 'y2'")
 
     x_raw = _convert_x_to_float(x)
-    y1_raw = np.asarray(y1, dtype=np.float64)
+    y1_raw = _filled_float64_array(y1)
     if x_raw.shape != y1_raw.shape:
         raise ValueError("x and y1 must have the same shape")
 
     x_values = x_raw.ravel()
     y1_values = y1_raw.ravel()
     y2_values = np.broadcast_to(
-        np.asarray(y2, dtype=np.float64), y1_raw.shape
+        _filled_float64_array(y2), y1_raw.shape
     ).ravel()
 
     if y2_values.shape != y1_values.shape:
@@ -415,24 +495,38 @@ def gradient_fill_between(
     if not runs:
         raise ValueError("gradient_fill_between requires at least two finite points")
 
+    prepared_runs: list[
+        tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float, float]]
+    ] = []
+    overall_xmin = np.inf
+    overall_xmax = -np.inf
+    overall_ymin = np.inf
+    overall_ymax = -np.inf
     for run in runs:
-        xr_vals = x_values[run]
-        y1r_vals = y1_values[run]
-        y2r_vals = y2_values[run]
-        xmin, xmax = float(np.min(xr_vals)), float(np.max(xr_vals))
+        xr_vals, y1r_vals, y2r_vals = _sort_segment_by_x(
+            x_values[run],
+            y1_values[run],
+            y2_values[run],
+        )
+        xmin, xmax = float(xr_vals[0]), float(xr_vals[-1])
         ymin = float(min(np.min(y1r_vals), np.min(y2r_vals)))
         ymax = float(max(np.max(y1r_vals), np.max(y2r_vals)))
         if xmin == xmax or ymin == ymax:
             raise ValueError("gradient_fill_between requires non-zero x and y ranges")
+        overall_xmin = min(overall_xmin, xmin)
+        overall_xmax = max(overall_xmax, xmax)
+        overall_ymin = min(overall_ymin, ymin)
+        overall_ymax = max(overall_ymax, ymax)
+        prepared_runs.append((xr_vals, y1r_vals, y2r_vals, (xmin, xmax, ymin, ymax)))
 
     images: list[AxesImage] = []
     clip_paths: list[PathPatch] = []
-    for run in runs:
+    for xr_vals, y1r_vals, y2r_vals, run_bounds in prepared_runs:
         image, patch = _gradient_segment(
             ax,
-            x_values[run],
-            y1_values[run],
-            y2_values[run],
+            xr_vals,
+            y1r_vals,
+            y2r_vals,
             cmap=cmap,
             alpha=float(alpha),
             nx=nx,
@@ -440,8 +534,18 @@ def gradient_fill_between(
             zorder=zorder,
             interpolation=interpolation,
             edge_mode=edge_mode,
+            bounds=run_bounds,
+            presorted=True,
         )
         images.append(image)
         clip_paths.append(patch)
+
+    ax.update_datalim(
+        np.array(
+            [[overall_xmin, overall_ymin], [overall_xmax, overall_ymax]],
+            dtype=np.float64,
+        )
+    )
+    ax.autoscale_view()
 
     return GradientFillBetween(images=images, clip_paths=clip_paths)
