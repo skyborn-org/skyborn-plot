@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Literal
+from typing import Any, Literal
+from collections.abc import Iterable
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -480,9 +481,7 @@ def gradient_fill_between(
 
     x_values = x_raw.ravel()
     y1_values = y1_raw.ravel()
-    y2_values = np.broadcast_to(
-        _filled_float64_array(y2), y1_raw.shape
-    ).ravel()
+    y2_values = np.broadcast_to(_filled_float64_array(y2), y1_raw.shape).ravel()
 
     if y2_values.shape != y1_values.shape:
         raise ValueError("y2 must be scalar or have the same shape as y1")
