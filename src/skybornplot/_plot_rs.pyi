@@ -175,6 +175,26 @@ class contour_arrows:
         min_spacing_override: float | None = None,
     ) -> NDArray[np.float64]: ...
 
+    @staticmethod
+    def build_filled_arrow_triangles(
+        vertices: ArrayLike,
+        total_length: float,
+        arrow_count: int,
+        arrow_length: float,
+        arrow_size: float,
+        min_spacing_override: float | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+    @staticmethod
+    def build_line_arrow_segments(
+        vertices: ArrayLike,
+        total_length: float,
+        arrow_count: int,
+        arrow_length: float,
+        arrow_size: float,
+        min_spacing_override: float | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
 class contour:
     @staticmethod
     def build_arrow_segments(

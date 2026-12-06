@@ -1,18 +1,22 @@
 //! PyO3 bindings for `skybornplot_core::contour_arrows`.
 
 use numpy::{
-    PyArray1, PyArrayDescrMethods, PyReadonlyArray2, PyUntypedArray, PyUntypedArrayMethods,
+    PyArray1, PyArray3, PyArrayDescrMethods, PyArrayMethods, PyReadonlyArray2, PyUntypedArray,
+    PyUntypedArrayMethods,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use skybornplot_core::contour_arrows::{
+    build_filled_arrow_triangles as rs_build_filled_arrow_triangles,
+    build_line_arrow_segments as rs_build_line_arrow_segments,
     local_straightness_score as rs_local_straightness_score,
     local_tangent_at_distance as rs_local_tangent_at_distance,
     point_at_distance as rs_point_at_distance,
     select_arrow_end_distances as rs_select_arrow_end_distances,
+    ArrowHeadBatch,
 };
 
-use crate::maybe_detach;
+use crate::{maybe_detach, F64Buffer};
 
 enum StrictVertices<'py> {
     Borrowed(PyReadonlyArray2<'py, f64>, usize),
@@ -144,12 +148,131 @@ fn select_arrow_end_distances<'py>(
     Ok(PyArray1::from_vec(py, selected).unbind())
 }
 
+fn package_arrow_batch<'py>(
+    py: Python<'py>,
+    batch: ArrowHeadBatch,
+    filled: bool,
+) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray3<f64>>)> {
+    let count = batch.count;
+    let heads = if filled {
+        PyArray1::from_vec(py, batch.heads)
+            .reshape([count, 3, 2])?
+            .unbind()
+    } else {
+        PyArray1::from_vec(py, batch.heads)
+            .reshape([count * 2, 2, 2])?
+            .unbind()
+    };
+    let meta = PyArray1::from_vec(py, batch.meta)
+        .reshape([count, 2, 2])?
+        .unbind();
+    Ok((heads, meta))
+}
+
+fn dispatch_arrow_batch<'py>(
+    py: Python<'py>,
+    vertices: &Bound<'py, PyAny>,
+    total_length: f64,
+    arrow_count: isize,
+    arrow_length: f64,
+    arrow_size: f64,
+    min_spacing_override: Option<f64>,
+    filled: bool,
+) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray3<f64>>)> {
+    let verts = F64Buffer::extract(py, vertices)?;
+    let shape = verts.shape();
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(PyValueError::new_err(
+            "vertices must be a 2D array with shape (n, 2)",
+        ));
+    }
+    if arrow_count < 1 {
+        return package_arrow_batch(py, ArrowHeadBatch::default(), filled);
+    }
+    let nverts = shape[0];
+    let count = arrow_count as usize;
+    let slice = verts.as_slice();
+    let work = nverts.saturating_mul(2).max(count.saturating_mul(28));
+    let batch = maybe_detach(py, work, || {
+        if filled {
+            rs_build_filled_arrow_triangles(
+                slice,
+                nverts,
+                total_length,
+                count,
+                arrow_length,
+                arrow_size,
+                min_spacing_override,
+            )
+        } else {
+            rs_build_line_arrow_segments(
+                slice,
+                nverts,
+                total_length,
+                count,
+                arrow_length,
+                arrow_size,
+                min_spacing_override,
+            )
+        }
+    });
+    package_arrow_batch(py, batch, filled)
+}
+
+#[pyfunction]
+#[pyo3(signature = (vertices, total_length, arrow_count, arrow_length, arrow_size, min_spacing_override=None))]
+fn build_filled_arrow_triangles<'py>(
+    py: Python<'py>,
+    vertices: &Bound<'py, PyAny>,
+    total_length: f64,
+    arrow_count: isize,
+    arrow_length: f64,
+    arrow_size: f64,
+    min_spacing_override: Option<f64>,
+) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray3<f64>>)> {
+    dispatch_arrow_batch(
+        py,
+        vertices,
+        total_length,
+        arrow_count,
+        arrow_length,
+        arrow_size,
+        min_spacing_override,
+        true,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (vertices, total_length, arrow_count, arrow_length, arrow_size, min_spacing_override=None))]
+fn build_line_arrow_segments<'py>(
+    py: Python<'py>,
+    vertices: &Bound<'py, PyAny>,
+    total_length: f64,
+    arrow_count: isize,
+    arrow_length: f64,
+    arrow_size: f64,
+    min_spacing_override: Option<f64>,
+) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray3<f64>>)> {
+    dispatch_arrow_batch(
+        py,
+        vertices,
+        total_length,
+        arrow_count,
+        arrow_length,
+        arrow_size,
+        min_spacing_override,
+        false,
+    )
+}
+
 pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(parent.py(), "contour_arrows")?;
     sub.add_function(wrap_pyfunction!(point_at_distance, &sub)?)?;
     sub.add_function(wrap_pyfunction!(local_tangent_at_distance, &sub)?)?;
     sub.add_function(wrap_pyfunction!(local_straightness_score, &sub)?)?;
     sub.add_function(wrap_pyfunction!(select_arrow_end_distances, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(build_filled_arrow_triangles, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(build_line_arrow_segments, &sub)?)?;
     parent.add_submodule(&sub)?;
     Ok(())
 }

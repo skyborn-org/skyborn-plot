@@ -11,7 +11,9 @@ import pytest
 
 from skybornplot._core import contour_arrows_core as rs_contour_arrows
 from skybornplot._core.contour_arrows import (
+    _build_arrow_segments_python,
     _build_arrow_segments_swept_python,
+    _build_arrow_triangles_python,
     _segment_total_length,
 )
 from skybornplot._core.native import (
@@ -506,3 +508,82 @@ def test_build_swept_arrow_segments_matches_python_reference(
     )
     np.testing.assert_allclose(rs_heads, py_heads, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(rs_meta, py_meta, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("min_spacing", [None, 25.0])
+@pytest.mark.parametrize("arrow_count", [1, 3, 5])
+def test_build_filled_and_line_arrow_builders_match_python_reference(
+    arrow_count, min_spacing
+):
+    theta = np.linspace(0.0, 1.75 * np.pi, 90, dtype=np.float64)
+    verts = np.column_stack([120.0 * np.cos(theta), 90.0 * np.sin(theta)])
+    total_len = _segment_total_length(verts)
+
+    py_tri, py_tri_meta = _build_arrow_triangles_python(
+        verts, total_len, arrow_count, 12.0, 0.45, min_spacing
+    )
+    rs_tri, rs_tri_meta = rs_contour_arrows.build_filled_arrow_triangles(
+        verts, total_len, arrow_count, 12.0, 0.45, min_spacing
+    )
+    np.testing.assert_allclose(
+        rs_tri, np.asarray(py_tri, dtype=float), rtol=1e-13, atol=1e-13
+    )
+    np.testing.assert_allclose(rs_tri_meta, py_tri_meta, rtol=1e-13, atol=1e-13)
+
+    py_line, py_line_meta = _build_arrow_segments_python(
+        verts, total_len, arrow_count, 12.0, 0.45, min_spacing
+    )
+    rs_line, rs_line_meta = rs_contour_arrows.build_line_arrow_segments(
+        verts, total_len, arrow_count, 12.0, 0.45, min_spacing
+    )
+    np.testing.assert_allclose(rs_line, py_line, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(rs_line_meta, py_line_meta, rtol=1e-13, atol=1e-13)
+
+
+def test_vector_engine_batches_2d_color_and_linewidth_field_sampling(monkeypatch):
+    import matplotlib.pyplot as plt
+    from skybornplot import vector as vector_mod
+    from skybornplot._core import native as native_mod
+
+    x = np.linspace(0.0, 4.0, 5)
+    y = np.linspace(0.0, 3.0, 4)
+    u = np.ones((4, 5), dtype=float)
+    v = np.full((4, 5), 0.5, dtype=float)
+    cfield = np.arange(20, dtype=float).reshape(4, 5)
+    wfield = np.linspace(0.8, 2.2, 20).reshape(4, 5)
+
+    scalar_calls = []
+    batch_calls = []
+    orig_scalar = native_mod._call_native_sample_grid_field
+    orig_batch = native_mod._call_native_sample_grid_field_array
+
+    def spy_scalar(*args, **kwargs):
+        scalar_calls.append(args)
+        return orig_scalar(*args, **kwargs)
+
+    def spy_batch(*args, **kwargs):
+        batch_calls.append(args)
+        return orig_batch(*args, **kwargs)
+
+    monkeypatch.setattr(native_mod, "_call_native_sample_grid_field", spy_scalar)
+    monkeypatch.setattr(native_mod, "_call_native_sample_grid_field_array", spy_batch)
+
+    fig, ax = plt.subplots(figsize=(4, 3))
+    try:
+        res = vector_mod._curly_vector_ncl(
+            ax,
+            x,
+            y,
+            u,
+            v,
+            density=1.0,
+            color=cfield,
+            linewidth=wfield,
+        )
+        assert len(res.lines.get_segments()) > 0
+        # Scalar sampler should NOT be invoked in the per-glyph attribute loop;
+        # batch sampler is called once for centers/thinning/linewidth/color.
+        assert len(scalar_calls) == 0
+        assert len(batch_calls) >= 3
+    finally:
+        plt.close(fig)

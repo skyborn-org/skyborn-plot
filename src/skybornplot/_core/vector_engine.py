@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from functools import partial
 
 import matplotlib as mpl
 import matplotlib.collections as mcollections
@@ -13,7 +14,12 @@ import numpy as np
 from .._artists import vector_artists as _artist_helpers
 from .._shared.coords import _coerce_matching_plot_field
 from .._shared.style import _ncl_arrow_edge_size_px, _resolve_open_arrow_size
+from . import native as _native_helpers
 from .geometry import _point_within_grid_data
+from .native import (
+    _rs_sample_grid_field,
+    _rs_sample_grid_field_array,
+)
 from .thinning import (
     _map_ncl_display_points_to_viewport,
     _resolve_ncl_min_distance_fraction,
@@ -737,6 +743,7 @@ def _curly_vector_ncl_impl(
     select_ncl_centers_fn=None,
     build_ncl_curve_fn=None,
     sample_grid_field_fn=None,
+    sample_grid_field_array_fn=None,
     build_open_arrow_segments_batch_fn=None,
     build_filled_arrow_polygons_batch_fn=None,
     display_points_to_data_fn=None,
@@ -994,11 +1001,58 @@ def _curly_vector_ncl_impl(
             curve, display_curve = curve_result
             traced_entries.append((center, center_mag, curve, display_curve))
 
-    for center, center_mag, curve, display_curve in traced_entries:
-        if len(curve) < 2:
-            continue
+    valid_entries = [entry for entry in traced_entries if len(entry[2]) >= 2]
+    sampled_widths_arr = None
+    sampled_colors_rgba = None
+    if valid_entries and (line_width_field is not None or use_multicolor_lines):
+        use_batch_field_sampler = sample_grid_field_array_fn is not None or (
+            sample_grid_field_fn is None
+            or (
+                isinstance(sample_grid_field_fn, partial)
+                and sample_grid_field_fn.func
+                is _native_helpers._call_native_sample_grid_field
+                and sample_grid_field_fn.args == (_rs_sample_grid_field,)
+            )
+        )
+        if use_batch_field_sampler:
+            centers_arr = np.asarray(
+                [entry[0] for entry in valid_entries], dtype=float
+            )
 
-        if line_width_field is not None:
+            def _batch_sample_field(field):
+                if sample_grid_field_array_fn is not None:
+                    return sample_grid_field_array_fn(grid, field, centers_arr)
+                return _native_helpers._call_native_sample_grid_field_array(
+                    _rs_sample_grid_field_array,
+                    grid,
+                    field,
+                    centers_arr,
+                    (len(centers_arr),),
+                )
+
+            if line_width_field is not None:
+                raw_widths = _batch_sample_field(line_width_field)
+                if raw_widths is not None:
+                    raw_widths = np.asarray(raw_widths, dtype=float)
+                    sampled_widths_arr = np.where(
+                        np.isfinite(raw_widths), raw_widths, line_width_default
+                    )
+
+            if use_multicolor_lines:
+                raw_colors = _batch_sample_field(color_field)
+                if raw_colors is not None:
+                    raw_colors = np.asarray(raw_colors, dtype=float)
+                    resolved_colors = np.where(
+                        np.isfinite(raw_colors), raw_colors, color_default
+                    )
+                    sampled_colors_rgba = cmap(norm(resolved_colors))
+
+    for entry_idx, (center, center_mag, curve, display_curve) in enumerate(
+        valid_entries
+    ):
+        if sampled_widths_arr is not None:
+            current_linewidth = float(sampled_widths_arr[entry_idx])
+        elif line_width_field is not None:
             sampled_width = sample_grid_field_fn(
                 grid, line_width_field, center[0], center[1]
             )
@@ -1010,7 +1064,9 @@ def _curly_vector_ncl_impl(
         else:
             current_linewidth = linewidth
 
-        if use_multicolor_lines:
+        if sampled_colors_rgba is not None:
+            curve_color = tuple(sampled_colors_rgba[entry_idx])
+        elif use_multicolor_lines:
             sampled_color = sample_grid_field_fn(
                 grid, color_field, center[0], center[1]
             )
