@@ -5,7 +5,7 @@ from __future__ import annotations
 import types
 from dataclasses import dataclass
 from numbers import Integral
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any
 
 import contourpy
 import matplotlib as mpl
@@ -60,8 +60,8 @@ _CONTOURPY_FALLBACK_KWARGS = frozenset({"data", "filled", "locator", "transform_
 
 
 def _validate_shadow_offset(
-    offset: Union[Tuple[float, float], List[float]],
-) -> Tuple[float, float]:
+    offset: tuple[float, float] | list[float],
+) -> tuple[float, float]:
     try:
         dx, dy = offset
     except (TypeError, ValueError) as exc:
@@ -90,7 +90,7 @@ def _blur_filter_factory(sigma_points: float, color: Any = None):
     if not np.isfinite(sigma_points) or sigma_points <= 0:
         return None
 
-    shadow_rgb: Optional[np.ndarray] = None
+    shadow_rgb: np.ndarray | None = None
     if color is not None:
         try:
             shadow_rgb = np.asarray(mcolors.to_rgb(color), dtype=np.float32)
@@ -172,9 +172,7 @@ def _iter_contour_layers(contour_set: Any):
         paths = list(contour_set.get_paths())
         facecolors = list(contour_set.get_facecolors())
         for index, path in enumerate(paths):
-            facecolor = (
-                facecolors[index % len(facecolors)] if facecolors else "none"
-            )
+            facecolor = facecolors[index % len(facecolors)] if facecolors else "none"
             hatch = hatches[index % len(hatches)] if hatches else None
             yield path, facecolor, hatch
         return
@@ -219,7 +217,7 @@ def _path_touches_view_boundary(
     margin: float = 0.1,
     transform: Any = None,
     *,
-    view_bounds: Optional[tuple[float, float, float, float, float, float]] = None,
+    view_bounds: tuple[float, float, float, float, float, float] | None = None,
 ) -> bool:
     """Check if a path touches or extends beyond the axes view limits.
 
@@ -313,7 +311,7 @@ def _add_layered_shadow_artists(
     alpha: float,
     blur: float,
     boundary_margin: float = 0.1,
-) -> List[Any]:
+) -> list[Any]:
     transform = contour_set.get_transform()
     base_zorder = contour_set.get_zorder()
     dx, dy = offset
@@ -331,7 +329,7 @@ def _add_layered_shadow_artists(
     hatch_edge_color: Any = None
     hatch_edge_resolved = False
 
-    artists: List[Any] = []
+    artists: list[Any] = []
     fill_alpha = contour_set.get_alpha()
     for index, (path, facecolor, hatch) in enumerate(_iter_contour_layers(contour_set)):
         layer_zorder = base_zorder + index * 0.02
@@ -388,7 +386,7 @@ def _add_layered_shadow_artists(
     return artists
 
 
-def _install_layered_remove_hook(contour_set: Any, artists: List[Any]) -> None:
+def _install_layered_remove_hook(contour_set: Any, artists: list[Any]) -> None:
     original_remove = contour_set.remove
 
     def _remove(self):
@@ -558,7 +556,7 @@ def _resolve_contourpy_levels(
     z: ma.MaskedArray,
     levels_arg: Any,
     logscale: bool,
-) -> Optional[np.ndarray]:
+) -> np.ndarray | None:
     if levels_arg is not None and not isinstance(levels_arg, Integral):
         return np.asarray(levels_arg, dtype=np.float64)
 
@@ -590,7 +588,7 @@ def _resolve_contourpy_input(
     ax: Any,
     args: list[Any],
     kwargs: dict[str, Any],
-) -> Optional[_ContourpyInput]:
+) -> _ContourpyInput | None:
     reader = _CONTOURPY_CALL_READERS.get(len(args))
     if reader is None:
         return None
@@ -648,7 +646,7 @@ def _contourpy_contourf(
     ax: Any,
     args: list[Any],
     kwargs: dict[str, Any],
-) -> Optional[QuadContourSet]:
+) -> QuadContourSet | None:
     if (
         not _contourpy_supported(kwargs)
         or hasattr(ax, "projection")
@@ -803,7 +801,7 @@ def arrow_contour(*args: Any, **kwargs: Any):
         ax = plt.gca()
 
     contour_set = ax.contour(*remaining_args, **kwargs)
-    arrow_artists: List[Any] = []
+    arrow_artists: list[Any] = []
     if arrows_enabled:
         arrow_artists = _add_contour_arrows(
             contour_set,
@@ -944,7 +942,7 @@ def shadow_contourf(*args: Any, **kwargs: Any):
     if contour_set is None:
         contour_set = ax.contourf(*remaining_args, **contour_kwargs)
 
-    shadow_artists: List[Any] = []
+    shadow_artists: list[Any] = []
     if shadow:
         shadow_artists = _add_layered_shadow_artists(
             contour_set,
