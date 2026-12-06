@@ -157,8 +157,8 @@ def test_arrow_contour_positions_with_corrupted_artist():
 
 
 def test_arrow_contour_positions_with_transform_failure():
-    """Test exception handling when coordinate transform fails."""
-    from unittest.mock import Mock, patch
+    """Test exception handling when per-artist coordinate transform fails."""
+    from unittest.mock import Mock
 
     from skybornplot._core.contour_arrows import _arrow_contour_label_positions
     from skybornplot.contour import arrow_contour
@@ -171,13 +171,15 @@ def test_arrow_contour_positions_with_transform_failure():
 
     cs = arrow_contour(X, Y, Z, levels=5, ax=ax)
 
-    # Mock the transform to fail
+    # Mock each artist's transform to fail
     bad_transform = Mock()
     bad_transform.transform.side_effect = ValueError("Transform failure")
     bad_transform.inverted.return_value = bad_transform
 
-    original_transform = cs.get_transform
-    cs.get_transform = lambda: bad_transform
+    originals = []
+    for artist in cs._skyborn_arrow_contour_artists:
+        originals.append((artist, artist.get_transform))
+        artist.get_transform = lambda: bad_transform
 
     # Should handle gracefully with warnings
     with warnings.catch_warnings(record=True) as w:
@@ -195,6 +197,38 @@ def test_arrow_contour_positions_with_transform_failure():
             if issubclass(warning.category, RuntimeWarning)
         )
 
-    # Restore original transform
-    cs.get_transform = original_transform
+    for artist, orig in originals:
+        artist.get_transform = orig
     plt.close(fig)
+
+
+def test_arrow_contour_positions_with_contour_transform_fallback_failure():
+    """Test fallback to contour_set.get_transform when artist lacks get_transform."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from skybornplot._core.contour_arrows import _arrow_contour_label_positions
+
+    bad_transform = Mock()
+    bad_transform.transform.side_effect = ValueError("Contour transform failure")
+    bad_transform.inverted.return_value = bad_transform
+
+    fake_line = SimpleNamespace(
+        get_segments=lambda: [np.array([[0.0, 0.0], [1.0, 0.0]])],
+        _skyborn_contour_arrow_segments=[],
+    )
+    fake_cs = SimpleNamespace(
+        _skyborn_arrow_contour_artists=[fake_line],
+        get_transform=lambda: bad_transform,
+    )
+
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always", RuntimeWarning)
+        positions = _arrow_contour_label_positions(fake_cs)
+
+        assert positions == []
+        assert any(
+            "Failed to compute label position" in str(warning.message)
+            for warning in w
+            if issubclass(warning.category, RuntimeWarning)
+        )

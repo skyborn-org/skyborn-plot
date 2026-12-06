@@ -23,6 +23,7 @@ from ._core.contour_arrows import (
     _add_contour_arrows,
     _arrow_contour_label_positions,
     _install_arrow_remove_hook,
+    _uses_projected_paths,
     _validate_contour_direction,
     _validate_positive_float,
     _validate_positive_int,
@@ -55,7 +56,7 @@ class _ContourpyInput:
     levels: np.ndarray
 
 
-_CONTOURPY_FALLBACK_KWARGS = frozenset({"data", "filled", "locator"})
+_CONTOURPY_FALLBACK_KWARGS = frozenset({"data", "filled", "locator", "transform_first"})
 
 
 def _validate_shadow_offset(
@@ -65,7 +66,10 @@ def _validate_shadow_offset(
         dx, dy = offset
     except (TypeError, ValueError) as exc:
         raise ValueError("shadow_offset must be a two-item (x, y) sequence") from exc
-    return float(dx), float(dy)
+    dx_f, dy_f = float(dx), float(dy)
+    if not (np.isfinite(dx_f) and np.isfinite(dy_f)):
+        raise ValueError("shadow_offset values must be finite")
+    return dx_f, dy_f
 
 
 def _normalize_shadow_backend(value: Any, name: str) -> str:
@@ -82,15 +86,67 @@ def _normalize_shadow_backend(value: Any, name: str) -> str:
     return aliases[backend]
 
 
-def _blur_filter_factory(sigma_points: float):
-    if sigma_points <= 0:
+def _blur_filter_factory(sigma_points: float, color: Any = None):
+    if not np.isfinite(sigma_points) or sigma_points <= 0:
         return None
 
+    shadow_rgb: Optional[np.ndarray] = None
+    if color is not None:
+        try:
+            shadow_rgb = np.asarray(mcolors.to_rgb(color), dtype=np.float32)
+        except ValueError:
+            shadow_rgb = None
+
+    gaussian_filter_fn: Any = None
+
     def _blur_filter(image, dpi):
-        from scipy.ndimage import gaussian_filter
+        nonlocal gaussian_filter_fn
+        if gaussian_filter_fn is None:
+            from scipy.ndimage import gaussian_filter
+
+            gaussian_filter_fn = gaussian_filter
 
         sigma_pixels = sigma_points * dpi / 72.0
-        return gaussian_filter(image, sigma=(sigma_pixels, sigma_pixels, 0)), 0, 0
+        if not np.isfinite(sigma_pixels) or sigma_pixels <= 0.0 or image.size == 0:
+            return image, 0, 0
+
+        alpha = image[..., 3]
+        row_mask = np.any(alpha > 0.0, axis=1)
+        if not bool(np.any(row_mask)):
+            return image, 0, 0
+        col_mask = np.any(alpha > 0.0, axis=0)
+
+        h, w = alpha.shape
+        r0 = int(np.argmax(row_mask))
+        r1 = int(h - np.argmax(row_mask[::-1]))
+        c0 = int(np.argmax(col_mask))
+        c1 = int(w - np.argmax(col_mask[::-1]))
+
+        pad = int(np.ceil(4.0 * sigma_pixels))
+        y0 = max(0, r0 - pad)
+        y1 = min(h, r1 + pad)
+        x0 = max(0, c0 - pad)
+        x1 = min(w, c1 + pad)
+
+        alpha_crop = np.ascontiguousarray(alpha[y0:y1, x0:x1], dtype=np.float32)
+        blurred_alpha = gaussian_filter_fn(
+            alpha_crop,
+            sigma=sigma_pixels,
+            mode="constant",
+            cval=0.0,
+        )
+
+        rgb = shadow_rgb
+        if rgb is None:
+            nz_cols = np.flatnonzero(alpha[r0] > 0.0)
+            rgb = np.asarray(image[r0, int(nz_cols[0]), :3], dtype=np.float32)
+
+        out = np.empty((y1 - y0, x1 - x0, 4), dtype=np.float32)
+        out[..., 0] = rgb[0]
+        out[..., 1] = rgb[1]
+        out[..., 2] = rgb[2]
+        out[..., 3] = blurred_alpha
+        return out, x0, h - y1
 
     return _blur_filter
 
@@ -143,7 +199,27 @@ def _resolve_hatch_edge_color(contour_set: Any) -> Any:
     return hatch_color
 
 
-def _path_touches_view_boundary(path: Any, ax: Any, margin: float = 0.1) -> bool:
+def _compute_view_bounds(
+    ax: Any, margin: float
+) -> tuple[float, float, float, float, float, float]:
+    x_min, x_max = ax.get_xlim()
+    y_min, y_max = ax.get_ylim()
+    x_low, x_high = (x_min, x_max) if x_min <= x_max else (x_max, x_min)
+    y_low, y_high = (y_min, y_max) if y_min <= y_max else (y_max, y_min)
+    margin_f = max(float(margin), 0.0)
+    margin_x = min(margin_f, 0.25 * (x_high - x_low))
+    margin_y = min(margin_f, 0.25 * (y_high - y_low))
+    return x_low, x_high, y_low, y_high, margin_x, margin_y
+
+
+def _path_touches_view_boundary(
+    path: Any,
+    ax: Any,
+    margin: float = 0.1,
+    transform: Any = None,
+    *,
+    view_bounds: Optional[tuple[float, float, float, float, float, float]] = None,
+) -> bool:
     """Check if a path touches or extends beyond the axes view limits.
 
     Parameters
@@ -155,6 +231,12 @@ def _path_touches_view_boundary(path: Any, ax: Any, margin: float = 0.1) -> bool
     margin : float, default: 0.1
         Margin in data coordinates. Paths within this margin of the boundary
         are considered to touch it.
+    transform : matplotlib.transforms.Transform, optional
+        Path-to-display transform. When non-linear (e.g., Cartopy GeoAxes),
+        the path is projected into ``ax.transData`` coordinates before testing
+        against the axes limits.
+    view_bounds : tuple, optional
+        Precomputed ``(x_low, x_high, y_low, y_high, margin_x, margin_y)``.
 
     Returns
     -------
@@ -165,26 +247,61 @@ def _path_touches_view_boundary(path: Any, ax: Any, margin: float = 0.1) -> bool
     if len(vertices) == 0:
         return False
 
-    x_coords = vertices[:, 0]
-    y_coords = vertices[:, 1]
+    if view_bounds is None:
+        x_low, x_high, y_low, y_high, margin_x, margin_y = _compute_view_bounds(
+            ax, margin
+        )
+    else:
+        x_low, x_high, y_low, y_high, margin_x, margin_y = view_bounds
 
-    x_min, x_max = ax.get_xlim()
-    y_min, y_max = ax.get_ylim()
-    x_low, x_high = (x_min, x_max) if x_min <= x_max else (x_max, x_min)
-    y_low, y_high = (y_min, y_max) if y_min <= y_max else (y_max, y_min)
+    if transform is not None and _uses_projected_paths(transform, ax):
+        projected_path = transform.transform_path(path)
+        proj_verts = np.asarray(projected_path.vertices, dtype=float)
+        if len(proj_verts) == 0:
+            return False
+        finite = np.all(np.isfinite(proj_verts), axis=1)
+        if not bool(np.any(finite)):
+            return False
+        data_verts = np.asarray(
+            ax.transData.inverted().transform(proj_verts[finite]), dtype=float
+        )
+        finite_data = np.all(np.isfinite(data_verts), axis=1)
+        if not bool(np.any(finite_data)):
+            return False
+        valid = data_verts[finite_data]
+        xmin = float(np.min(valid[:, 0]))
+        xmax = float(np.max(valid[:, 0]))
+        ymin = float(np.min(valid[:, 1]))
+        ymax = float(np.max(valid[:, 1]))
+    else:
+        extents = path.get_extents()
+        xmin, ymin, xmax, ymax = (
+            float(extents.xmin),
+            float(extents.ymin),
+            float(extents.xmax),
+            float(extents.ymax),
+        )
+        if not (
+            np.isfinite(xmin)
+            and np.isfinite(xmax)
+            and np.isfinite(ymin)
+            and np.isfinite(ymax)
+        ):
+            finite = np.all(np.isfinite(vertices), axis=1)
+            if not bool(np.any(finite)):
+                return False
+            valid = vertices[finite]
+            xmin = float(np.min(valid[:, 0]))
+            xmax = float(np.max(valid[:, 0]))
+            ymin = float(np.min(valid[:, 1]))
+            ymax = float(np.max(valid[:, 1]))
 
-    margin_x = min(max(float(margin), 0.0), 0.25 * (x_high - x_low))
-    margin_y = min(max(float(margin), 0.0), 0.25 * (y_high - y_low))
-
-    # Check if any vertex is near or beyond the boundaries
-    touches = (
-        np.any(x_coords <= x_low + margin_x)
-        or np.any(x_coords >= x_high - margin_x)
-        or np.any(y_coords <= y_low + margin_y)
-        or np.any(y_coords >= y_high - margin_y)
+    return bool(
+        xmin <= x_low + margin_x
+        or xmax >= x_high - margin_x
+        or ymin <= y_low + margin_y
+        or ymax >= y_high - margin_y
     )
-
-    return touches
 
 
 def _add_layered_shadow_artists(
@@ -204,7 +321,14 @@ def _add_layered_shadow_artists(
         dy / 72.0,
         ax.figure.dpi_scale_trans,
     )
-    agg_filter = _blur_filter_factory(float(blur))
+    agg_filter = _blur_filter_factory(float(blur), color=color)
+
+    # Hoist loop-invariant view bounds, DPI-aware edge width, and hatch color
+    view_bounds = _compute_view_bounds(ax, boundary_margin)
+    fig_dpi = ax.figure.dpi if hasattr(ax, "figure") else 72.0
+    default_edge_width = float(np.clip(72.0 / fig_dpi, 0.25, 1.0))
+    hatch_edge_color: Any = None
+    hatch_edge_resolved = False
 
     artists: List[Any] = []
     fill_alpha = contour_set.get_alpha()
@@ -213,7 +337,13 @@ def _add_layered_shadow_artists(
 
         # Only add shadow for paths that don't touch the view boundary
         # to avoid artifacts from truncated contours
-        if not _path_touches_view_boundary(path, ax, margin=boundary_margin):
+        if not _path_touches_view_boundary(
+            path,
+            ax,
+            margin=boundary_margin,
+            transform=transform,
+            view_bounds=view_bounds,
+        ):
             shadow_collection = PathCollection(
                 [path],
                 facecolors=color,
@@ -229,19 +359,15 @@ def _add_layered_shadow_artists(
         # Use matching edge color to eliminate white gaps between adjacent layers
         # caused by antialiasing artifacts. Disable antialiasing on fills to
         # eliminate gaps, but keep edges smooth with matching color and width.
-        edge_color = (
-            _resolve_hatch_edge_color(contour_set) if hatch else facecolor
-        )
-
-        # Compute adaptive edge width based on figure DPI for consistent appearance
-        # across different display densities. Use 0 for hatched contours.
         if hatch:
-            edge_width = 0
+            if not hatch_edge_resolved:
+                hatch_edge_color = _resolve_hatch_edge_color(contour_set)
+                hatch_edge_resolved = True
+            edge_color = hatch_edge_color
+            edge_width = 0.0
         else:
-            # Get DPI-aware edge width: 1pt at 72dpi, scales with DPI
-            # Clamp to [0.25, 1.0] points to avoid too thick/thin edges
-            fig_dpi = ax.figure.dpi if hasattr(ax, "figure") else 72.0
-            edge_width = np.clip(72.0 / fig_dpi, 0.25, 1.0)
+            edge_color = facecolor
+            edge_width = default_edge_width
 
         fill_collection = PathCollection(
             [path],
@@ -453,6 +579,8 @@ def _resolve_contourpy_levels(
 def _validate_contourpy_levels(levels: np.ndarray) -> None:
     if len(levels) < 2:
         raise ValueError("Filled contours require at least 2 levels.")
+    if not bool(np.all(np.isfinite(levels))):
+        raise ValueError("Contour levels must be finite")
     if len(levels) > 1 and np.min(np.diff(levels)) <= 0.0:
         raise ValueError("Contour levels must be increasing")
 
@@ -520,7 +648,11 @@ def _contourpy_contourf(
     args: list[Any],
     kwargs: dict[str, Any],
 ) -> Optional[QuadContourSet]:
-    if not _contourpy_supported(kwargs):
+    if (
+        not _contourpy_supported(kwargs)
+        or hasattr(ax, "projection")
+        or hasattr(kwargs.get("transform"), "_as_mpl_transform")
+    ):
         return None
 
     contour_input = _resolve_contourpy_input(ax, args, kwargs)
