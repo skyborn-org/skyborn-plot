@@ -195,6 +195,52 @@ class contour_arrows:
         min_spacing_override: float | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
+    @staticmethod
+    def stitch_display_contour_subpaths(
+        vertices: ArrayLike,
+        poly_offsets: ArrayLike,
+        segment_ids: ArrayLike,
+        group_ids: ArrayLike,
+        raw_closed_flags: ArrayLike,
+        orient_modes: ArrayLike,
+        tol_px: float = 1e-2,
+        min_length_px: float = 0.5,
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.intp],
+        NDArray[np.intp],
+        NDArray[np.bool_],
+        NDArray[np.bool_],
+        NDArray[np.float64],
+    ]: ...
+
+    @staticmethod
+    def build_contour_arrows_batch(
+        vertices: ArrayLike,
+        path_offsets: ArrayLike,
+        arrow_style: str,
+        arrow_count: int,
+        arrow_lengths: ArrayLike,
+        arrow_size: float,
+        arrow_angle: float = 22.5,
+        min_spacing_override: float | None = None,
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.intp],
+        NDArray[np.float64],
+        NDArray[np.intp],
+    ]: ...
+
+    @staticmethod
+    def select_contour_label_anchors_batch(
+        vertices: ArrayLike,
+        path_offsets: ArrayLike,
+        arrow_midpoints: ArrayLike,
+        midpoint_offsets: ArrayLike,
+        closed_flags: ArrayLike,
+        n_candidates: int = 200,
+    ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]: ...
+
 class contour:
     @staticmethod
     def build_arrow_segments(
