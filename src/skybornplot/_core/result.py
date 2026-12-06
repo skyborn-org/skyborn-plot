@@ -8,6 +8,8 @@ import numpy as np
 
 from .vector_engine import _curve_length_from_magnitude
 
+_UNSET = object()
+
 
 class CurlyVectorPlotSet:
     """Container returned by :func:`skyborn.plot.curly_vector`."""
@@ -36,6 +38,7 @@ class CurlyVectorPlotSet:
         ncl_preset: str | None = None,
         length_scale: Any = None,
         rasterized: bool | None = None,
+        max_magnitude: Any = _UNSET,
     ) -> None:
         self.lines = lines
         self.arrows = tuple(arrows) if arrows is not None else ()
@@ -62,12 +65,29 @@ class CurlyVectorPlotSet:
         self.ref_length_fraction = resolution
         self.rasterized = rasterized
 
-        self.max_magnitude = (
-            float(np.nanmax(magnitude))
-            if magnitude is not None and np.isfinite(magnitude).any()
-            else None
-        )
+        if max_magnitude is _UNSET:
+            self.max_magnitude = (
+                float(np.nanmax(magnitude))
+                if magnitude is not None and np.isfinite(magnitude).any()
+                else None
+            )
+        else:
+            self.max_magnitude = None if max_magnitude is None else float(max_magnitude)
         self.scale_factor = 2.0 if integration_direction == "both" else 1.0
+
+    def remove(self) -> None:
+        """Remove the shaft LineCollection and any arrow-head artists from the axes."""
+        if self.lines is not None and hasattr(self.lines, "remove"):
+            try:
+                self.lines.remove()
+            except (ValueError, NotImplementedError):
+                pass
+        for artist in self.arrows:
+            if artist is not None and hasattr(artist, "remove"):
+                try:
+                    artist.remove()
+                except (ValueError, NotImplementedError):
+                    pass
 
     def get_scale_factor(self) -> float:
         return self.scale_factor

@@ -17,6 +17,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.text import Text
+from matplotlib.transforms import Bbox
 
 from .._core.result import CurlyVectorPlotSet
 from .._shared.style import _curly_head_axes_dimensions, _normalize_supported_arrowstyle
@@ -140,7 +141,11 @@ class CurlyVectorKey(Artist):
         )
         self.text = Text(0.0, 0.0, "", transform=ax.transAxes, clip_on=False)
         self.text2 = Text(0.0, 0.0, "", transform=ax.transAxes, clip_on=False)
+        self._text_measure_cache: dict[Any, tuple[float, float]] = {}
+        self._layout_cache_key: Any = None
 
+        # The key may extend outside the axes, just like its children.
+        self.set_clip_on(False)
         self.set_zorder(10)
         self.ax.add_artist(self)
 
@@ -180,19 +185,56 @@ class CurlyVectorKey(Artist):
             return description_text, main_text, None
         return main_text, description_text, None
 
+    def _frozen_text_props_key(self) -> tuple[tuple[str, Any], ...]:
+        items: list[tuple[str, Any]] = []
+        for key in sorted(self.text_props):
+            value = self.text_props[key]
+            try:
+                hash(value)
+            except TypeError:
+                value = repr(value)
+            items.append((key, value))
+        return tuple(items)
+
+    def _renderer_dpi(self, renderer: RendererBase) -> float:
+        dpi = getattr(renderer, "dpi", None)
+        if dpi is None:
+            fig = self.figure or getattr(self.ax, "figure", None)
+            dpi = getattr(fig, "dpi", 100.0) if fig is not None else 100.0
+        return float(dpi)
+
     def _measure_text(
         self, text: str | None, renderer: RendererBase
     ) -> tuple[float, float]:
         if not text:
             return 0.0, 0.0
 
-        temp = Text(0.0, 0.0, str(text), **self.text_props)
+        text_str = str(text)
+        axes_width = max(float(self.ax.bbox.width), 1.0)
+        axes_height = max(float(self.ax.bbox.height), 1.0)
+        cache_key = (
+            text_str,
+            axes_width,
+            axes_height,
+            self._renderer_dpi(renderer),
+            type(renderer),
+            self._frozen_text_props_key(),
+        )
+        cached = self._text_measure_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        temp = Text(0.0, 0.0, text_str, **self.text_props)
         temp.set_figure(self.figure or self.ax.figure)
         bbox = temp.get_window_extent(renderer=renderer)
-        return (
-            float(bbox.width) / max(float(self.ax.bbox.width), 1.0),
-            float(bbox.height) / max(float(self.ax.bbox.height), 1.0),
+        result = (
+            float(bbox.width) / axes_width,
+            float(bbox.height) / axes_height,
         )
+        if len(self._text_measure_cache) >= 64:
+            self._text_measure_cache.clear()
+        self._text_measure_cache[cache_key] = result
+        return result
 
     def _calculate_head_geometry(self) -> tuple[float, float]:
         try:
@@ -387,6 +429,37 @@ class CurlyVectorKey(Artist):
     def _update_layout(self, renderer: RendererBase) -> None:
         self.arrow_length = self._calculate_arrow_length()
         top_text, bottom_text, side_text = self._resolve_text_blocks()
+        ax_bbox = self.ax.bbox
+        layout_key = (
+            float(ax_bbox.x0),
+            float(ax_bbox.y0),
+            float(ax_bbox.width),
+            float(ax_bbox.height),
+            self._renderer_dpi(renderer),
+            type(renderer),
+            self.arrow_length,
+            top_text,
+            bottom_text,
+            side_text,
+            self.labelpos,
+            self.loc,
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            self.padding,
+            self.margin,
+            self.frameon,
+            self.arrowstyle,
+            self.get_zorder(),
+            self.U,
+            getattr(self.curly_vector_set, "max_magnitude", None),
+            getattr(self.curly_vector_set, "arrowsize", 1.0),
+            self._frozen_text_props_key(),
+        )
+        if self._layout_cache_key == layout_key:
+            return
+
         if self.labelpos in ("E", "W"):
             self._layout_horizontal(renderer, side_text)
         else:
@@ -403,6 +476,7 @@ class CurlyVectorKey(Artist):
             self.text2,
         ):
             artist.set_zorder(self.get_zorder())
+        self._layout_cache_key = layout_key
 
     def _calculate_arrow_length(self) -> float:
         """Calculate annotation arrow length from the active glyph scaling."""
@@ -416,7 +490,7 @@ class CurlyVectorKey(Artist):
                 except (TypeError, ValueError):
                     arrow_length = np.nan
                 if np.isfinite(arrow_length) and arrow_length > 0.0:
-                    return max(arrow_length, 0.012)
+                    return arrow_length
 
             max_magnitude = getattr(self.curly_vector_set, "max_magnitude", None)
             ref_length_fraction = getattr(
@@ -430,7 +504,7 @@ class CurlyVectorKey(Artist):
                 except (TypeError, ValueError):
                     arrow_length = np.nan
                 if np.isfinite(arrow_length) and arrow_length > 0.0:
-                    return max(arrow_length, 0.012)
+                    return arrow_length
 
             reference_speed = max(float(getattr(self, "reference_speed", 2.0)), 1e-12)
             scale_factor = float(self.U) / reference_speed
@@ -512,9 +586,8 @@ class CurlyVectorKey(Artist):
             "alpha": self.arrow_props.get("alpha", 1.0),
         }
 
-    def set_figure(self, fig: Figure) -> None:
-        super().set_figure(fig)
-        for artist in (
+    def get_children(self) -> list[Artist]:
+        return [
             self.patch,
             self.arrow,
             self.head_left,
@@ -522,8 +595,55 @@ class CurlyVectorKey(Artist):
             self.head_fill,
             self.text,
             self.text2,
-        ):
+        ]
+
+    def set_figure(self, fig: Figure) -> None:
+        super().set_figure(fig)
+        for artist in self.get_children():
             artist.set_figure(fig)
+
+    def get_window_extent(self, renderer: RendererBase | None = None) -> Bbox:
+        if not self.get_visible():
+            return Bbox.null()
+
+        if renderer is None:
+            fig = self.figure or getattr(self.ax, "figure", None)
+            if fig is None:
+                return Bbox.null()
+            get_renderer = getattr(fig, "_get_renderer", None)
+            if callable(get_renderer):
+                renderer = get_renderer()
+            elif getattr(fig, "canvas", None) is not None and hasattr(
+                fig.canvas, "get_renderer"
+            ):
+                renderer = fig.canvas.get_renderer()
+        if renderer is None:
+            return Bbox.null()
+
+        fig = self.figure or getattr(self.ax, "figure", None)
+        child_artists = self.get_children()
+        if fig is not None:
+            for artist in child_artists:
+                if artist.figure is None:
+                    artist.set_figure(fig)
+
+        self._update_layout(renderer)
+        bboxes: list[Bbox] = []
+        for artist in child_artists:
+            if not artist.get_visible():
+                continue
+            bbox = artist.get_window_extent(renderer)
+            if (
+                bbox is not None
+                and np.all(np.isfinite(bbox.extents))
+                and bbox.width >= 0.0
+                and bbox.height >= 0.0
+            ):
+                bboxes.append(bbox)
+
+        if not bboxes:
+            return Bbox.null()
+        return Bbox.union(bboxes)
 
     @allow_rasterization
     def draw(self, renderer: RendererBase) -> None:
@@ -531,15 +651,7 @@ class CurlyVectorKey(Artist):
             return
 
         self._update_layout(renderer)
-        for artist in (
-            self.patch,
-            self.arrow,
-            self.head_left,
-            self.head_right,
-            self.head_fill,
-            self.text,
-            self.text2,
-        ):
+        for artist in self.get_children():
             if artist.get_visible():
                 artist.draw(renderer)
         self.stale = False

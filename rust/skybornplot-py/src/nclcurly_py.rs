@@ -19,25 +19,11 @@ use skybornplot_core::ncl_curly::{
     NclCurlyError, TraceAnchor,
 };
 
-use crate::{extract_1d_usize_offsets, maybe_detach, BoolBuffer, F64Buffer};
+use crate::{extract_1d_usize_offsets, maybe_detach, usize_vec_to_intp, BoolBuffer, F64Buffer};
 
 #[inline]
 fn to_py_err(err: NclCurlyError) -> PyErr {
     PyValueError::new_err(err.message)
-}
-
-#[inline]
-fn usize_vec_to_intp<'py>(py: Python<'py>, mut vec: Vec<usize>) -> Py<PyArray1<isize>> {
-    const { assert!(std::mem::size_of::<usize>() == std::mem::size_of::<isize>()) };
-    const { assert!(std::mem::align_of::<usize>() == std::mem::align_of::<isize>()) };
-    let len = vec.len();
-    let cap = vec.capacity();
-    let ptr = vec.as_mut_ptr();
-    std::mem::forget(vec);
-    // Safety: `usize` and `isize` have identical size and alignment, and Vec
-    // indices cannot exceed `isize::MAX`. Reusing the buffer avoids a 2x copy.
-    let signed = unsafe { Vec::from_raw_parts(ptr.cast::<isize>(), len, cap) };
-    PyArray1::from_vec(py, signed).unbind()
 }
 
 fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {
@@ -149,30 +135,36 @@ fn trace_ncl_direction<'py>(
     }
 
     let clamped_steps = max_steps.clamp(1, 4096) as usize;
-    let res = rs_trace_ncl_direction(
-        u_buf.as_slice(),
-        v_buf.as_slice(),
-        disp_buf.as_slice(),
-        valid_buf.as_slice(),
-        ny,
-        nx,
-        x_origin,
-        y_origin,
-        dx,
-        dy,
-        start_x,
-        start_y,
-        max_length_px,
-        direction_sign,
-        step_px,
-        speed_scale,
-        viewport_x0,
-        viewport_y0,
-        viewport_x1,
-        viewport_y1,
-        clamped_steps,
-        ret_display,
-    )
+    let u_slice = u_buf.as_slice();
+    let v_slice = v_buf.as_slice();
+    let disp_slice = disp_buf.as_slice();
+    let valid_slice = valid_buf.as_slice();
+    let res = maybe_detach(py, clamped_steps.saturating_mul(8), || {
+        rs_trace_ncl_direction(
+            u_slice,
+            v_slice,
+            disp_slice,
+            valid_slice,
+            ny,
+            nx,
+            x_origin,
+            y_origin,
+            dx,
+            dy,
+            start_x,
+            start_y,
+            max_length_px,
+            direction_sign,
+            step_px,
+            speed_scale,
+            viewport_x0,
+            viewport_y0,
+            viewport_x1,
+            viewport_y1,
+            clamped_steps,
+            ret_display,
+        )
+    })
     .map_err(to_py_err)?;
 
     match res {

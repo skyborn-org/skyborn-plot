@@ -101,6 +101,7 @@ from skybornplot._shared.coords import (
     _coerce_matching_plot_field,
     _extract_meshgrid_axes,
     _filled_float_array,
+    _is_geographic_crs,
     _normalize_coordinates,
     _normalize_regular_grid_orientation,
     _normalize_selection_mask,
@@ -108,15 +109,18 @@ from skybornplot._shared.coords import (
     _scatter_cell_geometry,
     _subset_ready_array,
     _transpose_dataarray_if_possible,
+    _unwrap_longitudes_2d,
 )
 from skybornplot._shared.style import (
     _collect_named_kwargs,
     _curly_head_axes_dimensions,
+    _ncl_arrow_edge_size_px,
     _normalize_artist_alpha,
     _normalize_curly_pivot,
     _normalize_supported_arrowstyle,
     _resolve_curly_anchor_alias,
     _resolve_curly_style_aliases,
+    _resolve_open_arrow_size,
     _resolve_scatter_aliases,
 )
 from skybornplot.nclcurly_core import (
@@ -1567,6 +1571,170 @@ class TestCoordinateHelpers:
         np.testing.assert_allclose(
             linewidth_norm, np.array([[6.0, 5.0, 4.0], [3.0, 2.0, 1.0]])
         )
+
+    def test_masked_array_subset_and_selection_mask_regressions(self):
+        bool_masked = np.ma.array(
+            np.array([True, False, True], dtype=bool),
+            mask=np.array([False, True, True], dtype=bool),
+        )
+        subset_bool = _subset_ready_array(bool_masked)
+        assert subset_bool.dtype == np.bool_
+        np.testing.assert_array_equal(subset_bool, np.array([True, False, False]))
+
+        int_masked = np.ma.array(
+            np.array([0, 3, 7], dtype=np.int64),
+            mask=np.array([False, False, True], dtype=bool),
+        )
+        subset_int = _subset_ready_array(int_masked)
+        assert np.issubdtype(subset_int.dtype, np.floating)
+        assert subset_int[0] == 0.0 and subset_int[1] == 3.0 and np.isnan(subset_int[2])
+
+        sel_bool = _normalize_selection_mask(
+            where=bool_masked,
+            mask=None,
+            candidate_shape=(3,),
+            target_dims=None,
+        )
+        np.testing.assert_array_equal(sel_bool, np.array([True, False, False]))
+
+        sel_int = _normalize_selection_mask(
+            where=int_masked,
+            mask=None,
+            candidate_shape=(3,),
+            target_dims=None,
+        )
+        np.testing.assert_array_equal(sel_int, np.array([False, True, False]))
+
+        obj_masked = np.ma.array(
+            np.array(["keep", "drop"], dtype=object),
+            mask=np.array([False, True], dtype=bool),
+        )
+        sel_obj = _normalize_selection_mask(
+            where=obj_masked,
+            mask=None,
+            candidate_shape=(2,),
+            target_dims=None,
+        )
+        np.testing.assert_array_equal(sel_obj, np.array([True, False]))
+
+    def test_axis_uniformity_float32_and_dtype_preservation(self):
+        from skybornplot.vector import _resolve_default_ncl_preset
+
+        lon_f32 = np.linspace(0.0, 360.0, 3601, dtype=np.float32)
+        lat_f32 = np.linspace(-90.0, 90.0, 1801, dtype=np.float32)
+
+        assert _axis_coordinate_1d(lon_f32, "x").dtype == np.float32
+        assert _axis_is_uniform(lon_f32) is True
+        assert _axis_is_uniform(lat_f32) is True
+        assert _axis_is_uniform(np.linspace(0.0, 360.0, 7201, dtype=np.float32)) is True
+        assert _resolve_default_ncl_preset(lon_f32, lat_f32, False, None) == (
+            False,
+            None,
+        )
+
+        # Genuinely non-uniform float32 axes must still be detected as non-uniform.
+        plev_f32 = np.array(
+            [1000, 925, 850, 700, 500, 300, 200, 100, 50, 10], dtype=np.float32
+        )
+        assert _axis_is_uniform(plev_f32) is False
+        assert (
+            _axis_is_uniform(np.array([0.0, 1.0, 2.01, 3.0], dtype=np.float32)) is False
+        )
+
+        # _extract_meshgrid_axes and _normalize_regular_grid_orientation preserve float32.
+        x_ex, y_ex = _extract_meshgrid_axes(lon_f32[:5], lat_f32[:4])
+        assert x_ex.dtype == np.float32 and y_ex.dtype == np.float32
+        u = np.ones((4, 5), dtype=float)
+        x_n, y_n, *_ = _normalize_regular_grid_orientation(
+            lon_f32[:5][::-1], lat_f32[:4][::-1], u, u
+        )
+        assert x_n.dtype == np.float32 and y_n.dtype == np.float32
+
+    def test_geographic_cell_edges_clamp_and_2d_longitude_unwrap(self):
+        lat = np.linspace(-90.0, 90.0, 10)
+        unclamped = _cell_edges_from_axis(lat)
+        clamped = _cell_edges_from_axis(lat, bounds=(-90.0, 90.0))
+        assert unclamped[0] < -90.0 and unclamped[-1] > 90.0
+        assert clamped[0] == pytest.approx(-90.0)
+        assert clamped[-1] == pytest.approx(90.0)
+        np.testing.assert_allclose(
+            _cell_edges_from_axis(np.array([90.0]), bounds=(-90.0, 90.0)),
+            np.array([89.5, 90.0]),
+        )
+
+        slanted = np.array(
+            [
+                [178.0, 179.5, -179.0, -177.5],
+                [-179.5, -178.0, -176.5, -175.0],
+                [-177.0, -175.5, -174.0, -172.5],
+            ]
+        )
+        unwrapped = _unwrap_longitudes_2d(slanted)
+        assert np.max(np.abs(np.diff(unwrapped, axis=0))) < 5.0
+        assert np.max(np.abs(np.diff(unwrapped, axis=1))) < 5.0
+
+        with_nan = np.array(
+            [
+                [np.nan, np.nan, -179.0, -177.5],
+                [178.0, 179.5, -179.0, -177.5],
+                [177.0, 178.5, 180.0, -178.5],
+            ]
+        )
+        unwrapped_nan = _unwrap_longitudes_2d(with_nan)
+        assert np.nanmax(np.abs(np.diff(unwrapped_nan, axis=0))) < 5.0
+        assert np.nanmax(np.abs(np.diff(unwrapped_nan, axis=1))) < 5.0
+
+        lat2d = np.array(
+            [
+                [85.0, 85.5, 86.0, 86.5],
+                [87.5, 88.0, 88.5, 89.0],
+                [89.5, 90.0, 90.0, 90.0],
+            ]
+        )
+        geo_curvi = _scatter_cell_geometry(slanted, lat2d, geographic=True)
+        assert geo_curvi["x_corners"].min() > 170.0
+        assert geo_curvi["x_corners"].max() < 195.0
+        assert geo_curvi["y_corners"].max() <= 90.0
+
+        assert _is_geographic_crs(None) is False
+        assert _is_geographic_crs(SimpleNamespace(is_geographic=True)) is True
+        assert _is_geographic_crs(SimpleNamespace(is_geographic=False)) is False
+        assert (
+            _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "latlong"}))
+            is True
+        )
+        assert (
+            _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "merc"})) is False
+        )
+
+    def test_vectorized_open_arrow_and_edge_size_helpers_match_scalar(self):
+        mags = np.array([-2.0, 0.0, 3.5, 10.0, 25.0, np.nan])
+        edges_vec = _ncl_arrow_edge_size_px(mags, 10.0, 2.0, 8.0)
+        hl_vec, hw_vec = _resolve_open_arrow_size(edges_vec)
+
+        assert isinstance(edges_vec, np.ndarray)
+        assert isinstance(hl_vec, np.ndarray) and isinstance(hw_vec, np.ndarray)
+        for idx, mag in enumerate(mags):
+            edge_scalar = _ncl_arrow_edge_size_px(float(mag), 10.0, 2.0, 8.0)
+            hl_scalar, hw_scalar = _resolve_open_arrow_size(edge_scalar)
+            assert isinstance(edge_scalar, float)
+            assert isinstance(hl_scalar, float) and isinstance(hw_scalar, float)
+            if np.isnan(mag):
+                assert np.isnan(edges_vec[idx]) and np.isnan(edge_scalar)
+                assert np.isnan(hl_vec[idx]) and np.isnan(hl_scalar)
+                assert np.isnan(hw_vec[idx]) and np.isnan(hw_scalar)
+            else:
+                assert edges_vec[idx] == pytest.approx(edge_scalar)
+                assert hl_vec[idx] == pytest.approx(hl_scalar)
+                assert hw_vec[idx] == pytest.approx(hw_scalar)
+
+        # 0-d arrays return scalar floats.
+        edge_0d = _ncl_arrow_edge_size_px(np.asarray(5.0), 10.0, 2.0, 8.0)
+        hl_0d, hw_0d = _resolve_open_arrow_size(np.asarray(0.5))
+        assert isinstance(edge_0d, float) and edge_0d == pytest.approx(5.0)
+        assert isinstance(hl_0d, float) and isinstance(hw_0d, float)
+        assert hl_0d == pytest.approx(np.cos(0.5))
+        assert hw_0d == pytest.approx(2.0 * np.sin(0.5))
 
 
 class TestVectorEngineHelpers:
@@ -3700,7 +3868,7 @@ class TestPlotGeometryAndBugFixRegressions:
 
             key = curly_vector_key(ax, res, U=6.0)
             assert key.arrow_length == pytest.approx(
-                max(res.glyph_length_axes_fraction(6.0), 0.012)
+                res.glyph_length_axes_fraction(6.0)
             )
             with pytest.raises(TypeError, match="multiple values for argument 'ax'"):
                 curly_vector_key(ax, res, ax=ax)

@@ -657,3 +657,298 @@ fn test_parallel_thresholds_thin_cells_valid_and_arrows() {
     assert_eq!(open.source_positions.len(), n_curves);
     assert_eq!(filled.source_positions.len(), n_curves);
 }
+
+#[test]
+fn test_bug3_compute_display_cell_valid_anisotropic_and_log_pressure() {
+    // 1) Anisotropic grid: aspect ratio > 12 (360 lon x 17 pressure levels, dx=2 px, dy=30 px)
+    let ny = 17;
+    let nx = 360;
+    let mut disp_aniso = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            disp_aniso.push(ix as f64 * 2.0);
+            disp_aniso.push(iy as f64 * 30.0);
+        }
+    }
+    let valid_aniso = compute_display_cell_valid(&disp_aniso, ny, nx).unwrap();
+    assert_eq!(valid_aniso.len(), (ny - 1) * (nx - 1));
+    assert!(
+        valid_aniso.iter().all(|&v| v),
+        "anisotropic 360x17 grid must keep all cells valid"
+    );
+
+    // 2) Log-pressure profile: uniform pressure [10..1000] mapped through log10 y-axis (1000->10 hPa)
+    let ny_p = 17;
+    let nx_lat = 37;
+    let mut disp_log = Vec::with_capacity(ny_p * nx_lat * 2);
+    for iy in 0..ny_p {
+        let p = 10.0 + (990.0 * iy as f64) / ((ny_p - 1) as f64);
+        // Inverted log axis: 1000 hPa at y=0 px, 10 hPa at y=400 px
+        let py = 400.0 * (3.0 - p.log10()) / 2.0;
+        for ix in 0..nx_lat {
+            let px = 600.0 * (ix as f64) / ((nx_lat - 1) as f64);
+            disp_log.push(px);
+            disp_log.push(py);
+        }
+    }
+    let valid_log = compute_display_cell_valid(&disp_log, ny_p, nx_lat).unwrap();
+    assert!(
+        valid_log.iter().all(|&v| v),
+        "log-pressure profile must keep upper levels down to 10 hPa valid"
+    );
+
+    // 3) Extreme 3-decade log-pressure profile [1..1000] hPa with 37 uniform levels
+    let ny_37 = 37;
+    let nx_37 = 37;
+    let mut disp_log3 = Vec::with_capacity(ny_37 * nx_37 * 2);
+    for iy in 0..ny_37 {
+        let p = 1.0 + (999.0 * iy as f64) / ((ny_37 - 1) as f64);
+        let py = 450.0 * (3.0 - p.log10()) / 3.0;
+        for ix in 0..nx_37 {
+            disp_log3.push(ix as f64 * 15.0);
+            disp_log3.push(py);
+        }
+    }
+    let valid_log3 = compute_display_cell_valid(&disp_log3, ny_37, nx_37).unwrap();
+    assert!(
+        valid_log3.iter().all(|&v| v),
+        "3-decade log-pressure profile must keep all cells valid"
+    );
+
+    // 4) 3x3 antimeridian wrap (50% of horizontal edges wrap backwards across projection)
+    let mut disp_wrap = Vec::with_capacity(3 * 3 * 2);
+    for iy in 0..3 {
+        let py = iy as f64 * 2.0;
+        for px in [498.0, 500.0, 2.0] {
+            disp_wrap.push(px);
+            disp_wrap.push(py);
+        }
+    }
+    let valid_wrap = compute_display_cell_valid(&disp_wrap, 3, 3).unwrap();
+    assert_eq!(valid_wrap, vec![true, false, true, false]);
+}
+
+#[test]
+fn test_bug10_out_of_viewport_starts_rejected_without_stubs() {
+    let ny = 10;
+    let nx = 10;
+    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
+        ny,
+        nx,
+        |_x, _y| (1.0, 0.0),
+        |x, y| (x * 100.0, y * 100.0),
+    );
+
+    // Viewport covers x in [300, 600], y in [300, 600].
+    // Seed at (1.0, 4.5) -> display (100, 450) is outside viewport stepping RIGHT toward it.
+    let stub = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        4.5,
+        40.0,
+        1.0,
+        5.0,
+        1.0,
+        300.0,
+        300.0,
+        600.0,
+        600.0,
+        64,
+        true,
+    )
+    .unwrap();
+    assert!(stub.is_none(), "out-of-viewport start must not emit 1-step stub");
+
+    // Seed just outside left boundary (2.98 -> display 298) stepping INTO viewport must also be rejected.
+    let crossing_in = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        2.98,
+        4.5,
+        40.0,
+        1.0,
+        5.0,
+        1.0,
+        300.0,
+        300.0,
+        600.0,
+        600.0,
+        64,
+        true,
+    )
+    .unwrap();
+    assert!(crossing_in.is_none());
+
+    // Batch with mixed out-of-viewport and in-viewport centers keeps only in-viewport centers.
+    let centers = vec![
+        1.0, 4.5, // outside left
+        8.0, 4.5, // outside right
+        4.5, 1.0, // outside bottom
+        4.5, 4.5, // inside
+    ];
+    let lengths = vec![40.0; 4];
+    let batch = trace_ncl_glyphs_batch(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        &centers,
+        &lengths,
+        TraceAnchor::Center,
+        5.0,
+        1.0,
+        300.0,
+        300.0,
+        600.0,
+        600.0,
+    )
+    .unwrap();
+    assert_eq!(batch.valid_indices, vec![3]);
+}
+
+#[test]
+fn test_bug16_grid_and_arrow_parameter_guards() {
+    let field = vec![10.0, 20.0, 30.0, 40.0];
+    // dx/dy = inf, NaN, 0.0, negative must return None / NaN instead of field[0, 0]
+    for (dx, dy) in [
+        (f64::INFINITY, 1.0),
+        (1.0, f64::INFINITY),
+        (f64::NAN, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (1.0, -2.0),
+    ] {
+        assert!(
+            sample_grid_field(&field, 2, 2, 0.0, 0.0, dx, dy, 0.5, 0.5)
+                .unwrap()
+                .is_none()
+        );
+        let arr = sample_grid_field_array(&field, 2, 2, 0.0, 0.0, dx, dy, &[0.5, 0.5]).unwrap();
+        assert!(arr[0].is_nan());
+    }
+
+    // Arrows with head_width_px <= 0 / NaN or head_length_px <= 0 / NaN must be skipped
+    let pts = vec![0.0, 0.0, 10.0, 0.0, 20.0, 0.0];
+    let offsets = vec![0, 3];
+    for (hl, hw) in [
+        (4.0, 0.0),
+        (4.0, -2.0),
+        (4.0, f64::NAN),
+        (4.0, f64::INFINITY),
+        (0.0, 2.0),
+        (-4.0, 2.0),
+        (f64::NAN, 2.0),
+    ] {
+        let open = build_open_arrow_segments(&pts, &offsets, &[hl], &[hw]).unwrap();
+        assert!(open.source_positions.is_empty());
+        assert!(open.vertices.is_empty());
+        let filled = build_filled_arrow_polygons(&pts, &offsets, &[hl], &[hw]).unwrap();
+        assert!(filled.source_positions.is_empty());
+        assert!(filled.vertices.is_empty());
+    }
+}
+
+#[test]
+fn test_p1_6_thinning_online_spatial_hash_overflow_and_tiny_spacing_parity() {
+    // Cloud with out-of-[0,1] negative and large coordinates to exercise flat-grid + overflow boundary
+    let mut pts = Vec::new();
+    let mut seed: u64 = 0xDEAD_BEEF_1357_2468;
+    for _ in 0..400 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let x = -0.5 + 2.0 * (((seed >> 33) as f64) / ((1u64 << 31) as f64));
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let y = -0.5 + 2.0 * (((seed >> 33) as f64) / ((1u64 << 31) as f64));
+        pts.push(x);
+        pts.push(y);
+    }
+
+    for spacing in [0.12, 0.002] {
+        let selected = thin_mapped_candidates(&pts, spacing).unwrap();
+        let n = pts.len() / 2;
+        let mut culled = vec![false; n];
+        let mut oracle = Vec::new();
+        let spacing_sq = spacing * spacing;
+        for i in 0..n {
+            if culled[i] {
+                continue;
+            }
+            oracle.push(i);
+            for j in (i + 1)..n {
+                if culled[j] {
+                    continue;
+                }
+                let dx = pts[i * 2] - pts[j * 2];
+                let dy = pts[i * 2 + 1] - pts[j * 2 + 1];
+                if dx * dx + dy * dy < spacing_sq {
+                    culled[j] = true;
+                }
+            }
+        }
+        assert_eq!(selected, oracle, "mismatch for spacing={spacing}");
+    }
+}
+
+#[test]
+fn test_p0_4_stipple_linear_row_interp_matches_bilinear_reference() {
+    // Non-rectangular twisted quad with varied subdivisions (1x1, 3x5, 12x12, invalid)
+    let corners = vec![
+        0.0, 0.0, 2.0, 0.5, 2.5, 3.0, -0.5, 2.0, // cell 0: 3x5
+        10.0, 10.0, 11.0, 10.2, 11.3, 11.1, 10.1, 11.0, // cell 1: 1x1
+    ];
+    let mapped_corners = vec![
+        0.0, 0.0, 0.08, 0.0, 0.08, 0.14, 0.0, 0.14, // ceil(0.08/0.03)=3, ceil(0.14/0.03)=5
+        0.0, 0.0, 0.01, 0.0, 0.01, 0.01, 0.0, 0.01, // 1x1
+    ];
+    let source_points = vec![1.0, 1.0, 10.5, 10.5];
+    let res = generate_cell_candidates(&corners, &mapped_corners, &source_points, 0.03).unwrap();
+    assert_eq!(res.source_positions.len(), 3 * 5 + 1);
+
+    // Compare each point against exact bilinear weights
+    let c0 = &corners[0..8];
+    let mut k = 0usize;
+    for row in 0..5 {
+        let vv = (row as f64 + 0.5) / 5.0;
+        for col in 0..3 {
+            let uu = (col as f64 + 0.5) / 3.0;
+            let ex = (1.0 - uu) * (1.0 - vv) * c0[0]
+                + uu * (1.0 - vv) * c0[2]
+                + uu * vv * c0[4]
+                + (1.0 - uu) * vv * c0[6];
+            let ey = (1.0 - uu) * (1.0 - vv) * c0[1]
+                + uu * (1.0 - vv) * c0[3]
+                + uu * vv * c0[5]
+                + (1.0 - uu) * vv * c0[7];
+            assert!((res.candidate_points[k * 2] - ex).abs() < 1e-14);
+            assert!((res.candidate_points[k * 2 + 1] - ey).abs() < 1e-14);
+            assert_eq!(res.source_positions[k], 0);
+            k += 1;
+        }
+    }
+    // Cell 1 (1x1) centroid
+    assert!((res.candidate_points[k * 2] - 0.25 * (10.0 + 11.0 + 11.3 + 10.1)).abs() < 1e-14);
+    assert!((res.candidate_points[k * 2 + 1] - 0.25 * (10.0 + 10.2 + 11.1 + 11.0)).abs() < 1e-14);
+    assert_eq!(res.source_positions[k], 1);
+}

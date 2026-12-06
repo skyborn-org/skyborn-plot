@@ -9,15 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from functools import partial
+import sys
 from typing import TYPE_CHECKING, Any
 
 import matplotlib.pyplot as plt
 import numpy as np
-
-try:
-    import xarray as xr
-except ImportError:  # pragma: no cover
-    xr = None  # type: ignore[assignment]
 
 from ._adapters import cartopy_vector as _cartopy_adapter
 from ._adapters import curly_vector_entry as _entry_adapter
@@ -49,6 +45,25 @@ from ._shared.style import (
 
 if TYPE_CHECKING:  # pragma: no cover
     from matplotlib.axes import Axes  # pragma: no cover
+    import xarray as xr  # pragma: no cover
+
+
+def _get_loaded_xarray() -> Any:
+    return sys.modules.get("xarray")
+
+
+def _filled_array_preserving_float32(values: Any) -> np.ndarray:
+    """Return a plain float ndarray (preserving float32) with masks filled to NaN."""
+    if np.ma.isMaskedArray(values):
+        dtype = np.float32 if values.dtype == np.float32 else float
+        return np.asarray(
+            np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype
+        )
+    arr = np.asarray(values)
+    if arr.dtype == np.float32 or arr.dtype == np.float64:
+        return arr
+    return np.asarray(arr, dtype=float)
+
 
 __all__ = [
     "CurlyVectorKey",
@@ -250,68 +265,57 @@ def _regrid_non_uniform_vectors_to_uniform(
                 f"shape {expected_shape}"
             )
 
-    x_sorted = x_axis.copy()
-    y_sorted = y_axis.copy()
-    u_sorted = u_values.copy()
-    v_sorted = v_values.copy()
-    scalar_sorted = [field.copy() for field in scalar_values]
+    x_sorted = x_axis
+    y_sorted = y_axis
+    u_sorted = u_values
+    v_sorted = v_values
+    scalar_sorted = scalar_values
 
-    if x_sorted.size > 1 and np.any(np.diff(x_sorted) <= 0):
-        x_idx = np.argsort(x_sorted)
-        x_sorted = x_sorted[x_idx]
-        u_sorted = u_sorted[:, x_idx]
-        v_sorted = v_sorted[:, x_idx]
-        scalar_sorted = [field[:, x_idx] for field in scalar_sorted]
-    if y_sorted.size > 1 and np.any(np.diff(y_sorted) <= 0):
-        y_idx = np.argsort(y_sorted)
-        y_sorted = y_sorted[y_idx]
-        u_sorted = u_sorted[y_idx, :]
-        v_sorted = v_sorted[y_idx, :]
-        scalar_sorted = [field[y_idx, :] for field in scalar_sorted]
+    if x_sorted.size > 1:
+        x_diffs = np.diff(x_sorted)
+        if not np.all(x_diffs > 0):
+            x_idx = np.argsort(x_sorted)
+            x_sorted = x_sorted[x_idx]
+            u_sorted = u_sorted[:, x_idx]
+            v_sorted = v_sorted[:, x_idx]
+            scalar_sorted = [field[:, x_idx] for field in scalar_sorted]
+            if not np.all(np.diff(x_sorted) > 0):
+                raise ValueError(
+                    "x coordinates must be strictly monotonic after sorting"
+                )
+    if y_sorted.size > 1:
+        y_diffs = np.diff(y_sorted)
+        if not np.all(y_diffs > 0):
+            y_idx = np.argsort(y_sorted)
+            y_sorted = y_sorted[y_idx]
+            u_sorted = u_sorted[y_idx, :]
+            v_sorted = v_sorted[y_idx, :]
+            scalar_sorted = [field[y_idx, :] for field in scalar_sorted]
+            if not np.all(np.diff(y_sorted) > 0):
+                raise ValueError(
+                    "y coordinates must be strictly monotonic after sorting"
+                )
 
-    if x_sorted.size > 1 and np.any(np.diff(x_sorted) <= 0):
-        raise ValueError("x coordinates must be strictly monotonic after sorting")
-    if y_sorted.size > 1 and np.any(np.diff(y_sorted) <= 0):
-        raise ValueError("y coordinates must be strictly monotonic after sorting")
-
-    x_uniform = np.linspace(
-        float(np.nanmin(x_sorted)), float(np.nanmax(x_sorted)), x_sorted.size
-    )
-    y_uniform = np.linspace(
-        float(np.nanmin(y_sorted)), float(np.nanmax(y_sorted)), y_sorted.size
-    )
+    x_uniform = np.linspace(float(x_sorted[0]), float(x_sorted[-1]), x_sorted.size)
+    y_uniform = np.linspace(float(y_sorted[0]), float(y_sorted[-1]), y_sorted.size)
     X_uniform, Y_uniform = np.meshgrid(x_uniform, y_uniform, indexing="xy")
     points = np.column_stack([Y_uniform.ravel(), X_uniform.ravel()])
 
-    u_interp = RegularGridInterpolator(
+    fields = (u_sorted, v_sorted, *scalar_sorted)
+    stacked = np.stack(fields, axis=-1)
+    interp = RegularGridInterpolator(
         (y_sorted, x_sorted),
-        u_sorted,
+        stacked,
         method="linear",
         bounds_error=False,
         fill_value=np.nan,
     )
-    v_interp = RegularGridInterpolator(
-        (y_sorted, x_sorted),
-        v_sorted,
-        method="linear",
-        bounds_error=False,
-        fill_value=np.nan,
-    )
-    scalar_interps = [
-        RegularGridInterpolator(
-            (y_sorted, x_sorted),
-            field,
-            method="linear",
-            bounds_error=False,
-            fill_value=np.nan,
-        )
-        for field in scalar_sorted
-    ]
-
-    u_uniform = u_interp(points).reshape(Y_uniform.shape)
-    v_uniform = v_interp(points).reshape(Y_uniform.shape)
+    interpolated = interp(points).reshape(Y_uniform.shape + (len(fields),))
+    u_uniform = np.ascontiguousarray(interpolated[..., 0])
+    v_uniform = np.ascontiguousarray(interpolated[..., 1])
     scalar_uniform = [
-        interp(points).reshape(Y_uniform.shape) for interp in scalar_interps
+        np.ascontiguousarray(interpolated[..., 2 + idx])
+        for idx in range(len(scalar_sorted))
     ]
     return (x_uniform, y_uniform, u_uniform, v_uniform, *scalar_uniform)
 
@@ -1073,7 +1077,7 @@ def _curly_vector_from_arrays(
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
         resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
-        asarray_fn=_filled_float_array,
+        asarray_fn=_filled_array_preserving_float32,
         prepare_curly_vector_dataset_inputs_fn=_prepare_curly_vector_dataset_inputs,
         collect_named_kwargs_fn=_collect_named_kwargs,
         array_curly_vector_kwarg_names=_ARRAY_CURLY_VECTOR_KWARG_NAMES,
@@ -1233,6 +1237,7 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     if _looks_like_axes(first):
         return _curly_vector_from_arrays(*args, **kwargs)
 
+    xr = _get_loaded_xarray()
     if xr is not None and isinstance(first, xr.Dataset):
         return _curly_vector_from_dataset(*args, **kwargs)
 
