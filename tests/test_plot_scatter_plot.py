@@ -489,6 +489,259 @@ class TestScatterPlot:
 
         plt.close(fig)
 
+    def test_array_scatter_cells_do_not_scramble_corners_across_cells(self):
+        from skybornplot._core.scatter_engine import _generate_cell_candidates
+        from skybornplot._shared.coords import _scatter_cell_geometry
+
+        x = np.arange(0.5, 12.0, 1.0, dtype=float)
+        y = np.arange(0.5, 12.0, 1.0, dtype=float)
+        geom = _scatter_cell_geometry(x, y)
+        source_indices = np.array([1 * 12 + 1, 9 * 12 + 9], dtype=int)
+        source_points = np.array([[x[1], y[1]], [x[9], y[9]]], dtype=float)
+
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.set_xlim(0.0, 12.0)
+        ax.set_ylim(0.0, 12.0)
+
+        # Each cell spans 1/12 of the viewport (< 0.1), so each produces 1 candidate.
+        coarse_pts, coarse_pos = _generate_cell_candidates(
+            ax=ax,
+            transform=ax.transData,
+            source_points=source_points,
+            source_indices=source_indices,
+            candidate_shape=(12, 12),
+            cell_geometry=geom,
+            spacing_fraction=0.1,
+        )
+        assert len(coarse_pts) == 2
+        np.testing.assert_array_equal(coarse_pos, np.array([0, 1]))
+        np.testing.assert_allclose(coarse_pts, source_points)
+
+        # Finer spacing subdivides each cell strictly inside its own [1,2]x[1,2] / [9,10]x[9,10] bounds.
+        fine_pts, fine_pos = _generate_cell_candidates(
+            ax=ax,
+            transform=ax.transData,
+            source_points=source_points,
+            source_indices=source_indices,
+            candidate_shape=(12, 12),
+            cell_geometry=geom,
+            spacing_fraction=0.04,
+        )
+        assert len(fine_pts) == 18
+        cell0 = fine_pts[fine_pos == 0]
+        cell1 = fine_pts[fine_pos == 1]
+        assert len(cell0) == 9 and len(cell1) == 9
+        assert np.all((cell0[:, 0] > 1.0) & (cell0[:, 0] < 2.0))
+        assert np.all((cell0[:, 1] > 1.0) & (cell0[:, 1] < 2.0))
+        assert np.all((cell1[:, 0] > 9.0) & (cell1[:, 0] < 10.0))
+        assert np.all((cell1[:, 1] > 9.0) & (cell1[:, 1] < 10.0))
+
+        plt.close(fig)
+
+    def test_array_scatter_handles_boolean_and_integer_masked_arrays(self):
+        x = np.arange(5.0)
+        y = np.arange(5.0)
+
+        fig, ax = plt.subplots(figsize=(6, 4))
+        fully_masked_bool = np.ma.array(
+            np.zeros((5, 5), dtype=bool),
+            mask=np.ones((5, 5), dtype=bool),
+        )
+        res_empty = array_scatter(ax, x, y, where=fully_masked_bool)
+        assert len(res_empty.get_offsets()) == 0
+
+        mixed_bool = np.ma.array(
+            np.array(
+                [
+                    [True, True, False, True, False],
+                    [False, True, True, False, False],
+                    [False, False, False, False, False],
+                    [False, False, False, False, False],
+                    [False, False, False, False, False],
+                ],
+                dtype=bool,
+            ),
+            mask=np.array(
+                [
+                    [False, True, True, False, False],
+                    [False, False, True, False, False],
+                    [False, False, False, False, False],
+                    [False, False, False, False, False],
+                    [False, False, False, False, False],
+                ],
+                dtype=bool,
+            ),
+        )
+        res_mixed = array_scatter(ax, x, y, where=mixed_bool, distance=1e-6)
+        assert len(res_mixed.get_offsets()) == 3
+
+        ma_int = np.ma.array(
+            np.arange(1, 26, dtype=np.int64).reshape(5, 5),
+            mask=np.eye(5, dtype=bool),
+        )
+        res_int = array_scatter(
+            ax,
+            x,
+            y,
+            where=ma_int,
+            s=ma_int * 2,
+            c=ma_int,
+            cmap="viridis",
+            distance=1e-6,
+        )
+        assert len(res_int.get_offsets()) == 20
+        expected_vals = np.arange(1, 26, dtype=float).reshape(5, 5)[~np.eye(5, dtype=bool)]
+        np.testing.assert_allclose(res_int.get_sizes(), expected_vals * 2.0)
+        np.testing.assert_allclose(res_int.get_array(), expected_vals)
+
+        plt.close(fig)
+
+    def test_array_scatter_empty_selection_preserves_rgb_and_rgba_tuples(self):
+        x = np.array([0.0, 1.0, 2.0])
+        y = np.array([0.0, 1.0, 2.0])
+        mask = np.array([False, False, False])
+
+        fig, ax = plt.subplots(figsize=(4, 3))
+        res_rgb = array_scatter(ax, x, y, where=mask, c=(0.1, 0.2, 0.3))
+        assert len(res_rgb.get_offsets()) == 0
+        np.testing.assert_allclose(res_rgb.get_facecolors()[0, :3], [0.1, 0.2, 0.3])
+
+        x4 = np.array([0.0, 1.0, 2.0, 3.0])
+        y4 = np.array([0.0, 1.0, 2.0, 3.0])
+        mask4 = np.zeros(4, dtype=bool)
+        res_rgba = array_scatter(ax, x4, y4, where=mask4, c=(0.2, 0.4, 0.6, 0.5))
+        assert len(res_rgba.get_offsets()) == 0
+        np.testing.assert_allclose(res_rgba.get_facecolors()[0], [0.2, 0.4, 0.6, 0.5])
+
+        plt.close(fig)
+
+    def test_array_scatter_1d_grid_with_nan_axis_and_log_scale_datalim(self):
+        x = np.array([1.0, np.nan, 10.0, 100.0])
+        y = np.array([10.0, 100.0, np.nan])
+        mask = np.ones((3, 4), dtype=bool)
+
+        fig, ax = plt.subplots(figsize=(5, 4))
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        result = array_scatter(ax, x, y, where=mask, distance=1e-6)
+        offsets = np.asarray(result.get_offsets(), dtype=float)
+        assert len(offsets) == 6
+        assert np.all(np.isfinite(offsets))
+        assert ax.get_xlim()[0] <= 1.0 and ax.get_xlim()[1] >= 100.0
+        assert ax.get_ylim()[0] <= 10.0 and ax.get_ylim()[1] >= 100.0
+
+        plt.close(fig)
+
+    def test_scatter_cells_geographic_polar_clamp_dateline_unwrap_and_projected_meters(
+        self,
+    ):
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        # Polar latitude edges must be clamped to [-90, 90] so polar rows subdivide cleanly.
+        fig = plt.figure(figsize=(6, 4))
+        ax = fig.add_subplot(111, projection=ccrs.Robinson(central_longitude=180))
+        ax.set_global()
+        lon_p = np.linspace(0.0, 360.0, 19)
+        lat_p = np.linspace(-90.0, 90.0, 10)
+        mask_p = np.zeros((10, 19), dtype=bool)
+        mask_p[0, :] = True
+        mask_p[-1, :] = True
+        sc_p = public_scatter(
+            ax,
+            lon_p,
+            lat_p,
+            where=mask_p,
+            placement="cells",
+            distance=0.02,
+            transform=ccrs.PlateCarree(),
+        )
+        offs_p = np.asarray(sc_p.get_offsets(), dtype=float)
+        assert np.any((np.abs(offs_p[:, 1]) > 80.0) & (np.abs(offs_p[:, 1]) < 90.0))
+        plt.close(fig)
+
+        # Curvilinear dateline-crossing geographic grid must unwrap continuously without tearing to 0 deg.
+        lon_dl = np.array(
+            [
+                [178.0, 179.5, -179.0, -177.5],
+                [-179.5, -178.0, -176.5, -175.0],
+                [-177.0, -175.5, -174.0, -172.5],
+            ]
+        )
+        lat_dl = np.array(
+            [
+                [10.0, 10.2, 10.4, 10.6],
+                [12.0, 12.2, 12.4, 12.6],
+                [14.0, 14.2, 14.4, 14.6],
+            ]
+        )
+        fig = plt.figure(figsize=(6, 4))
+        ax = fig.add_subplot(111, projection=ccrs.Robinson(central_longitude=180))
+        ax.set_extent([165.0, 200.0, 0.0, 25.0], crs=ccrs.PlateCarree())
+        sc_dl = public_scatter(
+            ax,
+            lon_dl,
+            lat_dl,
+            where=np.ones_like(lon_dl, dtype=bool),
+            placement="cells",
+            distance=0.02,
+            transform=ccrs.PlateCarree(),
+        )
+        offs_dl = np.asarray(sc_dl.get_offsets(), dtype=float)
+        lons_360 = np.mod(offs_dl[:, 0], 360.0)
+        assert len(offs_dl) > lon_dl.size
+        assert lons_360.min() > 170.0 and lons_360.max() < 195.0
+        plt.close(fig)
+
+        # Projected meter coordinates must NOT be wrapped mod 360 or clamped to [-90, 90].
+        x_m = np.array(
+            [
+                [0.0, 500000.0, 1000000.0],
+                [100000.0, 600000.0, 1100000.0],
+                [200000.0, 700000.0, 1200000.0],
+            ]
+        )
+        y_m = np.array(
+            [
+                [0.0, 50000.0, 100000.0],
+                [500000.0, 550000.0, 600000.0],
+                [1000000.0, 1050000.0, 1100000.0],
+            ]
+        )
+        fig = plt.figure(figsize=(6, 4))
+        ax = fig.add_subplot(111, projection=ccrs.Robinson())
+        ax.set_global()
+        sc_m = public_scatter(
+            ax,
+            x_m,
+            y_m,
+            where=np.ones_like(x_m, dtype=bool),
+            placement="cells",
+            distance=0.01,
+        )
+        offs_m = np.asarray(sc_m.get_offsets(), dtype=float)
+        assert offs_m[:, 0].max() > 1_000_000.0
+        assert offs_m[:, 1].max() > 1_000_000.0
+        plt.close(fig)
+
+    def test_importing_scatter_does_not_eagerly_import_xarray(self):
+        import os
+        import subprocess
+        import sys
+
+        env = os.environ.copy()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        output = subprocess.check_output(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import sys; from skybornplot import scatter; print('xarray' in sys.modules)",
+            ],
+            env=env,
+            text=True,
+        )
+        assert output.strip() == "False"
+
 
 class TestScatterWrapper:
     """Tests for the public scatter wrapper."""

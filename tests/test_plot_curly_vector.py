@@ -1207,47 +1207,53 @@ class TestCurlyVectorKey:
 
     def test_short_key_matches_plot_scale_in_display_pixels(self):
         fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
-        ax.set(xlim=(0, 10), ylim=(0, 10))
-        grid = np.arange(11.0)
-        u = np.full((11, 11), 10.0)
-        glyphs = curly_vector(
-            ax,
-            grid,
-            grid,
-            u,
-            np.zeros_like(u),
-            start_points=np.array([[5.0, 5.0]]),
-            ref_magnitude=10,
-            ref_length_px=4,
-        )
-        key = curly_vector_key(ax, glyphs, U=10)
-        fig.canvas.draw()
+        try:
+            ax.set(xlim=(0, 10), ylim=(0, 10))
+            grid = np.arange(11.0)
+            u = np.full((11, 11), 10.0)
+            glyphs = curly_vector(
+                ax,
+                grid,
+                grid,
+                u,
+                np.zeros_like(u),
+                start_points=np.array([[5.0, 5.0]]),
+                ref_magnitude=10,
+                ref_length_px=4,
+            )
+            key = curly_vector_key(ax, glyphs, U=10)
+            fig.canvas.draw()
 
-        endpoints = key.arrow.get_transform().transform(key.arrow.get_xydata())
-        assert endpoints[1, 0] - endpoints[0, 0] == pytest.approx(4)
+            endpoints = key.arrow.get_transform().transform(key.arrow.get_xydata())
+            assert endpoints[1, 0] - endpoints[0, 0] == pytest.approx(4)
+        finally:
+            plt.close(fig)
 
     def test_tight_png_includes_axes_external_key(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
-        key = curly_vector_key(
-            ax,
-            mock_curly_vector_set,
-            U=10,
-            x=1.1,
-            y=0.5,
-            patch_props={"facecolor": "magenta", "alpha": 1.0},
-        )
-        # Layout queries can precede the first draw.
-        bounds = key.get_tightbbox(fig.canvas.get_renderer())
-        assert bounds is not None and bounds.x0 > ax.bbox.x1
-        assert bounds.x1 >= key.patch.get_window_extent().x1
+        try:
+            key = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=10,
+                x=1.1,
+                y=0.5,
+                patch_props={"facecolor": "magenta", "alpha": 1.0},
+            )
+            # Layout queries can precede the first draw.
+            bounds = key.get_tightbbox(fig.canvas.get_renderer())
+            assert bounds is not None and bounds.x0 > ax.bbox.x1
+            assert bounds.x1 >= key.patch.get_window_extent().x1
 
-        buf = io.BytesIO()
-        fig.savefig(buf, format="png", bbox_inches="tight")
-        buf.seek(0)
-        rgb = plt.imread(buf)[..., :3]
-        colored_columns = np.where(np.all(rgb == [1, 0, 1], axis=2).any(axis=0))[0]
-        # Allow for the frame stroke and antialiasing on both sides.
-        assert colored_columns.size >= key.patch.get_window_extent().width - 5
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", bbox_inches="tight")
+            buf.seek(0)
+            rgb = plt.imread(buf)[..., :3]
+            colored_columns = np.where(np.all(rgb == [1, 0, 1], axis=2).any(axis=0))[0]
+            # Allow for the frame stroke and antialiasing on both sides.
+            assert colored_columns.size >= key.patch.get_window_extent().width - 5
+        finally:
+            plt.close(fig)
 
     def test_curly_vector_legend_supports_horizontal_layout(
         self, mock_curly_vector_set
@@ -2065,3 +2071,287 @@ class TestCurlyVectorOpenHeadGeometry:
             finally:
                 plt.close(fig_open)
                 plt.close(fig_fill)
+
+
+class TestVectorAdapterAndKeyBugRegressions:
+    """Regression tests for vector grid preparation, Cartopy adapters, and key layout."""
+
+    def test_curvilinear_unwrap_is_continuous_in_2d_and_skips_projected_meters(self):
+        """Continuous 2D unwrap on degree grids, no-op on projected meters, single unwrap."""
+        from skybornplot._adapters import grid_prepare as gp
+
+        slanted_lon = np.array(
+            [
+                [178.0, 179.5, -179.0, -176.0],
+                [-179.5, -177.0, -174.0, -171.0],
+            ]
+        )
+        slanted_lat = np.array(
+            [
+                [10.0, 10.0, 10.0, 10.0],
+                [15.0, 15.0, 15.0, 15.0],
+            ]
+        )
+        unwrapped = gp._unwrap_curvilinear_longitudes(slanted_lon)
+        np.testing.assert_allclose(
+            unwrapped,
+            np.array(
+                [
+                    [178.0, 179.5, 181.0, 184.0],
+                    [180.5, 183.0, 186.0, 189.0],
+                ]
+            ),
+        )
+        lon1d, lat1d = _build_curvilinear_target_grid(slanted_lon, slanted_lat, (5, 3))
+        assert lon1d[0] == pytest.approx(178.0)
+        assert lon1d[-1] == pytest.approx(189.0)
+        assert lon1d[-1] - lon1d[0] < 20.0
+        assert lat1d[0] == pytest.approx(10.0)
+        assert lat1d[-1] == pytest.approx(15.0)
+
+        # NaN in column 0 should still keep row 1 continuously aligned with row 0
+        slanted_nan = slanted_lon.copy()
+        slanted_nan[1, 0] = np.nan
+        unwrapped_nan = gp._unwrap_curvilinear_longitudes(slanted_nan)
+        assert np.isnan(unwrapped_nan[1, 0])
+        np.testing.assert_allclose(
+            unwrapped_nan[1, 1:], np.array([183.0, 186.0, 189.0])
+        )
+
+        # Projected curvilinear coordinates in meters must NOT be corrupted mod 360
+        proj_x = np.array(
+            [
+                [0.0, 10000.0, 20000.0],
+                [500.0, 10500.0, 20500.0],
+            ]
+        )
+        proj_y = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [10000.0, 10000.0, 10000.0],
+            ]
+        )
+        np.testing.assert_allclose(gp._unwrap_curvilinear_longitudes(proj_x), proj_x)
+        px1d, py1d = _build_curvilinear_target_grid(proj_x, proj_y, (4, 3))
+        assert px1d[0] == pytest.approx(0.0)
+        assert px1d[-1] == pytest.approx(20500.0)
+        assert py1d[0] == pytest.approx(0.0)
+        assert py1d[-1] == pytest.approx(10000.0)
+
+        # _regrid_curvilinear_vectors must only unwrap once (no double unwrap)
+        unwrap_calls = []
+        orig_unwrap = gp._unwrap_curvilinear_longitudes
+
+        def _spy_unwrap(arr):
+            unwrap_calls.append(np.shape(arr))
+            return orig_unwrap(arr)
+
+        with (
+            patch.object(gp, "_unwrap_curvilinear_longitudes", side_effect=_spy_unwrap),
+            patch.object(
+                gp,
+                "_rcm2rgrid_fields",
+                return_value=[np.ones((3, 5)), np.ones((3, 5))],
+            ),
+        ):
+            gp._regrid_curvilinear_vectors(
+                slanted_lon,
+                slanted_lat,
+                np.ones_like(slanted_lon),
+                np.ones_like(slanted_lon),
+                target_shape=(5, 3),
+            )
+        assert len(unwrap_calls) == 1
+
+    def test_curly_vector_regrid_shape_transforms_start_points_into_projection(self):
+        """start_points in src_crs are transformed into ax.projection when regrid_shape is set."""
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        lon = np.linspace(60.0, 150.0, 19)
+        lat = np.linspace(0.0, 60.0, 13)
+        u = np.full((13, 19), 5.0)
+        v = np.full((13, 19), 2.0)
+
+        fig = plt.figure(figsize=(6, 4), dpi=100)
+        try:
+            ax = plt.axes(projection=ccrs.Robinson())
+            ax.set_extent([70.0, 140.0, 10.0, 55.0], crs=ccrs.PlateCarree())
+            cv_arr = curly_vector(
+                ax,
+                lon,
+                lat,
+                u,
+                v,
+                transform=ccrs.PlateCarree(),
+                regrid_shape=15,
+                start_points=[[100.0, 30.0]],
+            )
+            assert len(cv_arr.lines.get_segments()) >= 2
+            expected_xy = ax.projection.transform_point(100.0, 30.0, ccrs.PlateCarree())
+            np.testing.assert_allclose(cv_arr.start_points[0], expected_xy)
+        finally:
+            plt.close(fig)
+
+        ds = xr.Dataset(
+            {"u": (["lat", "lon"], u), "v": (["lat", "lon"], v)},
+            coords={"lon": lon, "lat": lat},
+        )
+        fig2 = plt.figure(figsize=(6, 4), dpi=100)
+        try:
+            ax2 = plt.axes(projection=ccrs.Robinson())
+            ax2.set_extent([70.0, 140.0, 10.0, 55.0], crs=ccrs.PlateCarree())
+            cv_ds = curly_vector(
+                ds,
+                x="lon",
+                y="lat",
+                u="u",
+                v="v",
+                ax=ax2,
+                transform=ccrs.PlateCarree(),
+                regrid_shape=15,
+                start_points=[[100.0, 30.0]],
+            )
+            assert len(cv_ds.lines.get_segments()) >= 2
+        finally:
+            plt.close(fig2)
+
+    def test_curly_vector_key_get_window_extent_tight_bbox_and_text_cache(self):
+        """CurlyVectorKey reports real window extent and caches _measure_text."""
+        from matplotlib.text import Text as MplText
+
+        x = np.linspace(0.0, 10.0, 8)
+        y = np.linspace(0.0, 8.0, 6)
+        u = np.ones((6, 8)) * 4.0
+        v = np.zeros_like(u)
+
+        for frameon in (True, False):
+            fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+            try:
+                cv = curly_vector(ax, x, y, u, v)
+                key = curly_vector_key(
+                    ax, cv, U=4.0, x=0.75, y=1.08, labelpos="E", frameon=frameon
+                )
+                renderer = fig.canvas.get_renderer()
+                ext = key.get_window_extent(renderer)
+                assert ext.width > 0.0 and ext.height > 0.0
+                assert ext.y1 > ax.bbox.y1
+
+                tight = key.get_tightbbox(renderer)
+                assert tight is not None
+                assert tight.y1 > ax.bbox.y1
+
+                buf = io.BytesIO()
+                fig.savefig(buf, format="png", bbox_inches="tight")
+                assert buf.tell() > 0
+            finally:
+                plt.close(fig)
+
+        # Verify _measure_text caching across repeated draws and invalidation on prop changes
+        fig2, ax2 = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            cv2 = curly_vector(ax2, x, y, u, v)
+            key2 = curly_vector_key(ax2, cv2, U=4.0)
+            renderer2 = fig2.canvas.get_renderer()
+
+            with patch(
+                "skybornplot._artists.vector_key_artist.Text", wraps=MplText
+            ) as spy_text:
+                key2.get_window_extent(renderer2)
+                after_extent = spy_text.call_count
+                key2.draw(renderer2)
+                key2.draw(renderer2)
+                after_draws = spy_text.call_count
+                assert after_extent == 2
+                assert after_draws == after_extent
+
+                key2.text_props["fontsize"] = 14
+                key2.draw(renderer2)
+                assert spy_text.call_count > after_draws
+
+            key2.set_visible(False)
+            assert key2.get_window_extent(renderer2).width <= 0.0
+        finally:
+            plt.close(fig2)
+
+    def test_curly_vector_regrid_shape_rejects_geodetic_and_stacks_interpolator(self):
+        """Geodetic CRS raises clear ValueError; regridding uses one stacked interpolator."""
+        ccrs = pytest.importorskip("cartopy.crs")
+        from scipy.interpolate import RegularGridInterpolator as RealRGI
+        from skybornplot._adapters import cartopy_vector as cv_adapter
+
+        lon = np.linspace(0.0, 350.0, 12)
+        lat = np.linspace(-60.0, 60.0, 6)
+        u = np.ones((6, 12)) * 3.0
+        v = np.ones((6, 12)) * -1.0
+        scalar = np.arange(72.0).reshape(6, 12)
+
+        fig = plt.figure(figsize=(5, 4), dpi=100)
+        try:
+            ax = plt.axes(projection=ccrs.Robinson())
+            with pytest.raises(
+                ValueError, match="regrid_shape requires a Cartopy Projection"
+            ):
+                curly_vector(
+                    ax, lon, lat, u, v, transform=ccrs.Geodetic(), regrid_shape=10
+                )
+        finally:
+            plt.close(fig)
+
+        rgi_shapes = []
+
+        def _spy_rgi(*args, **kwargs):
+            rgi_shapes.append(np.shape(args[1]))
+            return RealRGI(*args, **kwargs)
+
+        with patch("scipy.interpolate.RegularGridInterpolator", side_effect=_spy_rgi):
+            cv_adapter._regrid_cartopy_vectors(
+                ccrs.PlateCarree(),
+                ccrs.Robinson(),
+                (6, 4),
+                lon,
+                lat,
+                u,
+                v,
+                scalar,
+            )
+        assert rgi_shapes == [(6, 13, 3)]
+
+        rgi_shapes.clear()
+        with patch("scipy.interpolate.RegularGridInterpolator", side_effect=_spy_rgi):
+            res_non_uniform = vector_module._regrid_non_uniform_vectors_to_uniform(
+                np.array([0.0, 1.0, 4.0]),
+                np.array([10.0, 30.0]),
+                np.ones((2, 3)) * 2.0,
+                np.ones((2, 3)) * -1.0,
+                np.arange(6.0).reshape(2, 3),
+            )
+        assert rgi_shapes == [(2, 3, 3)]
+        assert res_non_uniform[2].flags.c_contiguous
+        assert res_non_uniform[3].flags.c_contiguous
+
+    def test_vector_and_dataset_adapter_have_no_eager_xarray_import(self):
+        """vector.py and dataset_vector.py do not eagerly import xarray at module scope."""
+        import ast
+        from pathlib import Path
+
+        from skybornplot._adapters import dataset_vector as dv_mod
+
+        for mod in (vector_module, dv_mod):
+            source = Path(mod.__file__).read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            for node in tree.body:
+                if (
+                    isinstance(node, ast.If)
+                    and isinstance(node.test, ast.Name)
+                    and node.test.id == "TYPE_CHECKING"
+                ):
+                    continue
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Import):
+                        assert all(
+                            alias.name != "xarray" for alias in child.names
+                        ), f"Eager xarray import found in {mod.__file__}"
+                    elif isinstance(child, ast.ImportFrom):
+                        assert (
+                            child.module != "xarray"
+                        ), f"Eager xarray import found in {mod.__file__}"

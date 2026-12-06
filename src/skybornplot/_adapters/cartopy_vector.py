@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 
 from .grid_prepare import (
@@ -9,6 +11,25 @@ from .grid_prepare import (
     _prepare_source_vector_grid,
     _wrap_periodic_grid_queries,
 )
+
+
+def _validate_cartopy_source_crs(src_crs) -> None:
+    """Reject non-Projection Cartopy CRSes (e.g. Geodetic) with a clear error."""
+    ccrs = sys.modules.get("cartopy.crs")
+    if ccrs is None:
+        return
+    crs_base = getattr(ccrs, "CRS", None)
+    proj_base = getattr(ccrs, "Projection", None)
+    if (
+        crs_base is not None
+        and proj_base is not None
+        and isinstance(src_crs, crs_base)
+        and not isinstance(src_crs, proj_base)
+    ):
+        raise ValueError(
+            "regrid_shape requires a Cartopy Projection for transform "
+            f"(for example, cartopy.crs.PlateCarree()), got {type(src_crs).__name__!r}"
+        )
 
 
 def _default_cartopy_target_extent(ax, target_extent):
@@ -78,6 +99,8 @@ def _regrid_cartopy_vectors(
             "scipy is required for Cartopy projection regridding support."
         ) from err
 
+    _validate_cartopy_source_crs(src_crs)
+
     x_1d, y_1d, u, v, scalar_list = _prepare_source_vector_grid(
         x, y, u, v, scalars=scalars
     )
@@ -89,29 +112,49 @@ def _regrid_cartopy_vectors(
     y_source = source_points[..., 1]
     valid = np.isfinite(x_source) & np.isfinite(y_source)
 
-    x_query = _wrap_periodic_grid_queries(x_source, x_1d)
-    sample_points = np.column_stack([y_source[valid], x_query[valid]])
-
-    u_interp = RegularGridInterpolator(
-        (y_1d, x_1d),
-        u,
-        method="linear",
-        bounds_error=False,
-        fill_value=np.nan,
-    )
-    v_interp = RegularGridInterpolator(
-        (y_1d, x_1d),
-        v,
-        method="linear",
-        bounds_error=False,
-        fill_value=np.nan,
-    )
-
     u_sampled = np.full(x_target.shape, np.nan, dtype=float)
     v_sampled = np.full(y_target.shape, np.nan, dtype=float)
+    scalar_targets = [
+        np.full(x_target.shape, np.nan, dtype=float) for _ in scalar_list
+    ]
     if np.any(valid):
-        u_sampled[valid] = u_interp(sample_points)
-        v_sampled[valid] = v_interp(sample_points)
+        x_query = _wrap_periodic_grid_queries(x_source, x_1d)
+        sample_points = np.column_stack([y_source[valid], x_query[valid]])
+        fields = (u, v, *scalar_list)
+        n_fields = len(fields)
+        stacked = np.stack(fields, axis=-1)
+        interp = RegularGridInterpolator(
+            (y_1d, x_1d),
+            stacked,
+            method="linear",
+            bounds_error=False,
+            fill_value=np.nan,
+        )
+        sampled = np.asarray(interp(sample_points), dtype=float)
+        if sampled.ndim == 2 and sampled.shape == (len(sample_points), n_fields):
+            u_sampled[valid] = sampled[:, 0]
+            v_sampled[valid] = sampled[:, 1]
+            for idx, scalar_target in enumerate(scalar_targets):
+                scalar_target[valid] = sampled[:, 2 + idx]
+        else:
+            # Compatibility fallback for minimal test doubles that only handle 2D fields.
+            per_field = [
+                np.asarray(
+                    RegularGridInterpolator(
+                        (y_1d, x_1d),
+                        field,
+                        method="linear",
+                        bounds_error=False,
+                        fill_value=np.nan,
+                    )(sample_points),
+                    dtype=float,
+                )
+                for field in fields
+            ]
+            u_sampled[valid] = per_field[0]
+            v_sampled[valid] = per_field[1]
+            for idx, scalar_target in enumerate(scalar_targets):
+                scalar_target[valid] = per_field[2 + idx]
 
     valid_vectors = valid & np.isfinite(u_sampled) & np.isfinite(v_sampled)
     u_target = np.full_like(u_sampled, np.nan)
@@ -126,19 +169,5 @@ def _regrid_cartopy_vectors(
         )
         u_target[valid_vectors] = ut
         v_target[valid_vectors] = vt
-
-    scalar_targets = []
-    for scalar in scalar_list:
-        scalar_interp = RegularGridInterpolator(
-            (y_1d, x_1d),
-            scalar,
-            method="linear",
-            bounds_error=False,
-            fill_value=np.nan,
-        )
-        scalar_target = np.full(x_target.shape, np.nan, dtype=float)
-        if np.any(valid):
-            scalar_target[valid] = scalar_interp(sample_points)
-        scalar_targets.append(scalar_target)
 
     return (x_target, y_target, u_target, v_target, *scalar_targets)

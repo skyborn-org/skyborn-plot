@@ -141,10 +141,12 @@ def _call_native_thin_ncl_mapped_candidates(
     spacing_frac,
 ):
     if native_thinner is _rs_thin_mapped_candidates:
-        return _rs_thin_mapped_candidates(
-            _as_f64(mapped_points),
-            float(spacing_frac),
-        ).tolist()
+        return _as_intp(
+            _rs_thin_mapped_candidates(
+                _as_f64(mapped_points),
+                float(spacing_frac),
+            )
+        )
 
     selected = native_thinner(
         mapped_points=np.asarray(mapped_points, dtype=float),
@@ -162,14 +164,16 @@ def _call_native_thin_ncl_display_candidates(
     spacing_frac,
 ):
     if native_thinner is _rs_thin_display_candidates:
-        return _rs_thin_display_candidates(
-            _as_f64(display_points),
-            float(viewport.x0),
-            float(viewport.y0),
-            float(viewport.width),
-            float(viewport.height),
-            float(spacing_frac),
-        ).tolist()
+        return _as_intp(
+            _rs_thin_display_candidates(
+                _as_f64(display_points),
+                float(viewport.x0),
+                float(viewport.y0),
+                float(viewport.width),
+                float(viewport.height),
+                float(spacing_frac),
+            )
+        )
 
     selected = native_thinner(
         display_points=np.asarray(display_points, dtype=float),
@@ -495,14 +499,30 @@ def _call_native_trace_ncl_glyphs_batch(
     anchor,
     step_px,
     speed_scale,
+    *,
+    return_packed: bool = False,
 ):
     """Trace all selected curly-vector glyphs in a single Rayon-parallel native batch."""
     if native_trace_context is None:
+        if return_packed:
+            return (
+                np.empty(0, dtype=np.intp),
+                np.empty((0, 2), dtype=np.float64),
+                np.empty((0, 2), dtype=np.float64),
+                np.zeros(1, dtype=np.intp),
+            )
         return [], [], []
 
     if native_batch_tracer is _rs_trace_ncl_glyphs_batch:
         centers_arr = _as_f64(centers)
         if centers_arr.ndim != 2 or centers_arr.shape[0] == 0:
+            if return_packed:
+                return (
+                    np.empty(0, dtype=np.intp),
+                    np.empty((0, 2), dtype=np.float64),
+                    np.empty((0, 2), dtype=np.float64),
+                    np.zeros(1, dtype=np.intp),
+                )
             return [], [], []
 
         data_points, display_points, curve_offsets, valid_indices, truncated_count = (
@@ -535,6 +555,14 @@ def _call_native_trace_ncl_glyphs_batch(
                 stacklevel=3,
             )
 
+        if return_packed:
+            return (
+                _as_intp(valid_indices),
+                _as_f64(data_points),
+                _as_f64(display_points),
+                _as_intp(curve_offsets),
+            )
+
         offsets = curve_offsets.tolist()
         valid_list = valid_indices.tolist()
         n_valid = len(valid_list)
@@ -548,6 +576,13 @@ def _call_native_trace_ncl_glyphs_batch(
 
     centers_arr = np.asarray(centers, dtype=float)
     if centers_arr.ndim != 2 or centers_arr.shape[0] == 0:
+        if return_packed:
+            return (
+                np.empty(0, dtype=np.intp),
+                np.empty((0, 2), dtype=np.float64),
+                np.empty((0, 2), dtype=np.float64),
+                np.zeros(1, dtype=np.intp),
+            )
         return [], [], []
 
     lengths_arr = np.asarray(target_lengths_px, dtype=float)
@@ -579,6 +614,14 @@ def _call_native_trace_ncl_glyphs_batch(
             "display length; the returned curve is truncated",
             RuntimeWarning,
             stacklevel=3,
+        )
+
+    if return_packed:
+        return (
+            _as_intp(valid_indices),
+            _as_f64(data_points),
+            _as_f64(display_points),
+            _as_intp(curve_offsets),
         )
 
     n_valid = len(valid_indices)

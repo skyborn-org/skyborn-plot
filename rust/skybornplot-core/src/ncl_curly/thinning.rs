@@ -1,24 +1,22 @@
 //! Spatial-hash candidate thinning in scan order.
 
-use rayon::prelude::*;
-
 use super::NclCurlyError;
 
-const PARALLEL_THIN_THRESHOLD: usize = 16384;
+const EMPTY: u32 = u32::MAX;
+const MAX_FLAT_GRID_SIDE: usize = 256;
 
 #[derive(Clone, Copy)]
-struct BucketEntry {
-    bx: i64,
-    by: i64,
-    idx: usize,
+struct AcceptedPoint {
+    x: f64,
+    y: f64,
+    next: u32,
 }
 
 #[derive(Clone, Copy)]
-struct BucketSpan {
+struct OverflowSlot {
     bx: i64,
     by: i64,
-    start: usize,
-    end: usize,
+    head: u32,
 }
 
 #[inline]
@@ -46,6 +44,127 @@ fn hash_bucket_coords(bx: i64, by: i64) -> usize {
     h as usize
 }
 
+/// Online open-addressing hash map storing only accepted bucket heads for
+/// coordinates outside the flat grid (or when `spacing_frac` is very small).
+struct OverflowBuckets {
+    slots: Vec<OverflowSlot>,
+    mask: usize,
+    len: usize,
+}
+
+impl OverflowBuckets {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            mask: 0,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    fn get(&self, bx: i64, by: i64) -> u32 {
+        if self.len == 0 {
+            return EMPTY;
+        }
+        let mut slot = hash_bucket_coords(bx, by) & self.mask;
+        loop {
+            let entry = &self.slots[slot];
+            if entry.head == EMPTY {
+                return EMPTY;
+            }
+            if entry.bx == bx && entry.by == by {
+                return entry.head;
+            }
+            slot = (slot + 1) & self.mask;
+        }
+    }
+
+    fn grow(&mut self, new_cap: usize) {
+        let mut new_slots = vec![
+            OverflowSlot {
+                bx: 0,
+                by: 0,
+                head: EMPTY,
+            };
+            new_cap
+        ];
+        let new_mask = new_cap - 1;
+        for entry in &self.slots {
+            if entry.head != EMPTY {
+                let mut slot = hash_bucket_coords(entry.bx, entry.by) & new_mask;
+                while new_slots[slot].head != EMPTY {
+                    slot = (slot + 1) & new_mask;
+                }
+                new_slots[slot] = *entry;
+            }
+        }
+        self.slots = new_slots;
+        self.mask = new_mask;
+    }
+
+    #[inline]
+    fn push(&mut self, bx: i64, by: i64, new_head: u32) -> u32 {
+        if self.slots.is_empty() {
+            self.grow(64);
+        } else if (self.len + 1) * 2 > self.slots.len() {
+            self.grow(self.slots.len() * 2);
+        }
+        let mut slot = hash_bucket_coords(bx, by) & self.mask;
+        loop {
+            let entry = &mut self.slots[slot];
+            if entry.head == EMPTY {
+                entry.bx = bx;
+                entry.by = by;
+                entry.head = new_head;
+                self.len += 1;
+                return EMPTY;
+            }
+            if entry.bx == bx && entry.by == by {
+                let prev = entry.head;
+                entry.head = new_head;
+                return prev;
+            }
+            slot = (slot + 1) & self.mask;
+        }
+    }
+}
+
+#[inline(always)]
+fn bucket_rejects(
+    mut cur: u32,
+    accepted: &[AcceptedPoint],
+    px: f64,
+    py: f64,
+    inv_width: f64,
+    inv_height: f64,
+    spacing_sq: f64,
+) -> bool {
+    while cur != EMPTY {
+        let acc = &accepted[cur as usize];
+        let dx_value = (acc.x - px) * inv_width;
+        let dy_value = (acc.y - py) * inv_height;
+        if dx_value * dx_value + dy_value * dy_value < spacing_sq {
+            return true;
+        }
+        cur = acc.next;
+    }
+    false
+}
+
+/// Single-pass O(N) online accepted-point spatial hash thinning.
+///
+/// Produces 100% bit-for-bit identical output to scan-order forward culling because:
+/// 1. Euclidean distance is symmetric and IEEE-754 `(acc - p)` matches the exact
+///    operand order of forward culling `(base - other)`.
+/// 2. The 3x3 bucket neighborhood relation `|bx_i - bx_j| <= 1 && |by_i - by_j| <= 1`
+///    is symmetric, so querying already-accepted points in a candidate's 3x3 neighborhood
+///    tests the exact same pairs as culling future points from accepted points.
 fn thin_scaled_points(
     points: &[f64],
     origin_x: f64,
@@ -73,158 +192,141 @@ fn thin_scaled_points(
         return Vec::new();
     }
 
-    let mut culled = vec![false; point_count];
-    let mut entries = vec![
-        BucketEntry {
-            bx: 0,
-            by: 0,
-            idx: 0,
-        };
-        point_count
+    // Use a cache-resident flat 2D grid covering [-1..=dim] when grid_side <= 256
+    // (<= 65,536 cells = <= 256 KiB; typically ~10 KiB for spacing_frac ~ 0.02..0.05).
+    // Out-of-range points (or tiny spacing_frac) seamlessly spill to `overflow`.
+    let raw_cells = bucket_scale.ceil();
+    let grid_side: usize = if raw_cells.is_finite() && raw_cells <= (MAX_FLAT_GRID_SIDE - 3) as f64
+    {
+        (raw_cells as usize).max(1) + 2
+    } else {
+        0
+    };
+    let grid_side_u64 = grid_side as u64;
+    let mut flat_grid: Vec<u32> = if grid_side > 0 {
+        vec![EMPTY; grid_side * grid_side]
+    } else {
+        Vec::new()
+    };
+    let mut overflow = OverflowBuckets::new();
+
+    let est_kept = if grid_side > 0 {
+        (grid_side * grid_side).min(point_count)
+    } else {
+        point_count.min(4096)
+    };
+    let mut accepted: Vec<AcceptedPoint> = Vec::with_capacity(est_kept);
+    let mut selected_indices: Vec<usize> = Vec::with_capacity(est_kept);
+
+    // Probe own bucket first (eliminates >80% of dense candidates on first check),
+    // then 4 cardinal neighbors, then 4 diagonal neighbors.
+    const OFFSETS: [(i64, i64); 9] = [
+        (0, 0),
+        (-1, 0),
+        (1, 0),
+        (0, -1),
+        (0, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
     ];
 
-    const CHUNK_PTS: usize = 2048;
-    if point_count >= PARALLEL_THIN_THRESHOLD {
-        entries
-            .par_chunks_mut(CHUNK_PTS)
-            .zip(culled.par_chunks_mut(CHUNK_PTS))
-            .zip(points.par_chunks(CHUNK_PTS * 2))
-            .enumerate()
-            .for_each(|(chunk_idx, ((e_chunk, c_chunk), p_chunk))| {
-                let base_idx = chunk_idx * CHUNK_PTS;
-                for i in 0..e_chunk.len() {
-                    let px = p_chunk[i * 2];
-                    let py = p_chunk[i * 2 + 1];
-                    let idx = base_idx + i;
-                    if !px.is_finite() || !py.is_finite() {
-                        c_chunk[i] = true;
-                        e_chunk[i] = BucketEntry {
-                            bx: 0,
-                            by: 0,
-                            idx,
-                        };
-                    } else {
-                        e_chunk[i] = BucketEntry {
-                            bx: clamp_f64_to_i64(((px - origin_x) * bucket_scale_x).floor()),
-                            by: clamp_f64_to_i64(((py - origin_y) * bucket_scale_y).floor()),
-                            idx,
-                        };
-                    }
-                }
-            });
-    } else {
-        for idx in 0..point_count {
-            let px = points[idx * 2];
-            let py = points[idx * 2 + 1];
-            if !px.is_finite() || !py.is_finite() {
-                culled[idx] = true;
-                entries[idx] = BucketEntry {
-                    bx: 0,
-                    by: 0,
-                    idx,
-                };
-            } else {
-                entries[idx] = BucketEntry {
-                    bx: clamp_f64_to_i64(((px - origin_x) * bucket_scale_x).floor()),
-                    by: clamp_f64_to_i64(((py - origin_y) * bucket_scale_y).floor()),
-                    idx,
-                };
-            }
-        }
-    }
-
-    let cmp_entry = |a: &BucketEntry, b: &BucketEntry| {
-        a.bx.cmp(&b.bx)
-            .then_with(|| a.by.cmp(&b.by))
-            .then_with(|| a.idx.cmp(&b.idx))
-    };
-    if entries.len() >= PARALLEL_THIN_THRESHOLD {
-        entries.par_sort_unstable_by(cmp_entry);
-    } else {
-        entries.sort_unstable_by(cmp_entry);
-    }
-
-    let mut buckets: Vec<BucketSpan> = Vec::new();
-    let mut run_start = 0;
-    while run_start < entries.len() {
-        let bx = entries[run_start].bx;
-        let by = entries[run_start].by;
-        let mut run_end = run_start + 1;
-        while run_end < entries.len() && entries[run_end].bx == bx && entries[run_end].by == by {
-            run_end += 1;
-        }
-        buckets.push(BucketSpan {
-            bx,
-            by,
-            start: run_start,
-            end: run_end,
-        });
-        run_start = run_end;
-    }
-
-    let table_cap = (buckets.len() * 2).max(16).next_power_of_two();
-    let table_mask = table_cap - 1;
-    let mut table = vec![usize::MAX; table_cap];
-    for (b_idx, span) in buckets.iter().enumerate() {
-        let mut slot = hash_bucket_coords(span.bx, span.by) & table_mask;
-        while table[slot] != usize::MAX {
-            slot = (slot + 1) & table_mask;
-        }
-        table[slot] = b_idx;
-    }
-
-    let mut selected_indices = Vec::new();
     for idx in 0..point_count {
-        if culled[idx] {
+        let px = points[idx * 2];
+        let py = points[idx * 2 + 1];
+        if !px.is_finite() || !py.is_finite() {
             continue;
         }
 
-        let base_x = points[idx * 2];
-        let base_y = points[idx * 2 + 1];
-        let bx = clamp_f64_to_i64(((base_x - origin_x) * bucket_scale_x).floor());
-        let by = clamp_f64_to_i64(((base_y - origin_y) * bucket_scale_y).floor());
+        let bx = clamp_f64_to_i64(((px - origin_x) * bucket_scale_x).floor());
+        let by = clamp_f64_to_i64(((py - origin_y) * bucket_scale_y).floor());
 
-        selected_indices.push(idx);
+        let mut rejected = false;
+        let has_overflow = !overflow.is_empty();
 
-        for search_x in (bx - 1)..=(bx + 1) {
-            for search_y in (by - 1)..=(by + 1) {
-                let mut slot = hash_bucket_coords(search_x, search_y) & table_mask;
-                let mut found_bucket = usize::MAX;
-                loop {
-                    let b_idx = table[slot];
-                    if b_idx == usize::MAX {
-                        break;
-                    }
-                    let span = &buckets[b_idx];
-                    if span.bx == search_x && span.by == search_y {
-                        found_bucket = b_idx;
-                        break;
-                    }
-                    slot = (slot + 1) & table_mask;
-                }
-                if found_bucket == usize::MAX {
-                    continue;
-                }
-
-                let span = &mut buckets[found_bucket];
-                while span.start < span.end
-                    && (entries[span.start].idx <= idx || culled[entries[span.start].idx])
+        // Fast path: interior of flat_grid (all 3x3 neighbors guaranteed inside flat_grid).
+        let gx = bx.wrapping_add(1) as u64;
+        let gy = by.wrapping_add(1) as u64;
+        if grid_side_u64 >= 3
+            && gx >= 1
+            && gx < grid_side_u64 - 1
+            && gy >= 1
+            && gy < grid_side_u64 - 1
+        {
+            let center_cell = (gy as usize) * grid_side + (gx as usize);
+            let gs = grid_side;
+            let neighbor_cells = [
+                center_cell,
+                center_cell - 1,
+                center_cell + 1,
+                center_cell - gs,
+                center_cell + gs,
+                center_cell - gs - 1,
+                center_cell - gs + 1,
+                center_cell + gs - 1,
+                center_cell + gs + 1,
+            ];
+            for cell in neighbor_cells {
+                let head = flat_grid[cell];
+                if head != EMPTY
+                    && bucket_rejects(head, &accepted, px, py, inv_width, inv_height, spacing_sq)
                 {
-                    span.start += 1;
-                }
-
-                for entry in &entries[span.start..span.end] {
-                    let other_idx = entry.idx;
-                    if other_idx <= idx || culled[other_idx] {
-                        continue;
-                    }
-                    let dx_value = (base_x - points[other_idx * 2]) * inv_width;
-                    let dy_value = (base_y - points[other_idx * 2 + 1]) * inv_height;
-                    if dx_value * dx_value + dy_value * dy_value < spacing_sq {
-                        culled[other_idx] = true;
-                    }
+                    rejected = true;
+                    break;
                 }
             }
+            if !rejected {
+                let new_id = accepted.len() as u32;
+                let prev_head = flat_grid[center_cell];
+                flat_grid[center_cell] = new_id;
+                accepted.push(AcceptedPoint {
+                    x: px,
+                    y: py,
+                    next: prev_head,
+                });
+                selected_indices.push(idx);
+            }
+            continue;
+        }
+
+        // General path: border of flat_grid, outside flat_grid, or grid_side == 0.
+        for &(ox, oy) in &OFFSETS {
+            let sx = bx + ox;
+            let sy = by + oy;
+            let ux = sx.wrapping_add(1) as u64;
+            let uy = sy.wrapping_add(1) as u64;
+            let head = if ux < grid_side_u64 && uy < grid_side_u64 {
+                flat_grid[(uy as usize) * grid_side + (ux as usize)]
+            } else if has_overflow {
+                overflow.get(sx, sy)
+            } else {
+                EMPTY
+            };
+            if head != EMPTY
+                && bucket_rejects(head, &accepted, px, py, inv_width, inv_height, spacing_sq)
+            {
+                rejected = true;
+                break;
+            }
+        }
+
+        if !rejected {
+            let new_id = accepted.len() as u32;
+            let prev_head = if gx < grid_side_u64 && gy < grid_side_u64 {
+                let cell = (gy as usize) * grid_side + (gx as usize);
+                let prev = flat_grid[cell];
+                flat_grid[cell] = new_id;
+                prev
+            } else {
+                overflow.push(bx, by, new_id)
+            };
+            accepted.push(AcceptedPoint {
+                x: px,
+                y: py,
+                next: prev_head,
+            });
+            selected_indices.push(idx);
         }
     }
 

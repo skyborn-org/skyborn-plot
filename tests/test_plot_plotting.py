@@ -283,6 +283,24 @@ class TestAddEqualAxes:
 
         plt.close(fig)
 
+    def test_add_equal_axes_validates_non_empty_axes_and_shared_figure(self):
+        fig1, ax1 = plt.subplots()
+        fig2, ax2 = plt.subplots()
+
+        with pytest.raises(ValueError, match="at least one"):
+            add_equal_axes([], loc="right", pad=0.05, width=0.1)
+        with pytest.raises(ValueError, match="at least one"):
+            add_equal_axes(np.array([], dtype=object), loc="right", pad=0.05, width=0.1)
+        with pytest.raises(TypeError, match="Axes"):
+            add_equal_axes(object(), loc="right", pad=0.05, width=0.1)
+        with pytest.raises(TypeError, match="Axes"):
+            add_equal_axes([ax1, object()], loc="right", pad=0.05, width=0.1)
+        with pytest.raises(ValueError, match="same figure"):
+            add_equal_axes([ax1, ax2], loc="right", pad=0.05, width=0.1)
+
+        plt.close(fig1)
+        plt.close(fig2)
+
 
 class TestAddCenteredAxes:
     """Test shared axes centered across two panels."""
@@ -545,6 +563,154 @@ class TestGradientFillBetween:
         with pytest.raises(ValueError, match="y2 must be scalar"):
             gradient_fill_between(ax, [0, 1], [0, 1], [1, 2])
 
+        plt.close(fig)
+
+    def test_gradient_fill_between_preserves_limits_inversion_and_existing_plots(self):
+        # Multiple NaN-separated runs must preserve full xlim/ylim spanning all runs.
+        fig, ax = plt.subplots(figsize=(4, 3))
+        x = np.linspace(0.0, 10.0, 21)
+        y1 = np.where((x > 3.5) & (x < 6.5), np.nan, 1.0 + 0.1 * x)
+        y2 = y1 + 2.0
+        result = gradient_fill_between(ax, x, y1, y2, resolution=12)
+        assert len(result.images) == 2
+        assert ax.get_xlim()[0] <= 0.0 and ax.get_xlim()[1] >= 10.0
+        assert ax.get_ylim()[0] <= 1.0 and ax.get_ylim()[1] >= 4.0
+        plt.close(fig)
+
+        # Fresh inverted y-axis and x-axis must stay inverted.
+        fig, ax = plt.subplots(figsize=(4, 3))
+        ax.invert_yaxis()
+        ax.invert_xaxis()
+        gradient_fill_between(
+            ax,
+            [0.0, 5.0, 10.0],
+            [100.0, 200.0, 300.0],
+            [700.0, 800.0, 900.0],
+            resolution=10,
+        )
+        assert ax.yaxis_inverted()
+        assert ax.xaxis_inverted()
+        assert ax.get_ylim()[0] >= 900.0 and ax.get_ylim()[1] <= 100.0
+        plt.close(fig)
+
+        # Manual limits, pre-existing plot range, and equal aspect must be preserved.
+        fig, ax = plt.subplots(figsize=(4, 3))
+        ax.plot([-5.0, 20.0], [-10.0, 30.0])
+        ax.set_aspect("equal")
+        gradient_fill_between(ax, [2.0, 5.0], [0.0, 1.0], [3.0, 4.0], resolution=8)
+        assert ax.get_xlim()[0] <= -5.0 and ax.get_xlim()[1] >= 20.0
+        assert ax.get_ylim()[0] <= -10.0 and ax.get_ylim()[1] >= 30.0
+        assert ax.get_aspect() == 1.0
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(4, 3))
+        ax.set_xlim(1.0, 9.0)
+        ax.set_ylim(1000.0, 100.0)
+        gradient_fill_between(
+            ax, [0.0, 10.0], [200.0, 300.0], [700.0, 800.0], resolution=8
+        )
+        assert ax.get_xlim() == pytest.approx((1.0, 9.0))
+        assert ax.get_ylim() == pytest.approx((1000.0, 100.0))
+        assert ax.yaxis_inverted()
+        plt.close(fig)
+
+    def test_gradient_fill_between_respects_masked_arrays(self):
+        import datetime
+
+        fig, ax = plt.subplots(figsize=(4, 3))
+        x = np.arange(5.0)
+        y1 = np.ma.array(
+            [1.0, 2.0, 1e6, 3.0, 4.0],
+            mask=[False, False, True, False, False],
+        )
+        y2 = np.ma.array(
+            [5.0, 6.0, 7.0, 8.0, 9.0],
+            mask=[False, False, False, False, False],
+        )
+        res = gradient_fill_between(ax, x, y1, y2, resolution=10)
+        assert len(res.images) == 2
+        assert ax.get_ylim()[1] < 20.0
+        plt.close(fig)
+
+        # Masked numeric x, datetime64 x, and object-date x with None at masked index.
+        fig, ax = plt.subplots(figsize=(4, 3))
+        xm = np.ma.array([-1e6, 0.0, 1.0, 2.0], mask=[True, False, False, False])
+        res_x = gradient_fill_between(
+            ax, xm, [0.0, 0.0, 1.0, 0.0], [2.0, 2.0, 3.0, 2.0], resolution=8
+        )
+        assert len(res_x.images) == 1
+        assert ax.get_xlim()[0] > -10.0
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(4, 3))
+        x_dt = np.ma.array(
+            np.array(
+                ["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04", "2020-01-05"],
+                dtype="datetime64[D]",
+            ),
+            mask=[False, False, True, False, False],
+        )
+        res_dt = gradient_fill_between(
+            ax, x_dt, np.zeros(5), np.ones(5) * 2.0, resolution=8
+        )
+        assert len(res_dt.images) == 2
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(4, 3))
+        x_obj = np.ma.array(
+            np.array(
+                [
+                    datetime.date(2020, 1, 1),
+                    datetime.date(2020, 1, 2),
+                    None,
+                    datetime.date(2020, 1, 4),
+                    datetime.date(2020, 1, 5),
+                ],
+                dtype=object,
+            ),
+            mask=[False, False, True, False, False],
+        )
+        res_obj = gradient_fill_between(
+            ax, x_obj, np.zeros(5), np.ones(5) * 2.0, resolution=8
+        )
+        assert len(res_obj.images) == 2
+        plt.close(fig)
+
+    def test_gradient_fill_between_skips_argsort_for_monotonic_x_and_handles_unsorted(
+        self, monkeypatch
+    ):
+        x_asc = np.array([0.0, 1.0, 2.0, 3.0])
+        y1 = np.array([0.0, 1.0, 0.5, 1.5])
+        y2 = y1 + 2.0
+
+        fig, ax = plt.subplots(figsize=(4, 3))
+        orig_argsort = plotting_module.np.argsort
+
+        def forbid_argsort(*args, **kwargs):
+            raise AssertionError("argsort should be skipped for monotonic x")
+
+        monkeypatch.setattr(plotting_module.np, "argsort", forbid_argsort)
+        res_asc = gradient_fill_between(ax, x_asc, y1, y2, resolution=8)
+        res_desc = gradient_fill_between(
+            ax, x_asc[::-1], y1[::-1], y2[::-1], resolution=8
+        )
+        np.testing.assert_allclose(
+            res_asc.images[0].get_array().filled(np.nan),
+            res_desc.images[0].get_array().filled(np.nan),
+            equal_nan=True,
+        )
+
+        # Unsorted x still sorts properly and matches ascending result.
+        monkeypatch.setattr(plotting_module.np, "argsort", orig_argsort)
+        perm = np.array([2, 0, 3, 1])
+        res_unsorted = gradient_fill_between(
+            ax, x_asc[perm], y1[perm], y2[perm], resolution=8
+        )
+        np.testing.assert_allclose(
+            res_asc.images[0].get_array().filled(np.nan),
+            res_unsorted.images[0].get_array().filled(np.nan),
+            equal_nan=True,
+        )
         plt.close(fig)
 
 

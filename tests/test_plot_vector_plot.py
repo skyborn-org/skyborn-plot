@@ -2393,3 +2393,337 @@ class TestIntegration:
         assert isinstance(result, CurlyVectorPlotSet)
 
         plt.close(fig)
+
+
+class TestVectorBugAndPerfRegressions:
+    """Regression tests for curly_vector scaling, colorbars, viewport filtering, and packed batching."""
+
+    def test_curly_vector_key_length_scaling_when_adjust_min_true(self):
+        """_curve_length_from_magnitude and ref_length_fraction stay consistent."""
+        fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 10.0, 8)
+            y = np.linspace(0.0, 8.0, 6)
+            u = np.linspace(3.0, 10.0, 48).reshape(6, 8)
+            v = np.zeros_like(u)
+
+            # ref_magnitude <= min_mag with explicit ref_length
+            cv_low = curly_vector(ax, x, y, u, v, ref_magnitude=2.0, ref_length=0.05)
+            assert cv_low.length_scale["adjust_min"] is True
+            assert cv_low.glyph_length_axes_fraction(2.0) == pytest.approx(0.05)
+            assert cv_low.ref_length_fraction == pytest.approx(0.05)
+
+            # ref_magnitude > max_mag with min_frac_length > 0
+            cv_high = curly_vector(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                ref_magnitude=15.0,
+                ref_length=0.10,
+                min_frac_length=0.2,
+            )
+            assert cv_high.length_scale["adjust_min"] is True
+            assert cv_high.glyph_length_axes_fraction(15.0) == pytest.approx(0.10)
+            assert cv_high.ref_length_fraction == pytest.approx(0.10)
+            assert cv_high.glyph_length_axes_fraction(0.001) >= 0.0
+
+            # ref_magnitude <= min_mag with min_frac_length > 0 and implicit ref_length
+            cv_auto = curly_vector(
+                ax, x, y, u, v, ref_magnitude=2.0, min_frac_length=0.2
+            )
+            expected_frac = (
+                cv_auto.length_scale["ref_length_px"]
+                / cv_auto.length_scale["axes_width_px"]
+            )
+            assert cv_auto.ref_length_fraction > 0.0
+            assert cv_auto.ref_length_fraction == pytest.approx(expected_frac)
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
+    def test_curly_vector_scalar_colored_lines_is_scalar_mappable_for_colorbar(
+        self, arrowstyle
+    ):
+        """fig.colorbar(cv.lines) renders the true colormap and clim."""
+        fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 10.0, 10)
+            y = np.linspace(0.0, 8.0, 8)
+            u = np.linspace(2.0, 18.0, 80).reshape(8, 10)
+            v = np.full_like(u, 1.0)
+            speed = np.hypot(u, v)
+
+            cv = curly_vector(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                color=speed,
+                cmap="plasma",
+                vmin=0.0,
+                vmax=20.0,
+                arrowstyle=arrowstyle,
+                alpha=0.7,
+            )
+
+            cb = fig.colorbar(cv.lines, ax=ax)
+            assert cb.cmap.name == "plasma"
+            assert cv.lines.get_cmap().name == "plasma"
+            assert cb.mappable.get_clim() == pytest.approx((0.0, 20.0))
+            assert cv.lines.get_clim() == pytest.approx((0.0, 20.0))
+            arr = cv.lines.get_array()
+            assert arr is not None
+            assert len(arr) == len(cv.lines.get_segments())
+            assert np.all(np.isfinite(arr))
+
+            before_colors = np.asarray(cv.lines.get_colors()).copy()
+            cv.lines.set_clim(5.0, 15.0)
+            cv.lines.update_scalarmappable()
+            after_colors = np.asarray(cv.lines.get_colors())
+            assert not np.allclose(before_colors, after_colors)
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_zoomed_axes_filters_out_of_viewport_candidates(self):
+        """Out-of-viewport seeds are filtered before thinning and tracing."""
+        from skybornplot._core.vector_engine import _valid_ncl_center_candidates
+
+        grid = Grid(np.linspace(0.0, 10.0, 11), np.linspace(0.0, 10.0, 11))
+        viewport = Bbox.from_bounds(100.0, 100.0, 200.0, 150.0)
+        cands = np.array([[1.0, 1.0], [5.0, 5.0], [8.0, 8.0], [12.0, 5.0]])
+        mags = np.array([1.0, 2.0, 3.0, 4.0])
+        disp = np.array(
+            [[50.0, 150.0], [150.0, 150.0], [350.0, 150.0], [150.0, 150.0]]
+        )
+        valid = _valid_ncl_center_candidates(
+            grid, cands, mags, disp, start_points=None, viewport=viewport
+        )
+        np.testing.assert_array_equal(valid, np.array([False, True, False, False]))
+
+        ccrs = pytest.importorskip("cartopy.crs")
+        fig = plt.figure(figsize=(6, 4), dpi=100)
+        try:
+            ax = plt.axes(projection=ccrs.PlateCarree())
+            ax.set_extent([100.0, 140.0, 15.0, 45.0], crs=ccrs.PlateCarree())
+            lon = np.linspace(0.0, 355.0, 72)
+            lat = np.linspace(-80.0, 80.0, 33)
+            u = np.full((33, 72), 5.0)
+            v = np.full((33, 72), 1.5)
+
+            cv = vector_plot_module.curly_vector(
+                ax, lon, lat, u, v, transform=ccrs.PlateCarree(), density=1.0
+            )
+            segs = cv.lines.get_segments()
+            assert len(segs) > 0
+            outside = 0
+            for seg in segs:
+                seg_disp = ax.transData.transform(seg)
+                if (
+                    seg_disp[:, 0].max() < ax.bbox.x0 - 1.0
+                    or seg_disp[:, 0].min() > ax.bbox.x1 + 1.0
+                    or seg_disp[:, 1].max() < ax.bbox.y0 - 1.0
+                    or seg_disp[:, 1].min() > ax.bbox.y1 + 1.0
+                ):
+                    outside += 1
+            assert outside == 0
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
+    def test_curly_vector_plot_set_remove_clears_lines_and_filled_arrows(
+        self, arrowstyle
+    ):
+        """CurlyVectorPlotSet.remove() removes both lines and arrow collections."""
+        fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 6.0, 7)
+            y = np.linspace(0.0, 4.0, 5)
+            u = np.ones((5, 7)) * 3.0
+            v = np.ones((5, 7)) * 1.0
+
+            cv = curly_vector(ax, x, y, u, v, arrowstyle=arrowstyle)
+            assert cv.lines in ax.collections
+            if arrowstyle == "-|>":
+                assert len(cv.arrows) > 0
+                assert all(artist in ax.collections for artist in cv.arrows)
+
+            cv.remove()
+            assert cv.lines not in ax.collections
+            assert all(artist not in ax.collections for artist in cv.arrows)
+            # Calling remove() a second time should be safely idempotent.
+            cv.remove()
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize(
+        ("param_name", "bad_value"),
+        [
+            ("ref_magnitude", np.nan),
+            ("ref_magnitude", np.inf),
+            ("ref_magnitude", 0.0),
+            ("ref_magnitude", -2.0),
+            ("ref_length", np.nan),
+            ("ref_length", np.inf),
+            ("ref_length", 0.0),
+            ("ref_length", -0.05),
+            ("ref_length_px", np.nan),
+            ("ref_length_px", np.inf),
+            ("ref_length_px", 0.0),
+            ("ref_length_px", -10.0),
+        ],
+    )
+    def test_curly_vector_rejects_non_positive_or_non_finite_ref_controls(
+        self, param_name, bad_value
+    ):
+        """Non-finite or non-positive reference controls raise ValueError."""
+        fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 4.0, 5)
+            y = np.linspace(0.0, 3.0, 4)
+            u = np.ones((4, 5)) * 2.0
+            v = np.zeros((4, 5))
+
+            with pytest.raises(ValueError, match=f"{param_name} must be a finite positive"):
+                curly_vector(ax, x, y, u, v, **{param_name: bad_value})
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_packed_hotpath_avoids_repack_and_batches_geoaxes_inverse(
+        self,
+    ):
+        """Flat packed pipeline avoids curve repacking and per-glyph inverse transforms."""
+        from skybornplot._artists import vector_artists as va
+
+        fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 10.0, 12)
+            y = np.linspace(0.0, 8.0, 10)
+            u = np.ones((10, 12)) * 4.0
+            v = np.ones((10, 12)) * 1.0
+            speed = np.hypot(u, v)
+
+            with patch.object(
+                va,
+                "_pack_display_curves",
+                side_effect=AssertionError("packed hot path must not repack"),
+            ):
+                res_open = curly_vector(ax, x, y, u, v, color=speed, arrowstyle="->")
+                res_fill = curly_vector(ax, x, y, u, v, color=speed, arrowstyle="-|>")
+
+            assert len(res_open.lines.get_segments()) > 0
+            assert len(res_fill.arrows) == 1
+        finally:
+            plt.close(fig)
+
+        # Native thinning wrappers return ndarray[intp] directly on native kernels
+        idx_mapped = _native_helpers._call_native_thin_ncl_mapped_candidates(
+            _native_helpers._rs_thin_mapped_candidates,
+            np.array([[0.1, 0.1], [0.9, 0.9]], dtype=float),
+            0.05,
+        )
+        idx_disp = _native_helpers._call_native_thin_ncl_display_candidates(
+            _native_helpers._rs_thin_display_candidates,
+            np.array([[10.0, 10.0], [90.0, 90.0]], dtype=float),
+            Bbox.from_bounds(0.0, 0.0, 100.0, 100.0),
+            0.05,
+        )
+        assert isinstance(idx_mapped, np.ndarray) and idx_mapped.dtype == np.intp
+        assert isinstance(idx_disp, np.ndarray) and idx_disp.dtype == np.intp
+
+        # Grid.__init__ accepts float32 0.1-deg regular grids without false non-uniform error
+        lon_f32 = np.linspace(0.0, 360.0, 3601, dtype=np.float32)
+        lat_f32 = np.linspace(-90.0, 90.0, 1801, dtype=np.float32)
+        grid_f32 = Grid(lon_f32, lat_f32)
+        assert grid_f32.dx == pytest.approx(0.1)
+        assert grid_f32.dy == pytest.approx(0.1)
+
+        # Cartopy GeoAxes baking uses a single batched inverse transform for all shafts
+        ccrs = pytest.importorskip("cartopy.crs")
+        fig_geo = plt.figure(figsize=(6, 4), dpi=100)
+        try:
+            ax_geo = plt.axes(projection=ccrs.Robinson())
+            ax_geo.set_global()
+            fig_geo.canvas.draw()
+            lon = np.linspace(0.0, 350.0, 24)
+            lat = np.linspace(-60.0, 60.0, 10)
+            ug = np.ones((10, 24)) * 5.0
+            vg = np.ones((10, 24)) * 1.0
+
+            inv = ax_geo.transData.inverted()
+            inv_calls = []
+            orig_tf = inv.transform
+
+            def _spy_tf(points):
+                inv_calls.append(len(points))
+                return orig_tf(points)
+
+            inv.transform = _spy_tf
+            with patch.object(ax_geo.transData, "inverted", return_value=inv):
+                res_geo = vector_plot_module.curly_vector(
+                    ax_geo,
+                    lon,
+                    lat,
+                    ug,
+                    vg,
+                    transform=ccrs.PlateCarree(),
+                    density=0.6,
+                )
+
+            assert len(res_geo.lines.get_segments()) > 20
+            # One batched transform for shafts + one batched transform for open heads
+            assert len(inv_calls) == 2
+        finally:
+            plt.close(fig_geo)
+
+    def test_curly_vector_filled_arrowstyle_accepts_1d_rgb_rgba_ndarray_colors(self):
+        """1D single RGB/RGBA ndarrays for facecolor/edgecolor/color must not be fancy-indexed."""
+        fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 6.0, 7)
+            y = np.linspace(0.0, 4.0, 5)
+            u = np.ones((5, 7)) * 3.0
+            v = np.ones((5, 7)) * 1.0
+
+            fc = np.array([0.8, 0.1, 0.1])
+            ec = np.array([0.0, 0.0, 0.0, 1.0])
+            cv = curly_vector(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                arrowstyle="-|>",
+                facecolor=fc,
+                edgecolor=ec,
+            )
+            assert len(cv.arrows) == 1
+            np.testing.assert_allclose(
+                np.asarray(cv.arrows[0].get_facecolor())[0],
+                mcolors.to_rgba(fc),
+            )
+            np.testing.assert_allclose(
+                np.asarray(cv.arrows[0].get_edgecolor())[0],
+                mcolors.to_rgba(ec),
+            )
+
+            # Also verify when count == 3 (matching RGB length) with 1D ndarray color
+            cv_three = curly_vector(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                arrowstyle="-|>",
+                start_points=np.array([[1.0, 2.0], [3.0, 2.0], [5.0, 2.0]]),
+                color=np.array([0.2, 0.5, 0.7]),
+            )
+            assert len(cv_three.arrows) == 1
+            np.testing.assert_allclose(
+                np.asarray(cv_three.arrows[0].get_facecolor())[0],
+                mcolors.to_rgba((0.2, 0.5, 0.7)),
+            )
+        finally:
+            plt.close(fig)

@@ -6,50 +6,127 @@ use super::{CellCandidatesResult, NclCurlyError};
 
 const PARALLEL_CELL_CANDIDATE_THRESHOLD: usize = 4096;
 
+/// Packed `(sub_x, sub_y)` plan for a cell.
+/// `(0, 0)` marks an invalid mapped cell that falls back to its single source point.
 #[inline]
-fn cell_subdivision_counts(mapped: &[f64], spacing: f64) -> Option<(usize, usize)> {
-    let mut min_x = mapped[0];
-    let mut max_x = mapped[0];
-    let mut min_y = mapped[1];
-    let mut max_y = mapped[1];
+fn cell_subdivision_counts(mapped: &[f64], spacing: f64) -> (u8, u8) {
+    let x0 = mapped[0];
+    let y0 = mapped[1];
+    let x1 = mapped[2];
+    let y1 = mapped[3];
+    let x2 = mapped[4];
+    let y2 = mapped[5];
+    let x3 = mapped[6];
+    let y3 = mapped[7];
 
-    for corner in 0..4 {
-        let x = mapped[corner * 2];
-        let y = mapped[corner * 2 + 1];
-        if !x.is_finite() || !y.is_finite() {
-            return None;
-        }
-        if x < min_x {
-            min_x = x;
-        }
-        if x > max_x {
-            max_x = x;
-        }
-        if y < min_y {
-            min_y = y;
-        }
-        if y > max_y {
-            max_y = y;
-        }
+    if !x0.is_finite()
+        || !y0.is_finite()
+        || !x1.is_finite()
+        || !y1.is_finite()
+        || !x2.is_finite()
+        || !y2.is_finite()
+        || !x3.is_finite()
+        || !y3.is_finite()
+    {
+        return (0, 0);
     }
+
+    let min_x = x0.min(x1).min(x2.min(x3));
+    let max_x = x0.max(x1).max(x2.max(x3));
+    let min_y = y0.min(y1).min(y2.min(y3));
+    let max_y = y0.max(y1).max(y2.max(y3));
 
     let raw_sub_x = ((max_x - min_x) / spacing).ceil();
     let raw_sub_y = ((max_y - min_y) / spacing).ceil();
     let sub_x = if !raw_sub_x.is_finite() || raw_sub_x < 1.0 {
-        1
+        1u8
     } else if raw_sub_x > 12.0 {
-        12
+        12u8
     } else {
-        raw_sub_x as usize
+        raw_sub_x as u8
     };
     let sub_y = if !raw_sub_y.is_finite() || raw_sub_y < 1.0 {
-        1
+        1u8
     } else if raw_sub_y > 12.0 {
-        12
+        12u8
     } else {
-        raw_sub_y as usize
+        raw_sub_y as u8
     };
-    Some((sub_x, sub_y))
+    (sub_x, sub_y)
+}
+
+#[inline]
+fn plan_count(plan: (u8, u8)) -> usize {
+    if plan.0 == 0 {
+        1
+    } else {
+        (plan.0 as usize) * (plan.1 as usize)
+    }
+}
+
+#[inline]
+fn fill_cell(
+    cell: usize,
+    plan: (u8, u8),
+    corners: &[f64],
+    source_points: &[f64],
+    pts_out: &mut [f64],
+    pos_out: &mut [usize],
+) {
+    let (sub_x, sub_y) = plan;
+    if sub_x == 0 {
+        pts_out[0] = source_points[cell * 2];
+        pts_out[1] = source_points[cell * 2 + 1];
+        pos_out[0] = cell;
+        return;
+    }
+
+    let c = &corners[cell * 8..cell * 8 + 8];
+    let c0x = c[0];
+    let c0y = c[1];
+    let c1x = c[2];
+    let c1y = c[3];
+    let c2x = c[4];
+    let c2y = c[5];
+    let c3x = c[6];
+    let c3y = c[7];
+
+    if sub_x == 1 && sub_y == 1 {
+        pts_out[0] = 0.25 * (c0x + c1x + c2x + c3x);
+        pts_out[1] = 0.25 * (c0y + c1y + c2y + c3y);
+        pos_out[0] = cell;
+        return;
+    }
+
+    let sx = sub_x as usize;
+    let sy = sub_y as usize;
+    let inv_sub_x = 1.0 / (sx as f64);
+    let inv_sub_y = 1.0 / (sy as f64);
+
+    let mut k = 0usize;
+    for row in 0..sy {
+        let vv = (row as f64 + 0.5) * inv_sub_y;
+        let one_minus_v = 1.0 - vv;
+
+        // Endpoints of this horizontal scanline at u = 0 and u = 1.
+        let left_x = one_minus_v * c0x + vv * c3x;
+        let left_y = one_minus_v * c0y + vv * c3y;
+        let right_x = one_minus_v * c1x + vv * c2x;
+        let right_y = one_minus_v * c1y + vv * c2y;
+
+        let step_x = (right_x - left_x) * inv_sub_x;
+        let step_y = (right_y - left_y) * inv_sub_x;
+        let start_x = left_x + 0.5 * step_x;
+        let start_y = left_y + 0.5 * step_y;
+
+        for col in 0..sx {
+            let fc = col as f64;
+            pts_out[k * 2] = start_x + fc * step_x;
+            pts_out[k * 2 + 1] = start_y + fc * step_y;
+            pos_out[k] = cell;
+            k += 1;
+        }
+    }
 }
 
 /// Expand selected scatter cells into interior stipple candidate lattices.
@@ -79,110 +156,105 @@ pub fn generate_cell_candidates(
         ));
     }
 
-    let mut spacing = if spacing_frac.is_finite() {
-        spacing_frac
+    let spacing = if spacing_frac.is_finite() {
+        spacing_frac.max(1e-6)
     } else {
         0.03
     };
-    if spacing < 1e-6 {
-        spacing = 1e-6;
+
+    if n_cells == 0 {
+        return Ok(CellCandidatesResult {
+            candidate_points: Vec::new(),
+            source_positions: Vec::new(),
+        });
     }
 
-    let mut cell_plans: Vec<Option<(usize, usize)>> = Vec::with_capacity(n_cells);
+    let mut cell_plans: Vec<(u8, u8)> = Vec::with_capacity(n_cells);
+
+    if n_cells >= PARALLEL_CELL_CANDIDATE_THRESHOLD {
+        // Single-pass plan + prefix sum construction.
+        let mut offsets = Vec::with_capacity(n_cells + 1);
+        let mut total_count = 0usize;
+        offsets.push(0);
+        for cell in 0..n_cells {
+            let mapped = &mapped_corners[cell * 8..cell * 8 + 8];
+            let plan = cell_subdivision_counts(mapped, spacing);
+            cell_plans.push(plan);
+            total_count += plan_count(plan);
+            offsets.push(total_count);
+        }
+
+        let mut candidate_points = vec![0.0; total_count * 2];
+        let mut source_positions = vec![0usize; total_count];
+        let pts_ptr = candidate_points.as_mut_ptr() as usize;
+        let pos_ptr = source_positions.as_mut_ptr() as usize;
+
+        const CELL_CHUNK: usize = 256;
+        cell_plans
+            .par_chunks(CELL_CHUNK)
+            .enumerate()
+            .for_each(|(chunk_idx, plan_chunk)| {
+                let base_cell = chunk_idx * CELL_CHUNK;
+                let chunk_start = offsets[base_cell];
+                let chunk_end = offsets[base_cell + plan_chunk.len()];
+                let chunk_total = chunk_end - chunk_start;
+                // Safety: each chunk owns a strictly disjoint [chunk_start, chunk_end) range.
+                let pts_chunk = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        (pts_ptr as *mut f64).add(chunk_start * 2),
+                        chunk_total * 2,
+                    )
+                };
+                let pos_chunk = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        (pos_ptr as *mut usize).add(chunk_start),
+                        chunk_total,
+                    )
+                };
+
+                let mut local_pos = 0usize;
+                for (offset, &plan) in plan_chunk.iter().enumerate() {
+                    let count = plan_count(plan);
+                    fill_cell(
+                        base_cell + offset,
+                        plan,
+                        corners,
+                        source_points,
+                        &mut pts_chunk[local_pos * 2..(local_pos + count) * 2],
+                        &mut pos_chunk[local_pos..local_pos + count],
+                    );
+                    local_pos += count;
+                }
+            });
+
+        return Ok(CellCandidatesResult {
+            candidate_points,
+            source_positions,
+        });
+    }
+
     let mut total_count = 0usize;
     for cell in 0..n_cells {
         let mapped = &mapped_corners[cell * 8..cell * 8 + 8];
         let plan = cell_subdivision_counts(mapped, spacing);
-        total_count += match plan {
-            Some((sx, sy)) => sx * sy,
-            None => 1,
-        };
         cell_plans.push(plan);
+        total_count += plan_count(plan);
     }
 
     let mut candidate_points = vec![0.0; total_count * 2];
     let mut source_positions = vec![0usize; total_count];
-
-    let fill_cell = |cell: usize,
-                     plan: Option<(usize, usize)>,
-                     pts_out: &mut [f64],
-                     pos_out: &mut [usize]| {
-        match plan {
-            None => {
-                pts_out[0] = source_points[cell * 2];
-                pts_out[1] = source_points[cell * 2 + 1];
-                pos_out[0] = cell;
-            }
-            Some((sub_x, sub_y)) => {
-                let corner_data = &corners[cell * 8..cell * 8 + 8];
-                let mut k = 0;
-                for row in 0..sub_y {
-                    let vv = (row as f64 + 0.5) / sub_y as f64;
-                    let one_minus_v = 1.0 - vv;
-                    for col in 0..sub_x {
-                        let uu = (col as f64 + 0.5) / sub_x as f64;
-                        let one_minus_u = 1.0 - uu;
-                        let w00 = one_minus_u * one_minus_v;
-                        let w10 = uu * one_minus_v;
-                        let w11 = uu * vv;
-                        let w01 = one_minus_u * vv;
-                        pts_out[k * 2] = w00 * corner_data[0]
-                            + w10 * corner_data[2]
-                            + w11 * corner_data[4]
-                            + w01 * corner_data[6];
-                        pts_out[k * 2 + 1] = w00 * corner_data[1]
-                            + w10 * corner_data[3]
-                            + w11 * corner_data[5]
-                            + w01 * corner_data[7];
-                        pos_out[k] = cell;
-                        k += 1;
-                    }
-                }
-            }
-        }
-    };
-
-    if n_cells >= PARALLEL_CELL_CANDIDATE_THRESHOLD {
-        let mut offsets = Vec::with_capacity(n_cells + 1);
-        let mut acc = 0usize;
-        offsets.push(0);
-        for &plan in &cell_plans {
-            acc += match plan {
-                Some((sx, sy)) => sx * sy,
-                None => 1,
-            };
-            offsets.push(acc);
-        }
-        let pts_ptr = candidate_points.as_mut_ptr() as usize;
-        let pos_ptr = source_positions.as_mut_ptr() as usize;
-        cell_plans.par_iter().enumerate().for_each(|(cell, &plan)| {
-            let start = offsets[cell];
-            let end = offsets[cell + 1];
-            let count = end - start;
-            // Safety: disjoint [start, end) slices per cell.
-            let pts_slice = unsafe {
-                std::slice::from_raw_parts_mut((pts_ptr as *mut f64).add(start * 2), count * 2)
-            };
-            let pos_slice = unsafe {
-                std::slice::from_raw_parts_mut((pos_ptr as *mut usize).add(start), count)
-            };
-            fill_cell(cell, plan, pts_slice, pos_slice);
-        });
-    } else {
-        let mut out_pos = 0usize;
-        for (cell, &plan) in cell_plans.iter().enumerate() {
-            let count = match plan {
-                Some((sx, sy)) => sx * sy,
-                None => 1,
-            };
-            fill_cell(
-                cell,
-                plan,
-                &mut candidate_points[out_pos * 2..(out_pos + count) * 2],
-                &mut source_positions[out_pos..out_pos + count],
-            );
-            out_pos += count;
-        }
+    let mut out_pos = 0usize;
+    for (cell, &plan) in cell_plans.iter().enumerate() {
+        let count = plan_count(plan);
+        fill_cell(
+            cell,
+            plan,
+            corners,
+            source_points,
+            &mut candidate_points[out_pos * 2..(out_pos + count) * 2],
+            &mut source_positions[out_pos..out_pos + count],
+        );
+        out_pos += count;
     }
 
     Ok(CellCandidatesResult {
