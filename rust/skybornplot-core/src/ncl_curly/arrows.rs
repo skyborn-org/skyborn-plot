@@ -2,7 +2,7 @@
 
 use rayon::prelude::*;
 
-use super::{ArrowGeometryResult, NclCurlyError};
+use super::{fast_hypot, ArrowGeometryResult, NclCurlyError};
 
 const PARALLEL_ARROW_THRESHOLD: usize = 512;
 
@@ -35,7 +35,7 @@ fn resolve_curve_tip_direction(curve: &[f64], backoff_px: f64) -> Option<(f64, f
         let left_y = curve[(idx - 1) * 2 + 1];
         let seg_x = right_x - left_x;
         let seg_y = right_y - left_y;
-        let seg_length = seg_x.hypot(seg_y);
+        let seg_length = fast_hypot(seg_x, seg_y);
 
         if seg_length <= 1e-12 {
             continue;
@@ -51,12 +51,13 @@ fn resolve_curve_tip_direction(curve: &[f64], backoff_px: f64) -> Option<(f64, f
 
     let dir_x = tip_x - tail_x;
     let dir_y = tip_y - tail_y;
-    let dir_norm = dir_x.hypot(dir_y);
+    let dir_norm = fast_hypot(dir_x, dir_y);
     if !dir_norm.is_finite() || dir_norm <= 1e-12 {
         return None;
     }
 
-    Some((tip_x, tip_y, dir_x / dir_norm, dir_y / dir_norm))
+    let inv_dir_norm = 1.0 / dir_norm;
+    Some((tip_x, tip_y, dir_x * inv_dir_norm, dir_y * inv_dir_norm))
 }
 
 #[inline]
@@ -66,7 +67,11 @@ fn build_arrow_vertices_for_curve(
     head_width_px: f64,
     style: ArrowStyle,
 ) -> Option<[f64; 6]> {
-    if !head_length_px.is_finite() || !head_width_px.is_finite() {
+    if !head_length_px.is_finite()
+        || head_length_px <= 0.0
+        || !head_width_px.is_finite()
+        || head_width_px <= 0.0
+    {
         return None;
     }
     let backoff_factor = match style {

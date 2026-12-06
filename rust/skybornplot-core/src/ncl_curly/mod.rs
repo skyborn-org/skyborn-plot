@@ -11,6 +11,22 @@ mod trace;
 #[cfg(test)]
 mod tests;
 
+/// Overflow- and underflow-guarded fast 2D Euclidean norm.
+///
+/// Avoids the external `libm::hypot` call in hot inner loops by using inline
+/// `(x * x + y * y).sqrt()` whenever the squared norm is safely in the normal
+/// IEEE-754 range, falling back to `f64::hypot` only for overflow, subnormal
+/// underflow, or non-finite inputs.
+#[inline(always)]
+pub(super) fn fast_hypot(x: f64, y: f64) -> f64 {
+    let sq = x * x + y * y;
+    if sq.is_finite() && (sq > 1e-300 || (x == 0.0 && y == 0.0)) {
+        sq.sqrt()
+    } else {
+        x.hypot(y)
+    }
+}
+
 pub use arrows::{build_filled_arrow_polygons, build_open_arrow_segments};
 pub use grid::{
     compute_display_cell_valid, sample_display_grid, sample_grid_field, sample_grid_field_array,

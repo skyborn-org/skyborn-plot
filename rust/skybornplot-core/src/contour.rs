@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 
-use crate::contour_arrows::{select_arrow_end_distances_with_profile, PathProfile};
+use crate::contour_arrows::{fast_hypot, select_arrow_end_distances_with_profile, PathProfile};
 
 /// Display-space arrowhead segments and span metadata for a single contour path.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -30,7 +30,7 @@ fn clip_unit(value: f64) -> f64 {
     }
 }
 
-/// Cumulative arc-length profile using `f64::hypot` to match `_contour_core.c` bit-for-bit.
+/// Cumulative arc-length profile using overflow-guarded fast inline `sqrt`.
 struct ContourPathProfile {
     cum: Vec<f64>,
     seg_len: Vec<f64>,
@@ -64,7 +64,7 @@ impl ContourPathProfile {
             {
                 return None;
             }
-            let len = dx.hypot(dy);
+            let len = fast_hypot(dx, dy);
             seg_len.push(len);
             total += len;
             cum.push(total);
@@ -82,6 +82,31 @@ impl ContourPathProfile {
     }
 
     #[inline]
+    fn interpolate_from_index(
+        &self,
+        vertices: &[f64],
+        nverts: usize,
+        mut idx: usize,
+        clipped: f64,
+    ) -> [f64; 2] {
+        while idx < nverts - 1 && self.seg_len[idx] <= 0.0 {
+            idx += 1;
+        }
+        if idx >= nverts - 1 {
+            let last = (nverts - 1) * 2;
+            return [vertices[last], vertices[last + 1]];
+        }
+
+        let length = self.seg_len[idx];
+        let fraction = (clipped - self.cum[idx]) / length;
+        let x0 = vertices[idx * 2];
+        let y0 = vertices[idx * 2 + 1];
+        let dx = vertices[(idx + 1) * 2] - x0;
+        let dy = vertices[(idx + 1) * 2 + 1] - y0;
+        [x0 + fraction * dx, y0 + fraction * dy]
+    }
+
+    #[inline]
     fn point_at_distance(&self, vertices: &[f64], nverts: usize, distance: f64) -> Option<[f64; 2]> {
         if !distance.is_finite() || nverts < 2 || vertices.len() < nverts * 2 {
             return None;
@@ -94,22 +119,36 @@ impl ContourPathProfile {
             distance
         };
 
-        let mut idx = self.cum[1..nverts].partition_point(|&c| c < clipped);
-        while idx < nverts - 1 && self.seg_len[idx] <= 0.0 {
+        let idx = self.cum[1..nverts].partition_point(|&c| c < clipped);
+        Some(self.interpolate_from_index(vertices, nverts, idx, clipped))
+    }
+
+    #[inline]
+    fn point_at_distance_cursor(
+        &self,
+        vertices: &[f64],
+        nverts: usize,
+        distance: f64,
+        cursor: &mut usize,
+    ) -> Option<[f64; 2]> {
+        if !distance.is_finite() || nverts < 2 || vertices.len() < nverts * 2 {
+            return None;
+        }
+        let clipped = if distance < 0.0 {
+            0.0
+        } else if distance > self.total {
+            self.total
+        } else {
+            distance
+        };
+
+        let n_seg = nverts - 1;
+        let mut idx = *cursor;
+        while idx < n_seg && self.cum[idx + 1] < clipped {
             idx += 1;
         }
-        if idx >= nverts - 1 {
-            let last = (nverts - 1) * 2;
-            return Some([vertices[last], vertices[last + 1]]);
-        }
-
-        let length = self.seg_len[idx];
-        let fraction = (clipped - self.cum[idx]) / length;
-        let x0 = vertices[idx * 2];
-        let y0 = vertices[idx * 2 + 1];
-        let dx = vertices[(idx + 1) * 2] - x0;
-        let dy = vertices[(idx + 1) * 2 + 1] - y0;
-        Some([x0 + fraction * dx, y0 + fraction * dy])
+        *cursor = idx;
+        Some(self.interpolate_from_index(vertices, nverts, idx, clipped))
     }
 
     #[inline]
@@ -130,32 +169,44 @@ impl ContourPathProfile {
 
         let tx = after[0] - before[0];
         let ty = after[1] - before[1];
-        let length = tx.hypot(ty);
+        let length = fast_hypot(tx, ty);
         if length <= 0.0 || !length.is_finite() {
             return None;
         }
-        Some([tx / length, ty / length])
+        let inv_length = 1.0 / length;
+        Some([tx * inv_length, ty * inv_length])
     }
 
     #[inline]
-    fn local_straightness_score(
+    #[allow(clippy::too_many_arguments)]
+    fn local_straightness_score_cursors(
         &self,
         vertices: &[f64],
         nverts: usize,
         distance: f64,
         arrow_length: f64,
+        start_cursor: &mut usize,
+        mid_cursor: &mut usize,
+        end_cursor: &mut usize,
     ) -> f64 {
-        let Some([sx, sy]) =
-            self.point_at_distance(vertices, nverts, 0.0_f64.max(distance - arrow_length))
-        else {
+        let Some([sx, sy]) = self.point_at_distance_cursor(
+            vertices,
+            nverts,
+            0.0_f64.max(distance - arrow_length),
+            start_cursor,
+        ) else {
             return f64::NEG_INFINITY;
         };
-        let Some([mx, my]) =
-            self.point_at_distance(vertices, nverts, 0.0_f64.max(distance - arrow_length * 0.5))
-        else {
+        let Some([mx, my]) = self.point_at_distance_cursor(
+            vertices,
+            nverts,
+            0.0_f64.max(distance - arrow_length * 0.5),
+            mid_cursor,
+        ) else {
             return f64::NEG_INFINITY;
         };
-        let Some([ex, ey]) = self.point_at_distance(vertices, nverts, distance) else {
+        let Some([ex, ey]) = self.point_at_distance_cursor(vertices, nverts, distance, end_cursor)
+        else {
             return f64::NEG_INFINITY;
         };
 
@@ -163,9 +214,9 @@ impl ContourPathProfile {
         let fy = my - sy;
         let sx2 = ex - mx;
         let sy2 = ey - my;
-        let first_length = fx.hypot(fy);
-        let second_length = sx2.hypot(sy2);
-        let chord_length = (ex - sx).hypot(ey - sy);
+        let first_length = fast_hypot(fx, fy);
+        let second_length = fast_hypot(sx2, sy2);
+        let chord_length = fast_hypot(ex - sx, ey - sy);
         if first_length <= 0.0 || second_length <= 0.0 || chord_length <= 0.0 {
             return f64::NEG_INFINITY;
         }
@@ -191,7 +242,12 @@ fn select_contour_arrow_distances(
     arrow_count: usize,
     arrow_length: f64,
 ) -> Vec<f64> {
-    if arrow_count == 0 || !path_length.is_finite() || path_length <= 0.0 {
+    if arrow_count == 0
+        || !path_length.is_finite()
+        || path_length <= 0.0
+        || !arrow_length.is_finite()
+        || arrow_length <= 0.0
+    {
         return Vec::new();
     }
 
@@ -212,6 +268,9 @@ fn select_contour_arrow_distances(
     let sample_count = raw_samples.clamp(64, 2_800_000);
     let mut candidates = Vec::with_capacity(sample_count);
 
+    let mut start_cursor = 0usize;
+    let mut mid_cursor = 0usize;
+    let mut end_cursor = 0usize;
     for i in 0..sample_count {
         let fraction = if sample_count == 1 {
             0.0
@@ -219,7 +278,15 @@ fn select_contour_arrow_distances(
             (i as f64) / ((sample_count - 1) as f64)
         };
         let distance = lower + fraction * (upper - lower);
-        let score = profile.local_straightness_score(vertices, nverts, distance, arrow_length);
+        let score = profile.local_straightness_score_cursors(
+            vertices,
+            nverts,
+            distance,
+            arrow_length,
+            &mut start_cursor,
+            &mut mid_cursor,
+            &mut end_cursor,
+        );
         if score.is_finite() {
             candidates.push(Candidate { score, distance });
         }
@@ -236,7 +303,7 @@ fn select_contour_arrow_distances(
             }
             let ok = selected
                 .iter()
-                .all(|&s| !((cand.distance - s).abs() < min_spacing));
+                .all(|&s| (cand.distance - s).abs() >= min_spacing);
             if ok {
                 selected.push(cand.distance);
             }
@@ -252,7 +319,7 @@ fn select_contour_arrow_distances(
             let distance = spacing * ((i as f64) + 0.5);
             let ok = selected
                 .iter()
-                .all(|&s| !((distance - s).abs() < arrow_length));
+                .all(|&s| (distance - s).abs() >= arrow_length);
             if ok {
                 selected.push(distance);
             }
@@ -300,19 +367,26 @@ pub fn build_arrow_segments(
     let mut heads = Vec::with_capacity(distances.len() * 8);
     let mut meta = Vec::with_capacity(distances.len() * 4);
     let mut written = 0usize;
+    let mut start_cursor = 0usize;
+    let mut end_cursor = 0usize;
 
     for &d in &distances {
-        let Some([sx, sy]) = profile.point_at_distance(vertices, nverts, 0.0_f64.max(d - arrow_length))
-        else {
+        let Some([sx, sy]) = profile.point_at_distance_cursor(
+            vertices,
+            nverts,
+            0.0_f64.max(d - arrow_length),
+            &mut start_cursor,
+        ) else {
             continue;
         };
-        let Some([ex, ey]) = profile.point_at_distance(vertices, nverts, d) else {
+        let Some([ex, ey]) = profile.point_at_distance_cursor(vertices, nverts, d, &mut end_cursor)
+        else {
             continue;
         };
 
         let vx = ex - sx;
         let vy = ey - sy;
-        let vector_length = vx.hypot(vy);
+        let vector_length = fast_hypot(vx, vy);
         if !vector_length.is_finite() || vector_length <= 0.0 {
             continue;
         }
@@ -378,6 +452,7 @@ pub fn build_swept_arrow_segments(
         || !arrow_size.is_finite()
         || arrow_size <= 0.0
         || !arrow_angle.is_finite()
+        || matches!(min_spacing_override, Some(s) if !s.is_finite() || s <= 0.0)
     {
         return ContourArrowSegments::default();
     }
@@ -403,14 +478,21 @@ pub fn build_swept_arrow_segments(
     let mut heads = Vec::with_capacity(distances.len() * 8);
     let mut meta = Vec::with_capacity(distances.len() * 4);
     let mut written = 0usize;
+    let mut start_cursor = 0usize;
+    let mut end_cursor = 0usize;
 
     for &end_distance in &distances {
-        let Some(start) =
-            profile.point_at_distance(vertices, nverts, 0.0_f64.max(end_distance - arrow_length))
-        else {
+        let Some(start) = profile.point_at_distance_cursor(
+            vertices,
+            nverts,
+            0.0_f64.max(end_distance - arrow_length),
+            &mut start_cursor,
+        ) else {
             continue;
         };
-        let Some(end) = profile.point_at_distance(vertices, nverts, end_distance) else {
+        let Some(end) =
+            profile.point_at_distance_cursor(vertices, nverts, end_distance, &mut end_cursor)
+        else {
             continue;
         };
         if allclose_2d(start, end) {
@@ -419,7 +501,7 @@ pub fn build_swept_arrow_segments(
 
         let vx = end[0] - start[0];
         let vy = end[1] - start[1];
-        let vector_length = vx.hypot(vy);
+        let vector_length = fast_hypot(vx, vy);
         if !vector_length.is_finite() || vector_length <= 0.0 {
             continue;
         }
@@ -562,5 +644,14 @@ mod tests {
         assert_eq!(swept.count, 3);
         assert_eq!(swept.heads.len(), 24);
         assert_eq!(swept.meta.len(), 12);
+
+        // Non-finite or non-positive min_spacing_override returns empty batch.
+        for bad_spacing in [f64::NAN, -1.0, 0.0, f64::INFINITY] {
+            assert_eq!(
+                build_swept_arrow_segments(&verts, 7, total, 3, 1.5, 0.45, 22.5, Some(bad_spacing))
+                    .count,
+                0
+            );
+        }
     }
 }

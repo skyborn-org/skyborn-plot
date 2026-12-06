@@ -2,13 +2,18 @@
 
 use rayon::prelude::*;
 
-use super::grid::{sample_state, GridInfo};
-use super::{BatchTraceResult, NclCurlyError, TraceAnchor, TraceDirectionResult};
+use super::grid::{sample_state, GridInfo, SampleState};
+use super::{fast_hypot, BatchTraceResult, NclCurlyError, TraceAnchor, TraceDirectionResult};
 
 const PARALLEL_BATCH_TRACE_THRESHOLD: usize = 8;
+const TRACE_BATCH_CHUNK_SIZE: usize = 64;
 
 const MIN_ACCEPTED_TRACE_STEP_PX: f64 = 0.2;
 const MAX_NATIVE_TRACE_STEPS: usize = 4096;
+const RAD_TO_DEG: f64 = 180.0 / std::f64::consts::PI;
+// cos(52 deg) ≈ 0.6156614753256583; subtracting 1e-12 avoids any boundary false-reject
+// before falling through to exact `dot.acos() * RAD_TO_DEG > 52.0`.
+const COS_52_DEG_LOWER: f64 = 0.615_661_475_324;
 
 #[inline]
 fn display_step_to_data(
@@ -23,18 +28,14 @@ fn display_step_to_data(
     if !det.is_finite() || det.abs() <= 1e-12 {
         return None;
     }
-    let data_x = (j11 * step_x - j01 * step_y) / det;
-    let data_y = (-j10 * step_x + j00 * step_y) / det;
+    let inv_det = 1.0 / det;
+    let data_x = (j11 * step_x - j01 * step_y) * inv_det;
+    let data_y = (-j10 * step_x + j00 * step_y) * inv_det;
     if data_x.is_finite() && data_y.is_finite() {
         Some((data_x, data_y))
     } else {
         None
     }
-}
-
-#[inline]
-fn ncl_step_length_px(base_step_px: f64, _local_speed: f64, _speed_scale: f64) -> f64 {
-    base_step_px
 }
 
 #[inline]
@@ -54,6 +55,20 @@ fn clip_display_step_to_viewport(
     viewport_x1: f64,
     viewport_y1: f64,
 ) -> bool {
+    // Reject out-of-viewport starts so zoomed plots never emit 1-step stubs outside axes bbox.
+    if !viewport_contains(
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        start_x,
+        start_y,
+    ) {
+        *end_x = start_x;
+        *end_y = start_y;
+        return true;
+    }
+
     if viewport_contains(
         viewport_x0,
         viewport_y0,
@@ -109,6 +124,7 @@ struct ProposedStep {
     candidate_y: f64,
     candidate_display_x: f64,
     candidate_display_y: f64,
+    actual_step: f64,
     clipped: bool,
 }
 
@@ -154,17 +170,20 @@ fn propose_trace_step(
         return None;
     }
 
-    let net_step = display_step_x.hypot(display_step_y);
+    let net_step = fast_hypot(display_step_x, display_step_y);
     if !net_step.is_finite() {
         return None;
     }
-    if net_step > remaining && net_step > 1e-12 {
+    let actual_step = if net_step > remaining && net_step > 1e-12 {
         let scale = remaining / net_step;
         display_step_x *= scale;
         display_step_y *= scale;
         candidate_display_x = current_display_x + display_step_x;
         candidate_display_y = current_display_y + display_step_y;
-    }
+        remaining
+    } else {
+        net_step
+    };
 
     let (data_step_x, data_step_y) =
         display_step_to_data(j00, j01, j10, j11, display_step_x, display_step_y)?;
@@ -182,18 +201,16 @@ fn propose_trace_step(
         candidate_y,
         candidate_display_x,
         candidate_display_y,
+        actual_step,
         clipped,
     })
 }
 
-struct TraceBranchOutput {
-    curve: Vec<f64>,
-    display_curve: Option<Vec<f64>>,
-    truncated: bool,
-}
-
+/// Trace a single direction into caller-supplied reusable `curve` / `display_curve` buffers.
+///
+/// Returns `(has_valid_curve, truncated)`. When `has_valid_curve` is `false`, buffers are cleared.
 #[allow(clippy::too_many_arguments)]
-fn trace_ncl_direction_core(
+fn trace_ncl_direction_into(
     grid: &GridInfo,
     u_data: &[f64],
     v_data: &[f64],
@@ -201,49 +218,51 @@ fn trace_ncl_direction_core(
     cell_valid_data: &[bool],
     start_x: f64,
     start_y: f64,
+    initial_state: &SampleState,
     max_length_px: f64,
     direction_sign: f64,
     step_px: f64,
-    speed_scale: f64,
     viewport_x0: f64,
     viewport_y0: f64,
     viewport_x1: f64,
     viewport_y1: f64,
     max_steps: usize,
-    return_display: bool,
-) -> Option<TraceBranchOutput> {
-    if grid.ny < 2 || grid.nx < 2 {
-        return None;
+    curve: &mut Vec<f64>,
+    mut display_curve: Option<&mut Vec<f64>>,
+) -> (bool, bool) {
+    curve.clear();
+    if let Some(ref mut disp_buf) = display_curve {
+        disp_buf.clear();
+    }
+
+    if grid.ny < 2
+        || grid.nx < 2
+        || !max_length_px.is_finite()
+        || max_length_px <= 1e-6
+        || !step_px.is_finite()
+        || step_px <= 1e-6
+        || !direction_sign.is_finite()
+        || direction_sign == 0.0
+        || !viewport_contains(
+            viewport_x0,
+            viewport_y0,
+            viewport_x1,
+            viewport_y1,
+            initial_state.display_x,
+            initial_state.display_y,
+        )
+    {
+        return (false, false);
     }
 
     let max_steps = max_steps.clamp(1, MAX_NATIVE_TRACE_STEPS);
-    let initial_state = sample_state(
-        grid,
-        u_data,
-        v_data,
-        display_data,
-        cell_valid_data,
-        start_x,
-        start_y,
-    )?;
 
-    if !max_length_px.is_finite() || max_length_px <= 1e-6 {
-        return None;
-    }
-
-    let initial_cap = (max_steps + 1).min(64) * 2;
-    let mut curve = Vec::with_capacity(initial_cap);
     curve.push(start_x);
     curve.push(start_y);
-
-    let mut display_curve = if return_display {
-        let mut buf = Vec::with_capacity(initial_cap);
-        buf.push(initial_state.display_x);
-        buf.push(initial_state.display_y);
-        Some(buf)
-    } else {
-        None
-    };
+    if let Some(ref mut disp_buf) = display_curve {
+        disp_buf.push(initial_state.display_x);
+        disp_buf.push(initial_state.display_y);
+    }
 
     let mut current_data_x = start_x;
     let mut current_data_y = start_y;
@@ -259,7 +278,7 @@ fn trace_ncl_direction_core(
         }
 
         let state = if step_index == 0 {
-            initial_state
+            *initial_state
         } else {
             match sample_state(
                 grid,
@@ -277,19 +296,21 @@ fn trace_ncl_direction_core(
 
         let current_display_x = state.display_x;
         let current_display_y = state.display_y;
-        let (corrected_display_x, corrected_display_y, back_len) = if has_previous_display {
-            let cx = current_display_x - (current_display_x - previous_display_x) / 3.0;
-            let cy = current_display_y - (current_display_y - previous_display_y) / 3.0;
-            let bl = (current_display_x - cx).hypot(current_display_y - cy);
-            (cx, cy, bl)
+        let (corrected_display_x, corrected_display_y, step_length) = if has_previous_display {
+            let cx = current_display_x - (current_display_x - previous_display_x) * (1.0 / 3.0);
+            let cy = current_display_y - (current_display_y - previous_display_y) * (1.0 / 3.0);
+            // `back_len` only caps `step_length` on the final step when `step_px > remaining`.
+            let sl = if step_px > remaining {
+                let back_len = fast_hypot(current_display_x - cx, current_display_y - cy);
+                step_px.min(remaining + back_len)
+            } else {
+                step_px
+            };
+            (cx, cy, sl)
         } else {
-            (current_display_x, current_display_y, 0.0)
+            (current_display_x, current_display_y, step_px.min(remaining))
         };
 
-        let mut step_length = ncl_step_length_px(step_px, state.speed, speed_scale);
-        if step_length > remaining + back_len {
-            step_length = remaining + back_len;
-        }
         if step_length <= 1e-6 {
             break;
         }
@@ -330,15 +351,11 @@ fn trace_ncl_direction_core(
         ) {
             let average_direction_x = direction_sign * (state.dir_x + next_state.dir_x);
             let average_direction_y = direction_sign * (state.dir_y + next_state.dir_y);
-            let average_norm = average_direction_x.hypot(average_direction_y);
+            let average_norm = fast_hypot(average_direction_x, average_direction_y);
             if average_norm > 1e-12 {
-                let avg_dir_x = average_direction_x / average_norm;
-                let avg_dir_y = average_direction_y / average_norm;
-                let average_speed = 0.5 * (state.speed + next_state.speed);
-                let mut average_step = ncl_step_length_px(step_px, average_speed, speed_scale);
-                if average_step > remaining + back_len {
-                    average_step = remaining + back_len;
-                }
+                let inv_avg_norm = 1.0 / average_norm;
+                let avg_dir_x = average_direction_x * inv_avg_norm;
+                let avg_dir_y = average_direction_y * inv_avg_norm;
                 let avg_j00 = 0.5 * (state.j00 + next_state.j00);
                 let avg_j01 = 0.5 * (state.j01 + next_state.j01);
                 let avg_j10 = 0.5 * (state.j10 + next_state.j10);
@@ -354,7 +371,7 @@ fn trace_ncl_direction_core(
                     corrected_display_y,
                     avg_dir_x,
                     avg_dir_y,
-                    average_step,
+                    step_length,
                     remaining,
                     avg_j00,
                     avg_j01,
@@ -371,8 +388,7 @@ fn trace_ncl_direction_core(
             }
         }
 
-        let actual_step = (chosen.candidate_display_x - current_display_x)
-            .hypot(chosen.candidate_display_y - current_display_y);
+        let actual_step = chosen.actual_step;
         if actual_step <= MIN_ACCEPTED_TRACE_STEP_PX {
             break;
         }
@@ -398,15 +414,15 @@ fn trace_ncl_direction_core(
 
     let point_count = curve.len() / 2;
     if point_count < 2 {
-        return None;
+        curve.clear();
+        if let Some(ref mut disp_buf) = display_curve {
+            disp_buf.clear();
+        }
+        return (false, false);
     }
 
     let truncated = point_count == max_steps + 1 && travelled + 1e-6 < max_length_px;
-    Some(TraceBranchOutput {
-        curve,
-        display_curve,
-        truncated,
-    })
+    (true, truncated)
 }
 
 fn validate_trace_grid_inputs(
@@ -463,7 +479,7 @@ pub fn trace_ncl_direction(
     max_length_px: f64,
     direction_sign: f64,
     step_px: f64,
-    speed_scale: f64,
+    _speed_scale: f64,
     viewport_x0: f64,
     viewport_y0: f64,
     viewport_x1: f64,
@@ -475,8 +491,24 @@ pub fn trace_ncl_direction(
         return Ok(None);
     }
 
-    let grid = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy);
-    Ok(trace_ncl_direction_core(
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+        return Ok(None);
+    };
+    let Some(initial_state) = sample_state(&grid, u, v, display_grid, cell_valid, start_x, start_y)
+    else {
+        return Ok(None);
+    };
+
+    let clamped_steps = max_steps.clamp(1, MAX_NATIVE_TRACE_STEPS);
+    let initial_cap = (clamped_steps + 1).min(64) * 2;
+    let mut curve = Vec::with_capacity(initial_cap);
+    let mut display_curve = if return_display {
+        Some(Vec::with_capacity(initial_cap))
+    } else {
+        None
+    };
+
+    let (ok, _) = trace_ncl_direction_into(
         &grid,
         u,
         v,
@@ -484,20 +516,26 @@ pub fn trace_ncl_direction(
         cell_valid,
         start_x,
         start_y,
+        &initial_state,
         max_length_px,
         direction_sign,
         step_px,
-        speed_scale,
         viewport_x0,
         viewport_y0,
         viewport_x1,
         viewport_y1,
-        max_steps,
-        return_display,
-    )
-    .map(|branch| TraceDirectionResult {
-        curve: branch.curve,
-        display_curve: branch.display_curve,
+        clamped_steps,
+        &mut curve,
+        display_curve.as_mut(),
+    );
+
+    if !ok {
+        return Ok(None);
+    }
+
+    Ok(Some(TraceDirectionResult {
+        curve,
+        display_curve,
     }))
 }
 
@@ -515,7 +553,7 @@ fn validate_display_curve_slice(
         return false;
     }
 
-    let viewport_diag = viewport_width.hypot(viewport_height);
+    let viewport_diag = fast_hypot(viewport_width, viewport_height);
     let use_jump_limit = viewport_diag.is_finite() && viewport_diag > 0.0;
     let jump_limit = if use_jump_limit {
         (viewport_diag * 0.35).max(1e-6)
@@ -525,7 +563,6 @@ fn validate_display_curve_slice(
 
     let mut valid_count = 0usize;
     let mut arc_length = 0.0;
-    let mut max_turn = 0.0;
     let mut total_turn = 0.0;
     let mut previous_turn_sign = 0i32;
     let mut sign_changes = 0usize;
@@ -534,20 +571,32 @@ fn validate_display_curve_slice(
     for idx in 0..(n_points - 1) {
         let dx = curve[(idx + 1) * 2] - curve[idx * 2];
         let dy = curve[(idx + 1) * 2 + 1] - curve[idx * 2 + 1];
-        let length = dx.hypot(dy);
+        let length = fast_hypot(dx, dy);
         if use_jump_limit && length > jump_limit {
             return false;
         }
         if length > 1e-6 {
-            let cur_x = dx / length;
-            let cur_y = dy / length;
+            let inv_len = 1.0 / length;
+            let cur_x = dx * inv_len;
+            let cur_y = dy * inv_len;
             if let Some((px, py)) = prev_dir {
                 let dot = (px * cur_x + py * cur_y).clamp(-1.0, 1.0);
-                let angle = dot.acos() * 180.0 / std::f64::consts::PI;
-                if angle > max_turn {
-                    max_turn = angle;
+                // Early exit before expensive `acos` when turn strictly exceeds 52 deg.
+                if dot < COS_52_DEG_LOWER {
+                    return false;
+                }
+                let angle = if dot >= 1.0 {
+                    0.0
+                } else {
+                    dot.acos() * RAD_TO_DEG
+                };
+                if angle > 52.0 {
+                    return false;
                 }
                 total_turn += angle;
+                if total_turn > 120.0 {
+                    return false;
+                }
 
                 let cross = px * cur_y - py * cur_x;
                 if cross.abs() > 1e-6 {
@@ -556,6 +605,9 @@ fn validate_display_curve_slice(
                         sign_changes += 1;
                     }
                     previous_turn_sign = current_turn_sign;
+                }
+                if sign_changes > 0 && total_turn > 70.0 {
+                    return false;
                 }
             }
             prev_dir = Some((cur_x, cur_y));
@@ -568,26 +620,16 @@ fn validate_display_curve_slice(
         return false;
     }
 
-    let chord_length = (curve[(n_points - 1) * 2] - curve[0])
-        .hypot(curve[(n_points - 1) * 2 + 1] - curve[1]);
+    let chord_length = fast_hypot(
+        curve[(n_points - 1) * 2] - curve[0],
+        curve[(n_points - 1) * 2 + 1] - curve[1],
+    );
     if arc_length <= 1e-6 || chord_length <= 1e-6 {
         return false;
     }
 
     let tortuosity = arc_length / chord_length;
-    if tortuosity > 1.28 {
-        return false;
-    }
-    if max_turn > 52.0 {
-        return false;
-    }
-    if total_turn > 120.0 {
-        return false;
-    }
-    if sign_changes > 0 && total_turn > 70.0 {
-        return false;
-    }
-    true
+    tortuosity <= 1.28
 }
 
 /// Validate display-space curly-vector geometry against jump, tortuosity, and turn-angle limits.
@@ -627,8 +669,32 @@ pub(super) fn reverse_xy_in_place(coords: &mut [f64]) {
     }
 }
 
+struct TraceScratch {
+    bwd_curve: Vec<f64>,
+    bwd_disp: Vec<f64>,
+    fwd_curve: Vec<f64>,
+    fwd_disp: Vec<f64>,
+}
+
+impl TraceScratch {
+    fn new() -> Self {
+        Self {
+            bwd_curve: Vec::with_capacity(64),
+            bwd_disp: Vec::with_capacity(64),
+            fwd_curve: Vec::with_capacity(64),
+            fwd_disp: Vec::with_capacity(64),
+        }
+    }
+}
+
+enum GlyphResultBuf {
+    None,
+    UseBwd,
+    UseFwd,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn trace_single_glyph(
+fn trace_single_glyph_scratch(
     grid: &GridInfo,
     u_data: &[f64],
     v_data: &[f64],
@@ -639,26 +705,47 @@ fn trace_single_glyph(
     total_length_px: f64,
     anchor: TraceAnchor,
     step_px: f64,
-    speed_scale: f64,
     viewport_x0: f64,
     viewport_y0: f64,
     viewport_x1: f64,
     viewport_y1: f64,
     viewport_width: f64,
     viewport_height: f64,
-) -> (Option<(Vec<f64>, Vec<f64>)>, usize) {
+    scratch: &mut TraceScratch,
+) -> (GlyphResultBuf, usize) {
+    if !total_length_px.is_finite() || total_length_px <= 0.0 {
+        return (GlyphResultBuf::None, 0);
+    }
+
+    // Sample initial state once across both branches and up to 4 retries.
+    let Some(initial_state) =
+        sample_state(grid, u_data, v_data, display_data, cell_valid_data, start_x, start_y)
+    else {
+        return (GlyphResultBuf::None, 0);
+    };
+    if !viewport_contains(
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        initial_state.display_x,
+        initial_state.display_y,
+    ) {
+        return (GlyphResultBuf::None, 0);
+    }
+
     let mut current_length_px = total_length_px;
     let mut truncated_count = 0usize;
 
     for _attempt in 0..4 {
-        let traced = if current_length_px <= 0.0 {
-            None
+        let result_buf = if current_length_px <= 0.0 {
+            GlyphResultBuf::None
         } else {
             match anchor {
                 TraceAnchor::Center => {
-                    let half_len = current_length_px / 2.0;
+                    let half_len = current_length_px * 0.5;
                     let max_steps = trace_step_budget(half_len);
-                    let backward = trace_ncl_direction_core(
+                    let (has_bwd, bwd_trunc) = trace_ncl_direction_into(
                         grid,
                         u_data,
                         v_data,
@@ -666,24 +753,23 @@ fn trace_single_glyph(
                         cell_valid_data,
                         start_x,
                         start_y,
+                        &initial_state,
                         half_len,
                         -1.0,
                         step_px,
-                        speed_scale,
                         viewport_x0,
                         viewport_y0,
                         viewport_x1,
                         viewport_y1,
                         max_steps,
-                        true,
+                        &mut scratch.bwd_curve,
+                        Some(&mut scratch.bwd_disp),
                     );
-                    if let Some(ref b) = backward {
-                        if b.truncated {
-                            truncated_count += 1;
-                        }
+                    if bwd_trunc {
+                        truncated_count += 1;
                     }
 
-                    let forward = trace_ncl_direction_core(
+                    let (has_fwd, fwd_trunc) = trace_ncl_direction_into(
                         grid,
                         u_data,
                         v_data,
@@ -691,49 +777,42 @@ fn trace_single_glyph(
                         cell_valid_data,
                         start_x,
                         start_y,
+                        &initial_state,
                         half_len,
                         1.0,
                         step_px,
-                        speed_scale,
                         viewport_x0,
                         viewport_y0,
                         viewport_x1,
                         viewport_y1,
                         max_steps,
-                        true,
+                        &mut scratch.fwd_curve,
+                        Some(&mut scratch.fwd_disp),
                     );
-                    if let Some(ref f) = forward {
-                        if f.truncated {
-                            truncated_count += 1;
-                        }
+                    if fwd_trunc {
+                        truncated_count += 1;
                     }
 
-                    match (backward, forward) {
-                        (None, None) => None,
-                        (None, Some(f)) => {
-                            let disp = f.display_curve.unwrap_or_default();
-                            Some((f.curve, disp))
+                    match (has_bwd, has_fwd) {
+                        (false, false) => GlyphResultBuf::None,
+                        (false, true) => GlyphResultBuf::UseFwd,
+                        (true, false) => {
+                            reverse_xy_in_place(&mut scratch.bwd_curve);
+                            reverse_xy_in_place(&mut scratch.bwd_disp);
+                            GlyphResultBuf::UseBwd
                         }
-                        (Some(mut b), None) => {
-                            reverse_xy_in_place(&mut b.curve);
-                            let mut disp = b.display_curve.unwrap_or_default();
-                            reverse_xy_in_place(&mut disp);
-                            Some((b.curve, disp))
-                        }
-                        (Some(mut b), Some(f)) => {
-                            reverse_xy_in_place(&mut b.curve);
-                            b.curve.extend_from_slice(&f.curve[2..]);
-                            let mut disp = b.display_curve.unwrap_or_default();
-                            reverse_xy_in_place(&mut disp);
-                            let f_disp = f.display_curve.unwrap_or_default();
-                            disp.extend_from_slice(&f_disp[2..]);
-                            Some((b.curve, disp))
+                        (true, true) => {
+                            reverse_xy_in_place(&mut scratch.bwd_curve);
+                            scratch.bwd_curve.extend_from_slice(&scratch.fwd_curve[2..]);
+                            reverse_xy_in_place(&mut scratch.bwd_disp);
+                            scratch.bwd_disp.extend_from_slice(&scratch.fwd_disp[2..]);
+                            GlyphResultBuf::UseBwd
                         }
                     }
                 }
                 TraceAnchor::Tail => {
                     let max_steps = trace_step_budget(current_length_px);
-                    trace_ncl_direction_core(
+                    let (has_fwd, fwd_trunc) = trace_ncl_direction_into(
                         grid,
                         u_data,
                         v_data,
@@ -741,27 +820,30 @@ fn trace_single_glyph(
                         cell_valid_data,
                         start_x,
                         start_y,
+                        &initial_state,
                         current_length_px,
                         1.0,
                         step_px,
-                        speed_scale,
                         viewport_x0,
                         viewport_y0,
                         viewport_x1,
                         viewport_y1,
                         max_steps,
-                        true,
-                    )
-                    .map(|f| {
-                        if f.truncated {
-                            truncated_count += 1;
-                        }
-                        (f.curve, f.display_curve.unwrap_or_default())
-                    })
+                        &mut scratch.fwd_curve,
+                        Some(&mut scratch.fwd_disp),
+                    );
+                    if fwd_trunc {
+                        truncated_count += 1;
+                    }
+                    if has_fwd {
+                        GlyphResultBuf::UseFwd
+                    } else {
+                        GlyphResultBuf::None
+                    }
                 }
                 TraceAnchor::Head => {
                     let max_steps = trace_step_budget(current_length_px);
-                    trace_ncl_direction_core(
+                    let (has_bwd, bwd_trunc) = trace_ncl_direction_into(
                         grid,
                         u_data,
                         v_data,
@@ -769,36 +851,54 @@ fn trace_single_glyph(
                         cell_valid_data,
                         start_x,
                         start_y,
+                        &initial_state,
                         current_length_px,
                         -1.0,
                         step_px,
-                        speed_scale,
                         viewport_x0,
                         viewport_y0,
                         viewport_x1,
                         viewport_y1,
                         max_steps,
-                        true,
-                    )
-                    .map(|mut b| {
-                        if b.truncated {
-                            truncated_count += 1;
-                        }
-                        reverse_xy_in_place(&mut b.curve);
-                        let mut disp = b.display_curve.unwrap_or_default();
-                        reverse_xy_in_place(&mut disp);
-                        (b.curve, disp)
-                    })
+                        &mut scratch.bwd_curve,
+                        Some(&mut scratch.bwd_disp),
+                    );
+                    if bwd_trunc {
+                        truncated_count += 1;
+                    }
+                    if has_bwd {
+                        reverse_xy_in_place(&mut scratch.bwd_curve);
+                        reverse_xy_in_place(&mut scratch.bwd_disp);
+                        GlyphResultBuf::UseBwd
+                    } else {
+                        GlyphResultBuf::None
+                    }
                 }
             }
         };
 
-        if let Some((curve, display_curve)) = traced {
-            if curve.len() / 2 >= 2
-                && validate_display_curve_slice(&display_curve, viewport_width, viewport_height)
-            {
-                return (Some((curve, display_curve)), truncated_count);
+        let valid = match result_buf {
+            GlyphResultBuf::None => false,
+            GlyphResultBuf::UseBwd => {
+                scratch.bwd_curve.len() / 2 >= 2
+                    && validate_display_curve_slice(
+                        &scratch.bwd_disp,
+                        viewport_width,
+                        viewport_height,
+                    )
             }
+            GlyphResultBuf::UseFwd => {
+                scratch.fwd_curve.len() / 2 >= 2
+                    && validate_display_curve_slice(
+                        &scratch.fwd_disp,
+                        viewport_width,
+                        viewport_height,
+                    )
+            }
+        };
+
+        if valid {
+            return (result_buf, truncated_count);
         }
 
         current_length_px *= 0.78;
@@ -807,7 +907,15 @@ fn trace_single_glyph(
         }
     }
 
-    (None, truncated_count)
+    (GlyphResultBuf::None, truncated_count)
+}
+
+struct ChunkBatchOutput {
+    data_points: Vec<f64>,
+    display_points: Vec<f64>,
+    point_counts: Vec<usize>,
+    valid_indices: Vec<usize>,
+    truncated_count: usize,
 }
 
 /// Trace, stitch, validate, and retry a batch of curly-vector glyphs in parallel via Rayon.
@@ -830,7 +938,7 @@ pub fn trace_ncl_glyphs_batch(
     target_lengths_px: &[f64],
     anchor: TraceAnchor,
     step_px: f64,
-    speed_scale: f64,
+    _speed_scale: f64,
     viewport_x0: f64,
     viewport_y0: f64,
     viewport_x1: f64,
@@ -847,76 +955,152 @@ pub fn trace_ncl_glyphs_batch(
     }
 
     let has_cells = validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx)?;
+    let empty_result = || BatchTraceResult {
+        data_points: Vec::new(),
+        display_points: Vec::new(),
+        curve_offsets: vec![0],
+        valid_indices: Vec::new(),
+        truncated_count: 0,
+    };
     if !has_cells || n_centers == 0 {
-        return Ok(BatchTraceResult {
-            data_points: Vec::new(),
-            display_points: Vec::new(),
-            curve_offsets: vec![0],
-            valid_indices: Vec::new(),
-            truncated_count: 0,
-        });
+        return Ok(empty_result());
     }
 
-    let grid = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy);
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+        return Ok(empty_result());
+    };
     let viewport_width = viewport_x1 - viewport_x0;
     let viewport_height = viewport_y1 - viewport_y0;
 
-    let run_one = |idx: usize| -> (Option<(Vec<f64>, Vec<f64>)>, usize) {
-        trace_single_glyph(
-            &grid,
-            u,
-            v,
-            display_grid,
-            cell_valid,
-            centers[idx * 2],
-            centers[idx * 2 + 1],
-            target_lengths_px[idx],
-            anchor,
-            step_px,
-            speed_scale,
-            viewport_x0,
-            viewport_y0,
-            viewport_x1,
-            viewport_y1,
-            viewport_width,
-            viewport_height,
-        )
-    };
+    if n_centers < PARALLEL_BATCH_TRACE_THRESHOLD {
+        let mut scratch = TraceScratch::new();
+        let mut data_points = Vec::with_capacity(n_centers * 32);
+        let mut display_points = Vec::with_capacity(n_centers * 32);
+        let mut curve_offsets = Vec::with_capacity(n_centers + 1);
+        let mut valid_indices = Vec::with_capacity(n_centers);
+        curve_offsets.push(0);
+        let mut point_cursor = 0usize;
+        let mut truncated_count = 0usize;
 
-    let per_center: Vec<(Option<(Vec<f64>, Vec<f64>)>, usize)> =
-        if n_centers >= PARALLEL_BATCH_TRACE_THRESHOLD {
-            (0..n_centers).into_par_iter().map(run_one).collect()
-        } else {
-            (0..n_centers).map(run_one).collect()
-        };
-
-    let mut total_points = 0usize;
-    let mut valid_count = 0usize;
-    let mut truncated_count = 0usize;
-    for (curve_opt, trunc) in &per_center {
-        truncated_count += *trunc;
-        if let Some((curve, _)) = curve_opt {
-            total_points += curve.len() / 2;
-            valid_count += 1;
+        for idx in 0..n_centers {
+            let (which, trunc) = trace_single_glyph_scratch(
+                &grid,
+                u,
+                v,
+                display_grid,
+                cell_valid,
+                centers[idx * 2],
+                centers[idx * 2 + 1],
+                target_lengths_px[idx],
+                anchor,
+                step_px,
+                viewport_x0,
+                viewport_y0,
+                viewport_x1,
+                viewport_y1,
+                viewport_width,
+                viewport_height,
+                &mut scratch,
+            );
+            truncated_count += trunc;
+            let (curve_slice, disp_slice) = match which {
+                GlyphResultBuf::None => continue,
+                GlyphResultBuf::UseBwd => (&scratch.bwd_curve, &scratch.bwd_disp),
+                GlyphResultBuf::UseFwd => (&scratch.fwd_curve, &scratch.fwd_disp),
+            };
+            let n_pts = curve_slice.len() / 2;
+            data_points.extend_from_slice(curve_slice);
+            display_points.extend_from_slice(disp_slice);
+            point_cursor += n_pts;
+            curve_offsets.push(point_cursor);
+            valid_indices.push(idx);
         }
+
+        return Ok(BatchTraceResult {
+            data_points,
+            display_points,
+            curve_offsets,
+            valid_indices,
+            truncated_count,
+        });
     }
 
-    let mut data_points = Vec::with_capacity(total_points * 2);
-    let mut display_points = Vec::with_capacity(total_points * 2);
+    let n_chunks = n_centers.div_ceil(TRACE_BATCH_CHUNK_SIZE);
+    let chunks: Vec<ChunkBatchOutput> = (0..n_chunks)
+        .into_par_iter()
+        .map(|chunk_idx| {
+            let start = chunk_idx * TRACE_BATCH_CHUNK_SIZE;
+            let end = (start + TRACE_BATCH_CHUNK_SIZE).min(n_centers);
+            let count = end - start;
+            let mut scratch = TraceScratch::new();
+            let mut out = ChunkBatchOutput {
+                data_points: Vec::with_capacity(count * 32),
+                display_points: Vec::with_capacity(count * 32),
+                point_counts: Vec::with_capacity(count),
+                valid_indices: Vec::with_capacity(count),
+                truncated_count: 0,
+            };
+
+            for idx in start..end {
+                let (which, trunc) = trace_single_glyph_scratch(
+                    &grid,
+                    u,
+                    v,
+                    display_grid,
+                    cell_valid,
+                    centers[idx * 2],
+                    centers[idx * 2 + 1],
+                    target_lengths_px[idx],
+                    anchor,
+                    step_px,
+                    viewport_x0,
+                    viewport_y0,
+                    viewport_x1,
+                    viewport_y1,
+                    viewport_width,
+                    viewport_height,
+                    &mut scratch,
+                );
+                out.truncated_count += trunc;
+                let (curve_slice, disp_slice) = match which {
+                    GlyphResultBuf::None => continue,
+                    GlyphResultBuf::UseBwd => (&scratch.bwd_curve, &scratch.bwd_disp),
+                    GlyphResultBuf::UseFwd => (&scratch.fwd_curve, &scratch.fwd_disp),
+                };
+                out.data_points.extend_from_slice(curve_slice);
+                out.display_points.extend_from_slice(disp_slice);
+                out.point_counts.push(curve_slice.len() / 2);
+                out.valid_indices.push(idx);
+            }
+
+            out
+        })
+        .collect();
+
+    let mut total_coords = 0usize;
+    let mut valid_count = 0usize;
+    let mut truncated_count = 0usize;
+    for chunk in &chunks {
+        total_coords += chunk.data_points.len();
+        valid_count += chunk.valid_indices.len();
+        truncated_count += chunk.truncated_count;
+    }
+
+    let mut data_points = Vec::with_capacity(total_coords);
+    let mut display_points = Vec::with_capacity(total_coords);
     let mut curve_offsets = Vec::with_capacity(valid_count + 1);
     let mut valid_indices = Vec::with_capacity(valid_count);
     curve_offsets.push(0);
 
     let mut point_cursor = 0usize;
-    for (idx, (curve_opt, _)) in per_center.into_iter().enumerate() {
-        if let Some((curve, display_curve)) = curve_opt {
-            let n_pts = curve.len() / 2;
-            data_points.extend_from_slice(&curve);
-            display_points.extend_from_slice(&display_curve);
+    for chunk in chunks {
+        data_points.extend_from_slice(&chunk.data_points);
+        display_points.extend_from_slice(&chunk.display_points);
+        for n_pts in chunk.point_counts {
             point_cursor += n_pts;
             curve_offsets.push(point_cursor);
-            valid_indices.push(idx);
         }
+        valid_indices.extend_from_slice(&chunk.valid_indices);
     }
 
     Ok(BatchTraceResult {
