@@ -48,6 +48,7 @@ _native_select_contour_label_anchors_batch = getattr(
 _PROJECTED_SUBPATH_STITCH_TOL_PX = 1e-2
 _MIN_PROJECTED_SUBPATH_LENGTH_PX = 0.5
 _LABEL_CANDIDATE_UNIT = np.linspace(0.0, 1.0, 200)
+_MONOTONIC_AXES_SCALES = frozenset({"linear", "log", "symlog", "logit", "asinh"})
 
 
 def _validate_positive_int(value: Any, name: str) -> int:
@@ -326,51 +327,155 @@ def _stitch_level_cyclic_subpaths(
     return items
 
 
-def _transform_orientation_sign(vertices: np.ndarray, transform: Any) -> float:
+def _affine_transform_orientation_sign(transform: Any) -> float:
+    """Return +1.0 or -1.0 for non-singular 2D affine transforms, else 0.0."""
+    if getattr(transform, "is_affine", False) and hasattr(transform, "get_matrix"):
+        mat = np.asarray(transform.get_matrix(), dtype=float)
+        if mat.shape == (3, 3):
+            det = float(mat[0, 0] * mat[1, 1] - mat[0, 1] * mat[1, 0])
+            if np.isfinite(det) and det != 0.0:
+                return 1.0 if det > 0.0 else -1.0
+    return 0.0
+
+
+def _safe_transform_points(transform: Any, pts: np.ndarray) -> np.ndarray | None:
+    """Transform 2D points, returning None on domain or projection errors."""
+    try:
+        return np.asarray(transform.transform(pts), dtype=float)
+    except (ValueError, TypeError, ArithmeticError, RuntimeError):
+        return None
+
+
+def _probe_non_affine_axis_step(
+    transform: Any,
+    p0: float,
+    p1: float,
+    disp_0: np.ndarray,
+    delta_mag: float,
+    axis: int,
+) -> tuple[np.ndarray, float] | None:
+    """Probe +delta_mag then -delta_mag along one axis for non-projected transforms."""
+    for sign in (1.0, -1.0):
+        delta = sign * delta_mag
+        pt = (
+            np.array([[p0 + delta, p1]], dtype=float)
+            if axis == 0
+            else np.array([[p0, p1 + delta]], dtype=float)
+        )
+        disp = _safe_transform_points(transform, pt)
+        if disp is not None and disp.shape == (1, 2) and np.all(np.isfinite(disp[0])):
+            return disp[0] - disp_0, delta
+    return None
+
+
+def _transform_orientation_sign(
+    vertices: np.ndarray,
+    transform: Any,
+    *,
+    is_projected: bool = True,
+) -> float:
     """Estimate local display handedness (+1 or -1) of ``transform`` on ``vertices``."""
-    nverts = vertices.shape[0]
-    if nverts == 0:
+    affine_sign = _affine_transform_orientation_sign(transform)
+    if affine_sign != 0.0:
+        return affine_sign
+
+    if vertices.ndim != 2 or vertices.shape[0] == 0 or vertices.shape[1] < 2:
         return 0.0
 
-    span_x = float(np.nanmax(vertices[:, 0]) - np.nanmin(vertices[:, 0]))
-    span_y = float(np.nanmax(vertices[:, 1]) - np.nanmin(vertices[:, 1]))
-    span = min(span_x, span_y)
-    eps = (
-        min(1e-3, max(1e-6, span * 1e-3)) if np.isfinite(span) and span > 0.0 else 1e-4
-    )
+    finite_mask = np.all(np.isfinite(vertices[:, :2]), axis=1)
+    if not bool(np.any(finite_mask)):
+        return 0.0
+    fv = vertices[finite_mask, :2]
+    span_x = float(np.max(fv[:, 0]) - np.min(fv[:, 0]))
+    span_y = float(np.max(fv[:, 1]) - np.min(fv[:, 1]))
 
-    sample_count = min(5, nverts)
-    sample_indices = np.linspace(0, nverts - 1, sample_count, dtype=int)
+    n_finite = fv.shape[0]
+    sample_count = min(5, n_finite)
+    sample_indices = np.linspace(0, n_finite - 1, sample_count, dtype=int)
+
+    if is_projected:
+        base_x = min(1e-3, span_x * 1e-3) if span_x > 0.0 else 1e-4
+        base_y = min(1e-3, span_y * 1e-3) if span_y > 0.0 else 1e-4
+        for idx in sample_indices:
+            p = fv[int(idx)]
+            p0 = float(p[0])
+            p1 = float(p[1])
+            dx = max(base_x, abs(p0) * 1e-6, 1e-9)
+            eps_y = max(base_y, abs(p1) * 1e-6, 1e-9)
+            dy = -eps_y if p1 > 80.0 else eps_y
+            probe = np.array(
+                [
+                    [p0, p1],
+                    [p0 + dx, p1],
+                    [p0, p1 + dy],
+                ],
+                dtype=float,
+            )
+            disp = _safe_transform_points(transform, probe)
+            if disp is None or disp.shape != (3, 2) or not np.all(np.isfinite(disp)):
+                continue
+            step_x = disp[1] - disp[0]
+            step_y = disp[2] - disp[0]
+            # Reject probes that straddled a projection seam
+            if (
+                float(np.hypot(step_x[0], step_x[1])) > 50.0
+                or float(np.hypot(step_y[0], step_y[1])) > 50.0
+            ):
+                continue
+            vx = step_x / dx
+            vy = step_y / dy
+            det = float(vx[0] * vy[1] - vx[1] * vy[0])
+            if np.isfinite(det) and det != 0.0:
+                return 1.0 if det > 0.0 else -1.0
+        return 0.0
+
     for idx in sample_indices:
-        p = vertices[int(idx)]
-        if not np.all(np.isfinite(p)):
-            continue
-        dx = eps
-        dy = -eps if p[1] > 80.0 else eps
+        p = fv[int(idx)]
+        p0 = float(p[0])
+        p1 = float(p[1])
+        dx_mag = max(span_x * 1e-4, abs(p0) * 1e-5, 1e-12)
+        dy_mag = max(span_y * 1e-4, abs(p1) * 1e-5, 1e-12)
         probe = np.array(
             [
-                [p[0], p[1]],
-                [p[0] + dx, p[1]],
-                [p[0], p[1] + dy],
+                [p0, p1],
+                [p0 + dx_mag, p1],
+                [p0, p1 + dy_mag],
             ],
             dtype=float,
         )
-        try:
-            disp = np.asarray(transform.transform(probe), dtype=float)
-        except Exception:
-            continue
-        if not np.all(np.isfinite(disp)):
-            continue
-        step_x = disp[1] - disp[0]
-        step_y = disp[2] - disp[0]
-        # Reject probes that straddled a projection seam
-        if (
-            float(np.hypot(step_x[0], step_x[1])) > 50.0
-            or float(np.hypot(step_y[0], step_y[1])) > 50.0
-        ):
-            continue
-        vx = step_x / dx
-        vy = step_y / dy
+        disp_0: np.ndarray | None = None
+        step_x_val: np.ndarray | None = None
+        step_y_val: np.ndarray | None = None
+        dx = dx_mag
+        dy = dy_mag
+        disp = _safe_transform_points(transform, probe)
+        if disp is not None and disp.shape == (3, 2) and np.all(np.isfinite(disp[0])):
+            disp_0 = disp[0]
+            if np.all(np.isfinite(disp[1])):
+                step_x_val = disp[1] - disp_0
+            if np.all(np.isfinite(disp[2])):
+                step_y_val = disp[2] - disp_0
+
+        if disp_0 is None:
+            base = _safe_transform_points(transform, np.array([[p0, p1]], dtype=float))
+            if base is None or base.shape != (1, 2) or not np.all(np.isfinite(base[0])):
+                continue
+            disp_0 = base[0]
+
+        if step_x_val is None:
+            res_x = _probe_non_affine_axis_step(transform, p0, p1, disp_0, dx_mag, 0)
+            if res_x is None:
+                continue
+            step_x_val, dx = res_x
+
+        if step_y_val is None:
+            res_y = _probe_non_affine_axis_step(transform, p0, p1, disp_0, dy_mag, 1)
+            if res_y is None:
+                continue
+            step_y_val, dy = res_y
+
+        vx = step_x_val / dx
+        vy = step_y_val / dy
         det = float(vx[0] * vy[1] - vx[1] * vy[0])
         if np.isfinite(det) and det != 0.0:
             return 1.0 if det > 0.0 else -1.0
@@ -382,6 +487,9 @@ def _prepare_projected_level_segments(
     level: float,
     clockwise: bool,
     transform: Any,
+    *,
+    positive_clockwise: bool | None = None,
+    grid_orientation_sign: float = 0.0,
 ) -> list[tuple[np.ndarray, bool]]:
     """Prepare raw contour segments for projection, including cyclic-wrap closed loops.
 
@@ -497,6 +605,23 @@ def _prepare_projected_level_segments(
                     if ((raw_area * det_sign) < 0.0) != clockwise:
                         for member in cycle:
                             raw_verts[member] = raw_verts[member][::-1]
+
+    # Step 3: Orient remaining open segments consistently with grid handedness
+    # and display handedness so boundary-clipped contours match closed loops.
+    if level != 0.0 and grid_orientation_sign != 0.0 and positive_clockwise is not None:
+        affine_sign = _affine_transform_orientation_sign(transform)
+        for idx, (pts, is_closed) in enumerate(zip(raw_verts, raw_closed_flags)):
+            if is_closed:
+                continue
+            det_sign = (
+                affine_sign
+                if affine_sign != 0.0
+                else _transform_orientation_sign(pts, transform, is_projected=True)
+            )
+            if det_sign != 0.0 and (
+                (grid_orientation_sign * det_sign > 0.0) == positive_clockwise
+            ):
+                raw_verts[idx] = pts[::-1]
 
     return list(zip(raw_verts, raw_closed_flags))
 
@@ -840,6 +965,7 @@ def _add_contour_arrows(
     arrow_style: str = "swept",
     arrow_angle: float = 22.5,
     arrow_min_spacing: float | None = None,
+    grid_orientation_sign: float | None = None,
 ) -> list[Any]:
     arrows: list[Any] = []
     edgecolors = getattr(contour_set, "get_edgecolors", lambda: [])()
@@ -852,6 +978,11 @@ def _add_contour_arrows(
     max_length_pixels = arrow_max_length * dpi_scale
     min_vis_pixels = 4.0 * dpi_scale
     positive_clockwise = positive_direction == "clockwise"
+    grid_sign = (
+        float(grid_orientation_sign)
+        if grid_orientation_sign is not None and np.isfinite(grid_orientation_sign)
+        else 0.0
+    )
 
     use_projected_paths = _uses_projected_paths(transform, ax)
     artist_transform = ax.transData if use_projected_paths else transform
@@ -883,7 +1014,12 @@ def _add_contour_arrows(
                 )
                 orient_mode = 0 if level == 0.0 else (-1 if clockwise else 1)
                 prepared_segments = _prepare_projected_level_segments(
-                    segments, level, clockwise, transform
+                    segments,
+                    level,
+                    clockwise,
+                    transform,
+                    positive_clockwise=positive_clockwise,
+                    grid_orientation_sign=grid_sign,
                 )
                 for vertices, raw_closed in prepared_segments:
                     for run in _split_finite_runs(vertices):
@@ -978,7 +1114,12 @@ def _add_contour_arrows(
                 )
                 projected_items: list[tuple[np.ndarray, bool]] = []
                 prepared_segments = _prepare_projected_level_segments(
-                    segments, level, clockwise, transform
+                    segments,
+                    level,
+                    clockwise,
+                    transform,
+                    positive_clockwise=positive_clockwise,
+                    grid_orientation_sign=grid_sign,
                 )
                 for vertices, raw_closed in prepared_segments:
                     for subpath in _project_contour_segment_to_display(
@@ -1036,6 +1177,14 @@ def _add_contour_arrows(
                     path_display_verts.append(display_vertices)
                     path_lengths.append(total_length)
     else:
+        affine_disp_sign = _affine_transform_orientation_sign(transform)
+        monotonic_axes_transform = (
+            transform == ax.transData
+            and ax.get_xscale() in _MONOTONIC_AXES_SCALES
+            and ax.get_yscale() in _MONOTONIC_AXES_SCALES
+        )
+        cached_disp_sign = 0.0
+
         for level_index, level, segment in _iter_level_segments(contour_set):
             vertices = segment
             display_vertices = np.asarray(transform.transform(vertices), dtype=float)
@@ -1051,10 +1200,24 @@ def _add_contour_arrows(
                 area = _signed_area(display_vertices)
                 if area != 0.0 and (area < 0.0) != clockwise:
                     vertices = vertices[::-1]
-                    display_vertices = np.ascontiguousarray(
-                        display_vertices[::-1], dtype=float
-                    )
+                    display_vertices = display_vertices[::-1]
                 direction = "clockwise" if clockwise else "counterclockwise"
+            elif not closed and level != 0.0 and grid_sign != 0.0:
+                if affine_disp_sign != 0.0:
+                    disp_sign = affine_disp_sign
+                elif cached_disp_sign != 0.0:
+                    disp_sign = cached_disp_sign
+                else:
+                    disp_sign = _transform_orientation_sign(
+                        vertices, transform, is_projected=False
+                    )
+                    if monotonic_axes_transform and disp_sign != 0.0:
+                        cached_disp_sign = disp_sign
+                if disp_sign != 0.0 and (
+                    (grid_sign * disp_sign > 0.0) == positive_clockwise
+                ):
+                    vertices = vertices[::-1]
+                    display_vertices = display_vertices[::-1]
 
             total_length = _segment_total_length(display_vertices)
             if not np.isfinite(total_length) or total_length <= 0.0:

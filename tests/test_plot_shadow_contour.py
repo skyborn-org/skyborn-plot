@@ -988,4 +988,299 @@ def test_arrow_contour_accepts_filled_style():
     fig.canvas.draw()
     plt.close(fig)
 
+
+def _sample_dipole_field(
+    *,
+    nx: int = 61,
+    ny: int = 41,
+    x_lim: tuple[float, float] = (-2.0, 2.0),
+    y_lim: tuple[float, float] = (-1.0, 1.0),
+):
+    x = np.linspace(x_lim[0], x_lim[1], nx)
+    y = np.linspace(y_lim[0], y_lim[1], ny)
+    xx, yy = np.meshgrid(x, y)
+    x_span = 0.5 * (x_lim[1] - x_lim[0])
+    y_span = 0.5 * (y_lim[1] - y_lim[0])
+    pos_center = (-0.5 * x_span, 0.0)
+    neg_center = (0.5 * x_span, 0.0)
+    sigma_x = 0.6 * x_span
+    sigma_y = 1.2 * y_span
+    z = 6.0 * np.exp(
+        -(((xx - pos_center[0]) / sigma_x) ** 2 + ((yy - pos_center[1]) / sigma_y) ** 2)
+    ) - 6.0 * np.exp(
+        -(((xx - neg_center[0]) / sigma_x) ** 2 + ((yy - neg_center[1]) / sigma_y) ** 2)
+    )
+    return x, y, z, pos_center, neg_center
+
+
+def _assert_dipole_circulation_in_display(
+    ax,
+    contour_set,
+    pos_center: tuple[float, float],
+    neg_center: tuple[float, float],
+    positive_direction: str,
+    *,
+    closed_levels: tuple[float, ...] = (-4.0, 4.0),
+    open_levels: tuple[float, ...] = (-2.0, 2.0),
+):
+    c_pos = ax.transData.transform([pos_center])[0]
+    c_neg = ax.transData.transform([neg_center])[0]
+    by_level = {}
+    for artist in contour_set._skyborn_arrow_contour_artists:
+        by_level.setdefault(float(artist._skyborn_contour_level), []).append(artist)
+
+    for lvl in (*closed_levels, *open_levels):
+        assert lvl in by_level, f"Missing level {lvl}"
+        artists = by_level[lvl]
+        is_positive = lvl > 0.0
+        want_cw = (
+            positive_direction == "clockwise"
+            if is_positive
+            else positive_direction != "clockwise"
+        )
+        expected_dir = (
+            ("clockwise" if want_cw else "counterclockwise")
+            if lvl in closed_levels
+            else "forward"
+        )
+        center = c_pos if is_positive else c_neg
+        seg_count = 0
+        for artist in artists:
+            assert artist._skyborn_contour_direction == expected_dir
+            for start, end in artist._skyborn_contour_arrow_segments:
+                seg_count += 1
+                sd = ax.transData.transform([start])[0]
+                ed = ax.transData.transform([end])[0]
+                md = 0.5 * (sd + ed)
+                cross = _cross2d(md - center, ed - sd)
+                if want_cw:
+                    assert cross < 0.0, f"Expected CW for level {lvl}, got {cross}"
+                else:
+                    assert cross > 0.0, f"Expected CCW for level {lvl}, got {cross}"
+        assert seg_count > 0, f"No arrow segments emitted for level {lvl}"
+
+
+@pytest.mark.parametrize("y_order", ["asc", "desc"])
+@pytest.mark.parametrize("invert_ylim", [False, True])
+@pytest.mark.parametrize("positive_direction", ["clockwise", "counterclockwise"])
+def test_arrow_contour_open_and_closed_dipole_orientation_matrix(
+    y_order, invert_ylim, positive_direction
+):
+    x, y, z, pos_center, neg_center = _sample_dipole_field()
+    if y_order == "desc":
+        y = y[::-1]
+        z = z[::-1, :]
+
+    fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+    ax.set_xlim(-2.0, 2.0)
+    ax.set_ylim(1.0, -1.0) if invert_ylim else ax.set_ylim(-1.0, 1.0)
+
+    cs = arrow_contour(
+        x,
+        y,
+        z,
+        levels=[-4.0, -2.0, 2.0, 4.0],
+        ax=ax,
+        arrow_count=2,
+        positive_direction=positive_direction,
+        colors="black",
+    )
+    _assert_dipole_circulation_in_display(
+        ax, cs, pos_center, neg_center, positive_direction
+    )
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("positive_direction", ["clockwise", "counterclockwise"])
+def test_arrow_contour_inverted_xlim_and_descending_x_open_contours(
+    positive_direction,
+):
+    x, y, z, pos_center, neg_center = _sample_dipole_field()
+    x_desc = x[::-1]
+    z_desc = z[:, ::-1]
+
+    fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+    ax.set_xlim(2.0, -2.0)
+    ax.set_ylim(-1.0, 1.0)
+
+    cs = arrow_contour(
+        x_desc,
+        y,
+        z_desc,
+        levels=[-4.0, -2.0, 2.0, 4.0],
+        ax=ax,
+        arrow_count=2,
+        positive_direction=positive_direction,
+        colors="black",
+    )
+    _assert_dipole_circulation_in_display(
+        ax, cs, pos_center, neg_center, positive_direction
+    )
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("p_order", ["asc", "desc"])
+@pytest.mark.parametrize("positive_direction", ["clockwise", "counterclockwise"])
+def test_arrow_contour_log_pressure_cross_section_orientation(
+    p_order, positive_direction
+):
+    lat = np.linspace(-20.0, 20.0, 41)
+    p = np.geomspace(10.0, 1000.0, 35)
+    lat2d, p2d = np.meshgrid(lat, p)
+    log_p = np.log10(p2d / 100.0)
+    z = 6.0 * np.exp(
+        -(((lat2d + 10.0) / 12.0) ** 2 + (log_p / 1.1) ** 2)
+    ) - 6.0 * np.exp(-(((lat2d - 10.0) / 12.0) ** 2 + (log_p / 1.1) ** 2))
+    if p_order == "desc":
+        p = p[::-1]
+        z = z[::-1, :]
+
+    fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+    ax.set_xlim(-20.0, 20.0)
+    ax.set_yscale("log")
+    ax.set_ylim(1000.0, 10.0)
+
+    cs = arrow_contour(
+        lat,
+        p,
+        z,
+        levels=[-4.0, -2.0, 2.0, 4.0],
+        ax=ax,
+        arrow_count=2,
+        positive_direction=positive_direction,
+        colors="black",
+    )
+    _assert_dipole_circulation_in_display(
+        ax, cs, (-10.0, 100.0), (10.0, 100.0), positive_direction
+    )
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+def test_arrow_contour_small_span_cartesian_axes():
+    x, y, z, pos_center, neg_center = _sample_dipole_field(
+        x_lim=(-1e-6, 1e-6), y_lim=(-5e-7, 5e-7)
+    )
+    fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+    ax.set_xlim(-1e-6, 1e-6)
+    ax.set_ylim(-1e-6, 1e-6)
+
+    cs = arrow_contour(
+        x,
+        y,
+        z,
+        levels=[-4.0, -2.0, 2.0, 4.0],
+        ax=ax,
+        arrow_count=2,
+        positive_direction="clockwise",
+        colors="black",
+    )
+    _assert_dipole_circulation_in_display(ax, cs, pos_center, neg_center, "clockwise")
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"origin": "lower"},
+        {"origin": "upper"},
+        {"origin": "image"},
+        {"origin": "lower", "extent": (0.0, 10.0, 10.0, 0.0)},
+    ],
+)
+def test_arrow_contour_implicit_z_origin_and_extent_open_orientation(kwargs):
+    ny, nx = 41, 41
+    y_idx = np.linspace(-1.0, 1.0, ny)
+    x_idx = np.linspace(-1.0, 1.0, nx)
+    _xx, yy = np.meshgrid(x_idx, y_idx)
+    # Linear gradient in yy: with origin="lower", z increases upward; with
+    # origin="upper" or flipped y-extent, z increases downward in display space.
+    z = yy
+
+    fig, ax = plt.subplots(figsize=(4, 4), dpi=100)
+    cs = arrow_contour(
+        z,
+        levels=[0.2],
+        ax=ax,
+        arrow_count=2,
+        positive_direction="clockwise",
+        colors="black",
+        **kwargs,
+    )
+    artist = cs._skyborn_arrow_contour_artists[0]
+    assert artist._skyborn_contour_direction == "forward"
+    origin = kwargs.get("origin")
+    if origin == "image":
+        origin = matplotlib.rcParams.get("image.origin", "upper")
+    extent = kwargs.get("extent")
+    flipped_y = (origin == "upper") ^ (extent is not None and extent[3] < extent[2])
+    for start, end in artist._skyborn_contour_arrow_segments:
+        sd = ax.transData.transform([start])[0]
+        ed = ax.transData.transform([end])[0]
+        dx = ed[0] - sd[0]
+        # Keeping higher Z on the right for clockwise circulation:
+        # upward gradient -> westward (dx < 0); downward gradient -> eastward (dx > 0).
+        if flipped_y:
+            assert dx > 0.0
+        else:
+            assert dx < 0.0
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("flip_grid", [False, True])
+def test_arrow_contour_2d_curvilinear_grid_open_and_closed(flip_grid):
+    x, y, z, pos_center, neg_center = _sample_dipole_field()
+    xx, yy = np.meshgrid(x, y)
+    # Mild smooth curvilinear shear preserving pole positions at (+-1, 0)
+    x2d = xx + 0.15 * yy
+    y2d = yy + 0.05 * xx * (1.0 - xx**2 / 4.0)
+    if flip_grid:
+        x2d = x2d[::-1, :]
+        y2d = y2d[::-1, :]
+        z = z[::-1, :]
+
+    fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+    ax.set_xlim(-2.0, 2.0)
+    ax.set_ylim(-1.0, 1.0)
+    cs = arrow_contour(
+        x2d,
+        y2d,
+        z,
+        levels=[-4.0, -2.0, 2.0, 4.0],
+        ax=ax,
+        arrow_count=2,
+        positive_direction="counterclockwise",
+        colors="black",
+    )
+    _assert_dipole_circulation_in_display(
+        ax, cs, pos_center, neg_center, "counterclockwise"
+    )
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+def test_arrow_contour_data_mapping_open_and_closed():
+    x, y, z, pos_center, neg_center = _sample_dipole_field()
+    mapping = {"x": x, "y": y[::-1], "z": z[::-1, :]}
+
+    fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+    ax.set_xlim(-2.0, 2.0)
+    ax.set_ylim(-1.0, 1.0)
+    cs = arrow_contour(
+        "x",
+        "y",
+        "z",
+        [-4.0, -2.0, 2.0, 4.0],
+        data=mapping,
+        ax=ax,
+        arrow_count=2,
+        positive_direction="clockwise",
+        colors="black",
+    )
+    _assert_dipole_circulation_in_display(ax, cs, pos_center, neg_center, "clockwise")
+    fig.canvas.draw()
     plt.close(fig)

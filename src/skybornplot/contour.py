@@ -683,13 +683,147 @@ def _contourpy_contourf(
     )
 
 
+def _to_float64_coords(raw: Any, converter: Any) -> np.ndarray | None:
+    """Convert coordinate input to float64, falling back to axes unit conversion."""
+    try:
+        return np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError):
+        try:
+            return np.asarray(converter(raw), dtype=np.float64)
+        except (TypeError, ValueError, ArithmeticError, RuntimeError):
+            return None
+
+
+def _sign_1d_monotonic(arr: np.ndarray) -> float:
+    """Return +1.0 (increasing), -1.0 (decreasing), or 0.0 (degenerate 1D coords)."""
+    d = float(arr[-1] - arr[0])
+    if np.isfinite(d) and d != 0.0:
+        return 1.0 if d > 0.0 else -1.0
+
+    finite = arr[np.isfinite(arr)]
+    if finite.size < 2:
+        return 0.0
+
+    d_fin = float(finite[-1] - finite[0])
+    if np.isfinite(d_fin) and d_fin != 0.0:
+        return 1.0 if d_fin > 0.0 else -1.0
+
+    med = float(np.nanmedian(np.diff(finite)))
+    if med > 0.0:
+        return 1.0
+    if med < 0.0:
+        return -1.0
+    return 0.0
+
+
+def _infer_contour_grid_orientation_sign(
+    ax: Any,
+    args: list[Any],
+    kwargs: dict[str, Any],
+) -> float:
+    """Infer data-space handedness (+1.0, -1.0, or 0.0) of the contour input grid."""
+    data = kwargs.get("data")
+    resolved_args = list(args)
+    if data is not None:
+        resolved_args = [
+            data[a] if isinstance(a, str) and a in data else a for a in resolved_args
+        ]
+
+    nargs = len(resolved_args)
+    if nargs in (1, 2):
+        sign = 1.0
+        origin = kwargs.get("origin")
+        if origin == "image":
+            origin = mpl.rcParams.get("image.origin", "upper")
+        if origin == "upper":
+            sign = -sign
+
+        extent = kwargs.get("extent")
+        if extent is not None:
+            try:
+                x0, x1, y0, y1 = (float(v) for v in extent)
+            except (TypeError, ValueError):
+                return 0.0
+            if (
+                np.isfinite(x0)
+                and np.isfinite(x1)
+                and np.isfinite(y0)
+                and np.isfinite(y1)
+            ):
+                dx = x1 - x0
+                dy = y1 - y0
+                if dx == 0.0 or dy == 0.0:
+                    return 0.0
+                if dx * dy < 0.0:
+                    sign = -sign
+            else:
+                return 0.0
+        return sign
+
+    if nargs not in (3, 4):
+        return 0.0
+
+    x = _to_float64_coords(resolved_args[0], ax.convert_xunits)
+    y = _to_float64_coords(resolved_args[1], ax.convert_yunits)
+    if x is None or y is None:
+        return 0.0
+
+    if x.ndim == 1 and y.ndim == 1:
+        if x.size < 2 or y.size < 2:
+            return 0.0
+        sx = _sign_1d_monotonic(x)
+        sy = _sign_1d_monotonic(y)
+        if sx == 0.0 or sy == 0.0:
+            return 0.0
+        return sx * sy
+
+    if x.ndim == 2 and y.ndim == 2 and x.shape == y.shape:
+        ny, nx = x.shape
+        if ny < 2 or nx < 2:
+            return 0.0
+
+        rows = np.linspace(0, ny - 2, min(8, ny - 1), dtype=np.intp)
+        cols = np.linspace(0, nx - 2, min(8, nx - 1), dtype=np.intp)
+        r = rows[:, None]
+        c = cols[None, :]
+        dx_j = x[r, c + 1] - x[r, c]
+        dy_j = y[r, c + 1] - y[r, c]
+        dx_i = x[r + 1, c] - x[r, c]
+        dy_i = y[r + 1, c] - y[r, c]
+        det = dx_j * dy_i - dy_j * dx_i
+        finite = det[np.isfinite(det) & (det != 0.0)]
+        if finite.size > 0:
+            pos = int(np.count_nonzero(finite > 0.0))
+            neg = int(finite.size - pos)
+            if pos != neg:
+                return 1.0 if pos > neg else -1.0
+            return 0.0
+
+        dx_j_all = x[:-1, 1:] - x[:-1, :-1]
+        dy_j_all = y[:-1, 1:] - y[:-1, :-1]
+        dx_i_all = x[1:, :-1] - x[:-1, :-1]
+        dy_i_all = y[1:, :-1] - y[:-1, :-1]
+        det_all = dx_j_all * dy_i_all - dy_j_all * dx_i_all
+        finite_all = det_all[np.isfinite(det_all) & (det_all != 0.0)]
+        if finite_all.size > 0:
+            pos_all = int(np.count_nonzero(finite_all > 0.0))
+            neg_all = int(finite_all.size - pos_all)
+            if pos_all != neg_all:
+                return 1.0 if pos_all > neg_all else -1.0
+        return 0.0
+
+    return 0.0
+
+
 def arrow_contour(*args: Any, **kwargs: Any):
     """Draw contour lines with directional arrowheads along each line.
 
     Ordinary positional and keyword arguments are forwarded to ``Axes.contour``.
-    For closed contour paths, positive levels are oriented clockwise and
-    negative levels are oriented counterclockwise in the current displayed
-    axes coordinates before arrowheads are placed.
+    Both closed contour paths and boundary-clipped open contour segments are
+    oriented consistently with ``positive_direction`` in the current displayed
+    axes coordinates before arrowheads are placed (closed contours orient
+    positive levels clockwise and negative levels counterclockwise by default;
+    open contours keep ``_skyborn_contour_direction = "forward"``).
 
     Parameters
     ----------
@@ -715,10 +849,10 @@ def arrow_contour(*args: Any, **kwargs: Any):
         ``arrow_length_fraction`` is active (ignored if ``arrow_length_points``
         is specified).
     positive_direction : {"clockwise", "counterclockwise"}, default: "clockwise"
-        Direction used for positive closed contours. Negative closed contours
-        use the opposite direction. Direction is evaluated in the current
-        display coordinates, so set final axis limits or inverted pressure axes
-        before calling ``arrow_contour``.
+        Direction used for positive contours (both closed loops and open
+        segments). Negative contours use the opposite direction. Direction is
+        evaluated in the current display coordinates, so set final axis limits
+        or inverted pressure axes before calling ``arrow_contour``.
     arrow_color : color-like, optional
         Arrow color. Defaults to the matching contour line color.
     arrow_linewidth : float, optional
@@ -803,6 +937,9 @@ def arrow_contour(*args: Any, **kwargs: Any):
     contour_set = ax.contour(*remaining_args, **kwargs)
     arrow_artists: list[Any] = []
     if arrows_enabled:
+        grid_orientation_sign = _infer_contour_grid_orientation_sign(
+            ax, remaining_args, kwargs
+        )
         arrow_artists = _add_contour_arrows(
             contour_set,
             ax,
@@ -818,6 +955,7 @@ def arrow_contour(*args: Any, **kwargs: Any):
             arrow_style=arrow_style,
             arrow_angle=arrow_angle,
             arrow_min_spacing=arrow_min_spacing,
+            grid_orientation_sign=grid_orientation_sign,
         )
         _install_arrow_remove_hook(contour_set, arrow_artists)
         _hide_contour_artists(contour_set)
