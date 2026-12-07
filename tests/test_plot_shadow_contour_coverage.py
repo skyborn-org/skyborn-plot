@@ -211,6 +211,7 @@ from matplotlib.transforms import Bbox, IdentityTransform
 import skybornplot._core.contour_arrows as arrow_module
 import skybornplot.contour as contour_module
 from skybornplot._core.contour_arrows import (
+    _affine_transform_orientation_sign,
     _arrow_contour_label_positions,
     _arrow_end_distances,
     _build_arrow_segments,
@@ -224,6 +225,7 @@ from skybornplot._core.contour_arrows import (
     _local_straightness_score,
     _orient_closed_vertices,
     _signed_area,
+    _transform_orientation_sign,
     _validate_contour_direction,
     _validate_positive_float,
     _validate_positive_int,
@@ -251,6 +253,7 @@ from skybornplot.contour import (
     _contourpy_supported,
     _ContourpyCall,
     _hide_contour_artists,
+    _infer_contour_grid_orientation_sign,
     _initialize_contour_xy,
     _install_layered_remove_hook,
     _iter_contour_layers,
@@ -905,6 +908,248 @@ def test_vector_engine_selection_and_trace_retry_branches():
         ),
     )
     assert curve is not None
+
+
+def test_infer_contour_grid_orientation_sign_edge_cases(monkeypatch):
+    fig, ax = plt.subplots()
+    try:
+        z = np.zeros((3, 4))
+
+        # 1 or 2 positional args: origin and extent combinations
+        assert _infer_contour_grid_orientation_sign(ax, [z], {}) == 1.0
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [z, [0.5]], {"origin": "upper"})
+            == -1.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [z], {"origin": "lower", "extent": (0, 10, 10, 0)}
+            )
+            == -1.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [z], {"origin": "upper", "extent": (0, 10, 10, 0)}
+            )
+            == 1.0
+        )
+        monkeypatch.setitem(contour_module.mpl.rcParams, "image.origin", "upper")
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [z], {"origin": "image"}) == -1.0
+        )
+        monkeypatch.setitem(contour_module.mpl.rcParams, "image.origin", "lower")
+        assert _infer_contour_grid_orientation_sign(ax, [z], {"origin": "image"}) == 1.0
+
+        # Degenerate, non-finite, or malformed extent
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 0, 0, 1)})
+            == 0.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 1, 2, 2)})
+            == 0.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, np.nan, 0, 1)})
+            == 0.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 1, 2)}) == 0.0
+        )
+
+        # Invalid positional arg count
+        assert _infer_contour_grid_orientation_sign(ax, [], {}) == 0.0
+        assert _infer_contour_grid_orientation_sign(ax, [1, 2, 3, 4, 5], {}) == 0.0
+
+        # 1D endpoints: NaN endpoints, equal endpoints, constant, or short arrays
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [np.array([np.nan, 1.0, 2.0, np.nan]), np.array([0.0, 1.0]), z], {}
+            )
+            == 1.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [np.array([0.0, 1.0, 2.0, 0.0]), np.array([2.0, 1.0]), z], {}
+            )
+            == -1.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [np.array([1.0, 1.0, 1.0]), np.array([0.0, 1.0]), z], {}
+            )
+            == 0.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [np.array([np.nan, np.nan]), np.array([0.0, 1.0]), z], {}
+            )
+            == 0.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [np.array([1.0]), np.array([0.0, 1.0]), z], {}
+            )
+            == 0.0
+        )
+
+        # 2D curvilinear: tie, small grid, sampled-NaN fallback, all-NaN grid
+        x_small = np.array([[0.0]])
+        y_small = np.array([[0.0]])
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [x_small, y_small, z], {}) == 0.0
+        )
+
+        # Tie in 2 cells (one positive det, one negative det)
+        x_tie = np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]])
+        y_tie = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+        assert _infer_contour_grid_orientation_sign(ax, [x_tie, y_tie, z], {}) == 0.0
+
+        # Sampled cells all NaN on a larger grid, while unsampled cells are valid
+        xx_big, yy_big = np.meshgrid(
+            np.linspace(0.0, 10.0, 17), np.linspace(0.0, 10.0, 17)
+        )
+        rows = np.linspace(0, 15, 8, dtype=np.intp)
+        cols = np.linspace(0, 15, 8, dtype=np.intp)
+        xx_nan = xx_big.copy()
+        for r in rows:
+            for c in cols:
+                xx_nan[r, c] = np.nan
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [xx_nan, yy_big, np.zeros_like(xx_nan)], {}
+            )
+            == 1.0
+        )
+
+        # All-NaN 2D grid
+        nan2d = np.full((3, 3), np.nan)
+        assert (
+            _infer_contour_grid_orientation_sign(ax, [nan2d, nan2d, nan2d], {}) == 0.0
+        )
+
+        # Mismatched 1D / 2D shapes
+        assert (
+            _infer_contour_grid_orientation_sign(
+                ax, [np.array([0.0, 1.0]), np.zeros((2, 2)), z], {}
+            )
+            == 0.0
+        )
+
+        # data= mapping preserves caller args list
+        orig_args = ["x", "y", "z"]
+        sign_data = _infer_contour_grid_orientation_sign(
+            ax,
+            orig_args,
+            {"data": {"x": np.array([0.0, 1.0]), "y": np.array([1.0, 0.0]), "z": z}},
+        )
+        assert sign_data == -1.0
+        assert orig_args == ["x", "y", "z"]
+
+        # Unit-conversion fallback and failure
+        unit_ax = SimpleNamespace(
+            convert_xunits=lambda raw: [0.0, 1.0] if raw == "ux" else object(),
+            convert_yunits=lambda raw: [2.0, 0.0] if raw == "uy" else object(),
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(unit_ax, ["ux", "uy", z], {}) == -1.0
+        )
+        assert (
+            _infer_contour_grid_orientation_sign(unit_ax, ["bad", "uy", z], {}) == 0.0
+        )
+    finally:
+        plt.close(fig)
+
+
+def test_transform_orientation_sign_affine_and_non_projected_edge_cases():
+    from matplotlib.transforms import Affine2D, IdentityTransform
+
+    assert _affine_transform_orientation_sign(IdentityTransform()) == 1.0
+    assert _affine_transform_orientation_sign(Affine2D().scale(2.0, -3.0)) == -1.0
+    assert _affine_transform_orientation_sign(Affine2D().scale(0.0, 1.0)) == 0.0
+    assert _affine_transform_orientation_sign(SimpleNamespace(is_affine=False)) == 0.0
+
+    # Empty and all-NaN vertices return 0.0 without emitting NumPy All-NaN warnings
+    non_affine = SimpleNamespace(is_affine=False, transform=lambda pts: pts)
+    assert (
+        _transform_orientation_sign(np.empty((0, 2)), non_affine, is_projected=False)
+        == 0.0
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        assert (
+            _transform_orientation_sign(
+                np.full((4, 2), np.nan), non_affine, is_projected=False
+            )
+            == 0.0
+        )
+    assert not any("All-NaN" in str(item.message) for item in caught)
+
+    # Non-projected transform where +dx / +dy exceed upper domain bound (x>=1, y>=1)
+    # so probe retries -dx / -dy and recovers negative determinant.
+    class _BoundedFlipTransform:
+        is_affine = False
+
+        def transform(self, pts):
+            arr = np.asarray(pts, dtype=float)
+            out = np.empty_like(arr)
+            bad = (arr[:, 0] >= 1.0) | (arr[:, 1] >= 1.0)
+            out[bad] = np.nan
+            out[~bad, 0] = arr[~bad, 0]
+            out[~bad, 1] = -arr[~bad, 1]
+            return out
+
+    verts = np.array([[0.99995, 0.99995], [0.99999, 0.99999]])
+    assert (
+        _transform_orientation_sign(verts, _BoundedFlipTransform(), is_projected=False)
+        == -1.0
+    )
+
+    # Raising transform on +delta fallback and base transform failure
+    class _RaisingTransform:
+        is_affine = False
+
+        def transform(self, pts):
+            arr = np.asarray(pts, dtype=float)
+            if np.any(arr > 1.0):
+                raise ValueError("out of domain")
+            return np.column_stack([-arr[:, 0], arr[:, 1]])
+
+    assert (
+        _transform_orientation_sign(
+            np.array([[1.0, 1.0]]), _RaisingTransform(), is_projected=False
+        )
+        == -1.0
+    )
+    failing = SimpleNamespace(
+        is_affine=False,
+        transform=Mock(side_effect=RuntimeError("boom")),
+    )
+    assert (
+        _transform_orientation_sign(
+            np.array([[0.0, 0.0], [1.0, 1.0]]), failing, is_projected=False
+        )
+        == 0.0
+    )
+
+    # Projected seam-jump rejection (>50 px)
+    class _SeamJumpTransform:
+        is_affine = False
+
+        def transform(self, pts):
+            arr = np.asarray(pts, dtype=float)
+            out = arr.copy()
+            out[1:, 0] += 200.0
+            return out
+
+    assert (
+        _transform_orientation_sign(
+            np.array([[0.0, 0.0], [1.0, 1.0]]),
+            _SeamJumpTransform(),
+            is_projected=True,
+        )
+        == 0.0
+    )
 
 
 if __name__ == "__main__":

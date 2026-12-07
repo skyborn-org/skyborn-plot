@@ -285,25 +285,34 @@ def test_arrow_contour_robinson_0_neg180_to_180_and_zonal_ring_stays_open():
     plt.close(fig)
 
     # 360° zonal ring (net longitude shift ±360 != 0) must remain open ("forward")
-    z_zonal = np.sin(np.deg2rad(lat2d))
-    fig = plt.figure(figsize=(8, 4), dpi=100)
-    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=180))
-    ax.set_global()
-    cs_z = arrow_contour(
-        lon,
-        lat,
-        z_zonal,
-        levels=[0.3],
-        ax=ax,
-        transform=ccrs.PlateCarree(),
-        arrow_count=2,
-        colors="black",
-    )
-    assert len(cs_z._skyborn_arrow_contour_artists) == 1
-    assert (
-        cs_z._skyborn_arrow_contour_artists[0]._skyborn_contour_direction == "forward"
-    )
-    plt.close(fig)
+    # and orient consistently westward (dx < 0) for both ascending and descending lat.
+    for lat_order, z_zonal in (
+        (lat, np.sin(np.deg2rad(lat2d))),
+        (lat[::-1], np.sin(np.deg2rad(lat2d[::-1, :]))),
+    ):
+        fig = plt.figure(figsize=(8, 4), dpi=100)
+        ax = fig.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=180))
+        ax.set_global()
+        cs_z = arrow_contour(
+            lon,
+            lat_order,
+            z_zonal,
+            levels=[0.3],
+            ax=ax,
+            transform=ccrs.PlateCarree(),
+            arrow_count=2,
+            positive_direction="clockwise",
+            colors="black",
+        )
+        assert len(cs_z._skyborn_arrow_contour_artists) == 1
+        z_artist = cs_z._skyborn_arrow_contour_artists[0]
+        assert z_artist._skyborn_contour_direction == "forward"
+        assert len(z_artist._skyborn_contour_arrow_segments) > 0
+        for start, end in z_artist._skyborn_contour_arrow_segments:
+            sd = ax.transData.transform([start])[0]
+            ed = ax.transData.transform([end])[0]
+            assert ed[0] - sd[0] < 0.0
+        plt.close(fig)
 
 
 @pytest.mark.parametrize(
@@ -704,13 +713,9 @@ def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(
     # Baseline: pure-Python fallback path
     monkeypatch.setattr(arrow_mod, "_native_stitch_display_contour_subpaths", None)
     monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", None)
-    monkeypatch.setattr(
-        arrow_mod, "_native_select_contour_label_anchors_batch", None
-    )
+    monkeypatch.setattr(arrow_mod, "_native_select_contour_label_anchors_batch", None)
     fig_py = plt.figure(figsize=(8, 4), dpi=100)
-    ax_py = fig_py.add_subplot(
-        1, 1, 1, projection=ccrs.Robinson(central_longitude=180)
-    )
+    ax_py = fig_py.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=180))
     ax_py.set_global()
     cs_py = arrow_contour(
         lon_cyc,
@@ -736,9 +741,7 @@ def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(
         arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub
     )
     fig_rs = plt.figure(figsize=(8, 4), dpi=100)
-    ax_rs = fig_rs.add_subplot(
-        1, 1, 1, projection=ccrs.Robinson(central_longitude=180)
-    )
+    ax_rs = fig_rs.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=180))
     ax_rs.set_global()
     cs_rs = arrow_contour(
         lon_cyc,
@@ -825,9 +828,7 @@ def test_batched_rust_dispatch_respects_monkeypatches_and_warns_on_bad_transform
         "_build_arrow_segments_python",
         lambda *args: (np.empty((0, 2, 2)), np.empty((0, 2, 2))),
     )
-    arrow_contour(
-        xx, yy, zz, levels=[0.4], ax=ax, arrow_count=1, arrow_style="line"
-    )
+    arrow_contour(xx, yy, zz, levels=[0.4], ax=ax, arrow_count=1, arrow_style="line")
     assert counts["arrows"] == 1  # Still 1; bypassed for monkeypatched "line"
 
     # Corrupt one artist's inverse transform under batched label anchor dispatch:
@@ -850,3 +851,120 @@ def test_batched_rust_dispatch_respects_monkeypatches_and_warns_on_bad_transform
         if issubclass(item.category, RuntimeWarning)
     )
     plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    "proj_factory",
+    [
+        lambda ccrs: ccrs.PlateCarree(),
+        lambda ccrs: ccrs.Mercator(),
+        lambda ccrs: ccrs.LambertConformal(central_longitude=0.0, central_latitude=0.0),
+        lambda ccrs: ccrs.Robinson(),
+    ],
+)
+@pytest.mark.parametrize("lat_order", ["asc", "desc"])
+@pytest.mark.parametrize("positive_direction", ["clockwise", "counterclockwise"])
+def test_arrow_contour_regional_cartopy_open_and_closed_rust_python_parity(
+    monkeypatch, proj_factory, lat_order, positive_direction
+):
+    import skybornplot._core.contour_arrows as arrow_mod
+
+    ccrs = pytest.importorskip("cartopy.crs")
+    lon = np.linspace(-20.0, 20.0, 41)
+    lat = np.linspace(-10.0, 10.0, 29)
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    z = 6.0 * np.exp(
+        -(((lon2d + 10.0) / 14.0) ** 2 + (lat2d / 14.0) ** 2)
+    ) - 6.0 * np.exp(-(((lon2d - 10.0) / 14.0) ** 2 + (lat2d / 14.0) ** 2))
+    if lat_order == "desc":
+        lat = lat[::-1]
+        z = z[::-1, :]
+
+    def _run_case(use_rust_stubs: bool):
+        if use_rust_stubs:
+            counts = {"stitch": 0, "arrows": 0, "labels": 0}
+            stitch_stub, arrows_stub, labels_stub = _make_batched_rust_stubs(counts)
+            monkeypatch.setattr(
+                arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub
+            )
+            monkeypatch.setattr(
+                arrow_mod, "_native_build_contour_arrows_batch", arrows_stub
+            )
+            monkeypatch.setattr(
+                arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub
+            )
+        else:
+            monkeypatch.setattr(
+                arrow_mod, "_native_stitch_display_contour_subpaths", None
+            )
+            monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", None)
+            monkeypatch.setattr(
+                arrow_mod, "_native_select_contour_label_anchors_batch", None
+            )
+
+        proj = proj_factory(ccrs)
+        fig = plt.figure(figsize=(5, 4), dpi=100)
+        ax = fig.add_subplot(1, 1, 1, projection=proj)
+        ax.set_extent([-20.0, 20.0, -10.0, 10.0], crs=ccrs.PlateCarree())
+        cs = arrow_contour(
+            lon,
+            lat,
+            z,
+            levels=[-4.0, -2.0, 2.0, 4.0],
+            ax=ax,
+            transform=ccrs.PlateCarree(),
+            arrow_count=2,
+            positive_direction=positive_direction,
+            colors="black",
+        )
+        c_pos = ax.transData.transform(
+            proj.transform_point(-10.0, 0.0, ccrs.PlateCarree())
+        )
+        c_neg = ax.transData.transform(
+            proj.transform_point(10.0, 0.0, ccrs.PlateCarree())
+        )
+        by_level = {}
+        for artist in cs._skyborn_arrow_contour_artists:
+            lvl = float(artist._skyborn_contour_level)
+            is_pos = lvl > 0.0
+            want_cw = (
+                positive_direction == "clockwise"
+                if is_pos
+                else positive_direction != "clockwise"
+            )
+            expected_dir = (
+                ("clockwise" if want_cw else "counterclockwise")
+                if abs(lvl) == 4.0
+                else "forward"
+            )
+            assert artist._skyborn_contour_direction == expected_dir
+            center = c_pos if is_pos else c_neg
+            segs = artist._skyborn_contour_arrow_segments
+            assert len(segs) > 0
+            for start, end in segs:
+                sd = ax.transData.transform([start])[0]
+                ed = ax.transData.transform([end])[0]
+                md = 0.5 * (sd + ed)
+                cross = (md[0] - center[0]) * (ed[1] - sd[1]) - (md[1] - center[1]) * (
+                    ed[0] - sd[0]
+                )
+                assert cross < 0.0 if want_cw else cross > 0.0
+            by_level[lvl] = (
+                artist._skyborn_contour_direction,
+                [np.asarray(s, dtype=float) for s in artist.get_segments()],
+                np.asarray(segs, dtype=float),
+            )
+        plt.close(fig)
+        return by_level
+
+    py_out = _run_case(use_rust_stubs=False)
+    rs_out = _run_case(use_rust_stubs=True)
+    assert set(py_out) == set(rs_out) == {-4.0, -2.0, 2.0, 4.0}
+    for lvl in (-4.0, -2.0, 2.0, 4.0):
+        assert rs_out[lvl][0] == py_out[lvl][0]
+        assert len(rs_out[lvl][1]) == len(py_out[lvl][1])
+        for s_rs, s_py in zip(rs_out[lvl][1], py_out[lvl][1]):
+            np.testing.assert_allclose(s_rs, s_py, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(
+            rs_out[lvl][2], py_out[lvl][2], rtol=1e-12, atol=1e-12
+        )
