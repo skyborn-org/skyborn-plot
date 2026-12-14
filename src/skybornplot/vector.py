@@ -105,6 +105,8 @@ _ARRAY_CURLY_VECTOR_KWARG_NAMES = (
     "ref_length_px",
     "min_frac_length",
     "min_distance",
+    "avoid_overlap",
+    "min_path_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
     "color_along_curve",
@@ -135,6 +137,8 @@ _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "ref_length_px",
     "min_frac_length",
     "min_distance",
+    "avoid_overlap",
+    "min_path_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
     "color_along_curve",
@@ -163,6 +167,9 @@ from .nclcurly_core import (
 )
 from .nclcurly_core import (
     build_open_arrow_segments as _build_open_arrow_segments_native,
+)
+from .nclcurly_core import (
+    filter_non_overlapping_curves as _filter_non_overlapping_curves_native,
 )
 from .nclcurly_core import sample_grid_field as _sample_grid_field_native
 from .nclcurly_core import sample_grid_field_array as _sample_grid_field_array_native
@@ -359,6 +366,8 @@ def _array_curly_vector(
     ref_length_px: float | None = None,
     min_frac_length: float = 0.0,
     min_distance: float | None = None,
+    avoid_overlap: bool = False,
+    min_path_distance: float | None = None,
     ncl_preset: str | None = None,
     color_along_curve: bool = False,
 ) -> CurlyVectorPlotSet:
@@ -473,6 +482,16 @@ def _array_curly_vector(
     min_distance : float or None, default: None
         Minimum glyph-center spacing as a fraction of the axes width for
         the NCL-like curved-glyph renderer. If omitted, it is inferred from ``density``.
+    avoid_overlap : bool, default: False
+        When ``True``, enable display-space path-overlap and collision avoidance
+        in deterministic scan order. Colliding curves are culled rather than
+        shortened so surviving glyphs keep quantitative length agreement with
+        :class:`CurlyVectorKey`. When ``min_path_distance`` is omitted, a
+        clearance is derived from the resolved candidate spacing.
+    min_path_distance : float or None, default: None
+        Explicit minimum clearance between rendered glyph curves as a normalized
+        viewport fraction (``>= 0.0``). Values ``> 0.0`` enable collision
+        culling and ``0.0`` disables it.
     ncl_preset : {None, 'profile'}, default: None
         Optional preset override for NCL-like glyph tuning. In most cases you
         can leave this as ``None``: regular lat-lon map grids keep the default
@@ -614,6 +633,8 @@ def _curly_vector_ncl(
     ref_length_px=None,
     min_frac_length=0.0,
     min_distance=None,
+    avoid_overlap=False,
+    min_path_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
     color_along_curve=False,
@@ -688,6 +709,10 @@ def _curly_vector_ncl(
         _native_helpers._call_native_trace_ncl_glyphs_batch,
         _trace_ncl_glyphs_batch_native,
     )
+    filter_non_overlapping_curves_fn = partial(
+        _native_helpers._call_native_filter_non_overlapping_curves,
+        _filter_non_overlapping_curves_native,
+    )
     plot_args = _collect_named_kwargs(locals(), _CURLY_VECTOR_NCL_KWARG_NAMES)
     rebuild = None
     if existing_result is None:
@@ -713,6 +738,7 @@ def _curly_vector_ncl(
         build_filled_arrow_polygons_batch_fn=build_filled_arrow_polygons_batch_fn,
         display_points_to_data_fn=_display_points_to_data,
         trace_ncl_glyphs_batch_fn=trace_ncl_glyphs_batch_fn,
+        filter_non_overlapping_curves_fn=filter_non_overlapping_curves_fn,
         result_cls=CurlyVectorPlotSet,
     )
 
@@ -940,6 +966,8 @@ def _curly_vector_from_dataset(
     ref_length_px: float | None = None,
     min_frac_length=0.0,
     min_distance: float | None = None,
+    avoid_overlap: bool = False,
+    min_path_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
     regrid_shape: Any = None,
@@ -986,6 +1014,8 @@ def _curly_vector_from_dataset(
         ref_length_px=ref_length_px,
         min_frac_length=min_frac_length,
         min_distance=min_distance,
+        avoid_overlap=avoid_overlap,
+        min_path_distance=min_path_distance,
         allow_non_uniform_grid=allow_non_uniform_grid,
         ncl_preset=ncl_preset,
         regrid_shape=regrid_shape,
@@ -1040,6 +1070,8 @@ def _curly_vector_from_arrays(
     ref_length_px: float | None = None,
     min_frac_length=0.0,
     min_distance: float | None = None,
+    avoid_overlap: bool = False,
+    min_path_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
     regrid_shape: Any = None,
@@ -1084,6 +1116,8 @@ def _curly_vector_from_arrays(
         ref_length_px=ref_length_px,
         min_frac_length=min_frac_length,
         min_distance=min_distance,
+        avoid_overlap=avoid_overlap,
+        min_path_distance=min_path_distance,
         allow_non_uniform_grid=allow_non_uniform_grid,
         ncl_preset=ncl_preset,
         regrid_shape=regrid_shape,
@@ -1201,6 +1235,17 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     min_distance : float, optional
         Minimum glyph-center spacing as a fraction of the axes width. If
         omitted, it is inferred from ``density``.
+    avoid_overlap : bool, optional
+        When ``True``, perform deterministic scan-order culling of colliding
+        display-space curves whose paths come closer than the resolved
+        clearance. Surviving glyphs are never shortened, preserving
+        quantitative length agreement with :class:`CurlyVectorKey`. When
+        ``min_path_distance`` is ``None``, clearance is derived from the
+        resolved candidate spacing.
+    min_path_distance : float, optional
+        Explicit minimum path-to-path clearance in normalized viewport fraction
+        (``>= 0.0``). Values ``> 0.0`` enable collision culling; ``0.0``
+        disables it.
     ncl_preset : {None, 'profile'}, optional
         Optional preset override for NCL-like glyph tuning. In most cases you
         can leave this as ``None`` and let Skyborn choose the default behavior.

@@ -88,6 +88,17 @@ class nclcurly:
     ) -> NDArray[np.intp]: ...
 
     @staticmethod
+    def filter_non_overlapping_curves(
+        display_points: ArrayLike,
+        curve_offsets: ArrayLike,
+        viewport_x0: float,
+        viewport_y0: float,
+        viewport_width: float,
+        viewport_height: float,
+        min_clearance_frac: float,
+    ) -> NDArray[np.intp]: ...
+
+    @staticmethod
     def generate_cell_candidates(
         corners: ArrayLike,
         mapped_corners: ArrayLike,

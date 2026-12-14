@@ -50,6 +50,48 @@ def _validate_positive_finite_optional(value, name):
     return numeric
 
 
+def _validate_non_negative_finite_optional(value, name):
+    """Validate that an optional numeric control is finite and non-negative."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(  # noqa: TRY004
+            f"{name} must be a finite non-negative number, got {value!r}"
+        )
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError(
+            f"{name} must be a finite non-negative number, got {value!r}"
+        ) from err
+    if not np.isfinite(numeric) or numeric < 0.0:
+        raise ValueError(f"{name} must be a finite non-negative number, got {value!r}")
+    return numeric
+
+
+def _resolve_collision_clearance_fraction(
+    avoid_overlap,
+    min_path_distance,
+    density,
+    min_distance,
+    ncl_preset=None,
+):
+    """Resolve the normalized viewport clearance for optional path-overlap culling."""
+    min_path_distance_value = _validate_non_negative_finite_optional(
+        min_path_distance, "min_path_distance"
+    )
+    if min_path_distance_value is not None:
+        return min_path_distance_value if min_path_distance_value > 0.0 else None
+    if not bool(avoid_overlap):
+        return None
+    resolved_spacing_frac = _resolve_ncl_min_distance_fraction(
+        density=density,
+        min_distance=min_distance,
+        ncl_preset=ncl_preset,
+    )
+    return float(np.clip(0.5 * resolved_spacing_frac, 0.004, 0.05))
+
+
 def _resolve_open_arrow_sizes_vectorized(magnitudes, max_mag, min_edge_px, max_edge_px):
     """Vectorized equivalent of ``_resolve_open_arrow_size(_ncl_arrow_edge_size_px(...))``."""
     mags = np.asarray(magnitudes, dtype=float)
@@ -1035,6 +1077,8 @@ def _curly_vector_ncl_impl(
     ref_length_px=None,
     min_frac_length=0.0,
     min_distance=None,
+    avoid_overlap=False,
+    min_path_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
     color_along_curve=False,
@@ -1050,6 +1094,7 @@ def _curly_vector_ncl_impl(
     build_filled_arrow_polygons_batch_fn=None,
     display_points_to_data_fn=None,
     trace_ncl_glyphs_batch_fn=None,
+    filter_non_overlapping_curves_fn=None,
     result_cls=None,
     existing_result=None,
     rebuild=None,
@@ -1064,6 +1109,13 @@ def _curly_vector_ncl_impl(
     ref_length_value = _validate_positive_finite_optional(ref_length, "ref_length")
     ref_length_px_value = _validate_positive_finite_optional(
         ref_length_px, "ref_length_px"
+    )
+    collision_clearance_frac = _resolve_collision_clearance_fraction(
+        avoid_overlap=avoid_overlap,
+        min_path_distance=min_path_distance,
+        density=density,
+        min_distance=min_distance,
+        ncl_preset=ncl_preset,
     )
 
     if zorder is None:
@@ -1461,6 +1513,66 @@ def _curly_vector_ncl_impl(
             idx_arr = np.asarray(kept_idx, dtype=np.intp)
             valid_centers = selected_centers_arr[idx_arr]
             valid_mags = selected_mags_arr[idx_arr]
+
+    if collision_clearance_frac is not None and len(valid_centers) > 1:
+        active_filter = filter_non_overlapping_curves_fn
+        if active_filter is None:
+            active_filter = partial(
+                _native_helpers._call_native_filter_non_overlapping_curves,
+                _native_helpers._rs_filter_non_overlapping_curves,
+            )
+        if packed_mode:
+            collision_display_points = packed_display_points
+            collision_offsets = packed_curve_offsets
+        else:
+            collision_display_points, collision_offsets = (
+                _artist_helpers._pack_display_curves(display_curve_list)
+            )
+        selected_curve_indices = active_filter(
+            display_points=collision_display_points,
+            curve_offsets=collision_offsets,
+            viewport=axes.bbox,
+            min_clearance_frac=collision_clearance_frac,
+        )
+        if selected_curve_indices is not None:
+            selected_curve_indices = np.asarray(selected_curve_indices, dtype=np.intp)
+            n_curves = len(valid_centers)
+            if selected_curve_indices.size < n_curves:
+                keep_collision = np.zeros(n_curves, dtype=bool)
+                keep_collision[selected_curve_indices] = True
+                valid_centers = valid_centers[keep_collision]
+                valid_mags = valid_mags[keep_collision]
+                if packed_mode:
+                    if use_segment_colors and bake_display_geometry:
+                        (
+                            shaft_points,
+                            packed_display_points,
+                            packed_data_points,
+                            packed_curve_offsets,
+                        ) = _repack_selected_packed_arrays(
+                            packed_curve_offsets,
+                            keep_collision,
+                            shaft_points,
+                            packed_display_points,
+                            packed_data_points,
+                        )
+                    else:
+                        shaft_points, packed_display_points, packed_curve_offsets = (
+                            _repack_selected_packed_curves(
+                                shaft_points,
+                                packed_display_points,
+                                packed_curve_offsets,
+                                keep_collision,
+                            )
+                        )
+                        if use_segment_colors:
+                            packed_data_points = shaft_points
+                else:
+                    keep_list = np.flatnonzero(keep_collision).tolist()
+                    shaft_list = [shaft_list[idx] for idx in keep_list]
+                    display_curve_list = [display_curve_list[idx] for idx in keep_list]
+                    if use_segment_colors and bake_display_geometry:
+                        data_curve_list = [data_curve_list[idx] for idx in keep_list]
 
     n_valid = len(valid_centers)
     if use_segment_colors and not packed_mode and n_valid > 0:

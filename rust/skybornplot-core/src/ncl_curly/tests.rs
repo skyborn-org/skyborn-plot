@@ -953,6 +953,148 @@ fn test_p0_4_stipple_linear_row_interp_matches_bilinear_reference() {
     assert_eq!(res.source_positions[k], 1);
 }
 
+#[test]
+fn test_filter_non_overlapping_curves_crossing_parallel_and_shadowing() {
+    // Viewport [0, 100] x [0, 100], min_clearance_frac = 0.05 (5 px)
+    // Curve 0: (10, 50) -> (90, 50) [horizontal]
+    // Curve 1: (50, 10) -> (50, 90) [crossing X-segment -> must be culled]
+    // Curve 2: (10, 53) -> (90, 53) [3 px away < 5 px -> must be culled]
+    // Curve 3: (10, 60) -> (90, 60) [10 px away > 5 px -> must be kept]
+    // Curve 4: (50, 58) -> (50, 90) [crosses curve 3 -> must be culled]
+    // Curve 5: (48, 10) -> (48, 40) [within 2 px of culled curve 1, >= 10 px from curve 0 & 3 -> must be kept]
+    let display_points = vec![
+        10.0, 50.0, 90.0, 50.0, // 0
+        50.0, 10.0, 50.0, 90.0, // 1
+        10.0, 53.0, 90.0, 53.0, // 2
+        10.0, 60.0, 90.0, 60.0, // 3
+        50.0, 58.0, 50.0, 90.0, // 4
+        48.0, 10.0, 48.0, 40.0, // 5
+    ];
+    let offsets = vec![0, 2, 4, 6, 8, 10, 12];
+
+    let kept =
+        filter_non_overlapping_curves(&display_points, &offsets, 0.0, 0.0, 100.0, 100.0, 0.05)
+            .unwrap();
+    assert_eq!(kept, vec![0, 3, 5]);
+
+    // Zero clearance disables culling and keeps all curves in scan order
+    let kept_all =
+        filter_non_overlapping_curves(&display_points, &offsets, 0.0, 0.0, 100.0, 100.0, 0.0)
+            .unwrap();
+    assert_eq!(kept_all, vec![0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn test_filter_non_overlapping_curves_matches_bruteforce_oracle() {
+    use super::collision::segment_segment_dist_sq;
+
+    // Deterministic multi-segment curves including negative/outside coordinates and long diagonals
+    let mut display_points = Vec::new();
+    let mut offsets = vec![0usize];
+    let mut seed: u64 = 0xCAFE_BABE_1029_3847;
+    let mut next_unit = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((seed >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+
+    for idx in 0..180 {
+        let n_pts = if idx % 15 == 0 { 2 } else { 4 };
+        let mut x = -30.0 + 260.0 * next_unit();
+        let mut y = -20.0 + 240.0 * next_unit();
+        let span = if idx % 15 == 0 { 180.0 } else { 18.0 };
+        let angle = next_unit() * std::f64::consts::TAU;
+        let step_x = angle.cos() * span;
+        let step_y = angle.sin() * span;
+        for _ in 0..n_pts {
+            display_points.push(x);
+            display_points.push(y);
+            x += step_x;
+            y += step_y;
+        }
+        offsets.push(display_points.len() / 2);
+    }
+
+    let vx0 = 10.0;
+    let vy0 = 20.0;
+    let vw = 200.0;
+    let vh = 180.0;
+
+    for clearance in [0.06, 0.002] {
+        let selected =
+            filter_non_overlapping_curves(&display_points, &offsets, vx0, vy0, vw, vh, clearance)
+                .unwrap();
+
+        let clearance_sq = clearance * clearance;
+        let n_curves = offsets.len() - 1;
+        let mut oracle = Vec::new();
+        for ci in 0..n_curves {
+            let s_i = offsets[ci];
+            let e_i = offsets[ci + 1];
+            let mut collides = false;
+            'outer: for &cj in &oracle {
+                let s_j = offsets[cj];
+                let e_j = offsets[cj + 1];
+                for pi in s_i..(e_i - 1) {
+                    let ax0 = (display_points[pi * 2] - vx0) / vw;
+                    let ay0 = (display_points[pi * 2 + 1] - vy0) / vh;
+                    let ax1 = (display_points[(pi + 1) * 2] - vx0) / vw;
+                    let ay1 = (display_points[(pi + 1) * 2 + 1] - vy0) / vh;
+                    for pj in s_j..(e_j - 1) {
+                        let bx0 = (display_points[pj * 2] - vx0) / vw;
+                        let by0 = (display_points[pj * 2 + 1] - vy0) / vh;
+                        let bx1 = (display_points[(pj + 1) * 2] - vx0) / vw;
+                        let by1 = (display_points[(pj + 1) * 2 + 1] - vy0) / vh;
+                        if segment_segment_dist_sq(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1)
+                            < clearance_sq
+                        {
+                            collides = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            if !collides {
+                oracle.push(ci);
+            }
+        }
+        assert_eq!(selected, oracle, "mismatch for clearance={clearance}");
+    }
+}
+
+#[test]
+fn test_filter_non_overlapping_curves_validation_and_degenerate_inputs() {
+    assert!(
+        filter_non_overlapping_curves(&[0.0, 0.0, 1.0], &[0, 1], 0.0, 0.0, 10.0, 10.0, 0.02)
+            .is_err()
+    );
+    assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, -0.01).is_err());
+    assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, f64::NAN).is_err());
+    assert!(
+        filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, f64::INFINITY).is_err()
+    );
+    assert!(filter_non_overlapping_curves(&[], &[], 0.0, 0.0, 10.0, 10.0, 0.02).is_err());
+    assert!(filter_non_overlapping_curves(
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0, 3],
+        0.0,
+        0.0,
+        10.0,
+        10.0,
+        0.02
+    )
+    .is_err());
+
+    // Empty curves, single-point curve, and NaN curve are skipped safely
+    let pts = vec![
+        1.0, 1.0, // curve 0: 1 point (skipped)
+        2.0, 2.0, f64::NAN, 3.0, // curve 1: non-finite (skipped)
+        4.0, 4.0, 8.0, 4.0, // curve 2: valid
+    ];
+    let offsets = vec![0, 1, 3, 5];
+    let kept = filter_non_overlapping_curves(&pts, &offsets, 0.0, 0.0, 10.0, 10.0, 0.05).unwrap();
+    assert_eq!(kept, vec![2]);
+}
+
 fn curve_from_headings(headings_deg: &[f64], step_len: f64) -> Vec<f64> {
     let mut coords = Vec::with_capacity((headings_deg.len() + 1) * 2);
     let mut x = 0.0;
