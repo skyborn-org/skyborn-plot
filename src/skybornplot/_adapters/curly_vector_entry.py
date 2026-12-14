@@ -184,6 +184,7 @@ def _curly_vector_from_dataset_impl(
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
     isel: Any = None,
+    color_along_curve: bool = False,
     *,
     resolve_curly_style_aliases_fn,
     extract_curly_vector_dataset_source_fn,
@@ -289,6 +290,7 @@ def _curly_vector_from_dataset_impl(
         "min_distance": min_distance,
         "allow_non_uniform_grid": allow_non_uniform_grid,
         "ncl_preset": ncl_preset,
+        "color_along_curve": color_along_curve,
     }
     return array_curly_vector_fn(
         ax,
@@ -341,6 +343,7 @@ def _curly_vector_from_arrays_impl(
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
+    color_along_curve: bool = False,
     *,
     resolve_curly_style_aliases_fn,
     asarray_fn,
@@ -414,6 +417,7 @@ def _curly_vector_from_arrays_impl(
         "min_distance": min_distance,
         "allow_non_uniform_grid": allow_non_uniform_grid,
         "ncl_preset": ncl_preset,
+        "color_along_curve": color_along_curve,
     }
     return array_curly_vector_fn(
         ax,
