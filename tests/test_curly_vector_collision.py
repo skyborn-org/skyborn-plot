@@ -404,3 +404,40 @@ class TestCurlyVectorCollisionAvoidance:
             assert len(res.lines.get_segments()) > 0
         finally:
             plt.close(fig)
+
+    def test_avoid_overlap_with_color_along_curve_on_cartopy_projection(self):
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        lon = np.linspace(-30.0, 30.0, 24)
+        lat = np.linspace(20.0, 65.0, 18)
+        xx, yy = np.meshgrid(lon, lat, indexing="xy")
+        u = 8.0 + 3.0 * np.cos(np.deg2rad(yy) * 3.0)
+        v = 4.0 * np.sin(np.deg2rad(xx) * 2.0)
+        temp = 20.0 - 0.3 * yy + 0.1 * xx
+
+        fig = plt.figure(figsize=(6, 4.5))
+        ax = fig.add_subplot(1, 1, 1, projection=ccrs.LambertConformal())
+        try:
+            ax.set_extent([-25.0, 25.0, 25.0, 60.0], crs=ccrs.PlateCarree())
+            fig.canvas.draw()
+            res = curly_vector(
+                ax,
+                lon,
+                lat,
+                u,
+                v,
+                transform=ccrs.PlateCarree(),
+                density=2.2,
+                color=temp,
+                color_along_curve=True,
+                avoid_overlap=True,
+                min_path_distance=0.025,
+            )
+            arr = res.lines.get_array()
+            segs = res.lines.get_segments()
+            assert len(segs) > 0
+            assert arr is not None
+            assert len(arr) == len(segs)
+            assert np.all(np.isfinite(arr))
+        finally:
+            plt.close(fig)

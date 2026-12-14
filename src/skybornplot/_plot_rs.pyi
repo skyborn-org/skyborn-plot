@@ -30,6 +30,7 @@ class nclcurly:
         viewport_y1: float,
         max_steps: int = 512,
         return_display: bool | None = None,
+        min_speed_ratio: float = 0.25,
     ) -> NDArray[np.float64] | tuple[NDArray[np.float64], NDArray[np.float64]] | None: ...
 
     @staticmethod
@@ -110,6 +111,11 @@ class nclcurly:
         display_curve: ArrayLike,
         viewport_width: float = 0.0,
         viewport_height: float = 0.0,
+        max_step_turn: float = 36.0,
+        max_total_turn: float = 95.0,
+        max_inflection_total_turn: float = 45.0,
+        max_inflection_minor_turn: float = 10.0,
+        max_tortuosity: float = 1.18,
     ) -> bool: ...
 
     @staticmethod
@@ -147,6 +153,12 @@ class nclcurly:
         viewport_y0: float,
         viewport_x1: float,
         viewport_y1: float,
+        min_speed_ratio: float = 0.25,
+        max_step_turn: float = 36.0,
+        max_total_turn: float = 95.0,
+        max_inflection_total_turn: float = 45.0,
+        max_inflection_minor_turn: float = 10.0,
+        max_tortuosity: float = 1.18,
     ) -> tuple[
         NDArray[np.float64],
         NDArray[np.float64],

@@ -113,30 +113,33 @@ def _slice_packed_curves(points, curve_offsets):
     ]
 
 
-def _repack_selected_packed_curves(points_a, points_b, curve_offsets, keep_mask):
-    """Compact packed curve buffers to retain only curves where ``keep_mask`` is True."""
+def _repack_selected_packed_arrays(curve_offsets, keep_mask, *point_arrays):
+    """Compact packed curve buffers where ``keep_mask`` is True."""
     kept_indices = np.flatnonzero(keep_mask)
     if kept_indices.size == 0:
-        return (
-            np.empty((0, 2), dtype=float),
-            np.empty((0, 2), dtype=float),
-            np.zeros(1, dtype=np.intp),
-        )
+        empty_arrays = tuple(np.empty((0, 2), dtype=float) for _ in point_arrays)
+        return (*empty_arrays, np.zeros(1, dtype=np.intp))
     lengths = np.diff(curve_offsets)[kept_indices]
     new_offsets = np.empty(kept_indices.size + 1, dtype=np.intp)
     new_offsets[0] = 0
     np.cumsum(lengths, out=new_offsets[1:])
     total_pts = int(new_offsets[-1])
-    out_a = np.empty((total_pts, 2), dtype=float)
-    out_b = np.empty((total_pts, 2), dtype=float)
+    outputs = tuple(np.empty((total_pts, 2), dtype=float) for _ in point_arrays)
     old_offs = curve_offsets.tolist()
     new_offs = new_offsets.tolist()
     for out_idx, src_idx in enumerate(kept_indices.tolist()):
         s0, s1 = old_offs[src_idx], old_offs[src_idx + 1]
         d0, d1 = new_offs[out_idx], new_offs[out_idx + 1]
-        out_a[d0:d1] = points_a[s0:s1]
-        out_b[d0:d1] = points_b[s0:s1]
-    return out_a, out_b, new_offsets
+        for src, dst in zip(point_arrays, outputs):
+            dst[d0:d1] = src[s0:s1]
+    return (*outputs, new_offsets)
+
+
+def _repack_selected_packed_curves(points_a, points_b, curve_offsets, keep_mask):
+    """Compact packed curve buffers to retain only curves where ``keep_mask`` is True."""
+    return _repack_selected_packed_arrays(
+        curve_offsets, keep_mask, points_a, points_b
+    )
 
 
 def _bake_packed_display_curves(
@@ -1078,6 +1081,7 @@ def _curly_vector_ncl_impl(
     min_path_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
+    color_along_curve=False,
     *,
     grid_cls=Grid,
     prepare_ncl_display_sampler_fn=None,
@@ -1210,6 +1214,7 @@ def _curly_vector_ncl_impl(
         )
 
     use_multicolor_lines = color_field is not None
+    use_segment_colors = bool(color_along_curve) and use_multicolor_lines
     color_default = None
     line_width_default = linewidth
     if use_multicolor_lines:
@@ -1356,9 +1361,11 @@ def _curly_vector_ncl_impl(
     valid_mags = np.empty(0, dtype=float)
     packed_mode = False
     shaft_points = np.empty((0, 2), dtype=float)
+    packed_data_points = np.empty((0, 2), dtype=float)
     packed_display_points = np.empty((0, 2), dtype=float)
     packed_curve_offsets = np.zeros(1, dtype=np.intp)
     shaft_list = []
+    data_curve_list = []
     display_curve_list = []
 
     if (
@@ -1410,8 +1417,19 @@ def _curly_vector_ncl_impl(
                         if not np.all(keep):
                             valid_centers = valid_centers[keep]
                             valid_mags = valid_mags[keep]
+                        if use_segment_colors and valid_centers.size > 0:
+                            if np.all(keep):
+                                packed_data_points = data_points
+                            else:
+                                packed_data_points, _ = (
+                                    _repack_selected_packed_arrays(
+                                        curve_offsets, keep, data_points
+                                    )
+                                )
                     else:
                         shaft_points = data_points
+                        if use_segment_colors:
+                            packed_data_points = data_points
                         packed_display_points = display_points
                         packed_curve_offsets = curve_offsets
                     packed_mode = True
@@ -1444,6 +1462,8 @@ def _curly_vector_ncl_impl(
                     artist_curve = baked_curve
                 kept_idx.append(int(idx))
                 shaft_list.append(artist_curve)
+                if use_segment_colors and bake_display_geometry:
+                    data_curve_list.append(curve)
                 display_curve_list.append(display_curve)
             if kept_idx:
                 idx_arr = np.asarray(kept_idx, dtype=np.intp)
@@ -1486,6 +1506,8 @@ def _curly_vector_ncl_impl(
                 artist_curve = baked_curve
             kept_idx.append(idx)
             shaft_list.append(artist_curve)
+            if use_segment_colors and bake_display_geometry:
+                data_curve_list.append(curve)
             display_curve_list.append(display_curve)
         if kept_idx:
             idx_arr = np.asarray(kept_idx, dtype=np.intp)
@@ -1521,22 +1543,52 @@ def _curly_vector_ncl_impl(
                 valid_centers = valid_centers[keep_collision]
                 valid_mags = valid_mags[keep_collision]
                 if packed_mode:
-                    shaft_points, packed_display_points, packed_curve_offsets = (
-                        _repack_selected_packed_curves(
+                    if use_segment_colors and bake_display_geometry:
+                        (
                             shaft_points,
                             packed_display_points,
+                            packed_data_points,
+                            packed_curve_offsets,
+                        ) = _repack_selected_packed_arrays(
                             packed_curve_offsets,
                             keep_collision,
+                            shaft_points,
+                            packed_display_points,
+                            packed_data_points,
                         )
-                    )
+                    else:
+                        shaft_points, packed_display_points, packed_curve_offsets = (
+                            _repack_selected_packed_curves(
+                                shaft_points,
+                                packed_display_points,
+                                packed_curve_offsets,
+                                keep_collision,
+                            )
+                        )
+                        if use_segment_colors:
+                            packed_data_points = shaft_points
                 else:
                     keep_list = np.flatnonzero(keep_collision).tolist()
                     shaft_list = [shaft_list[idx] for idx in keep_list]
                     display_curve_list = [display_curve_list[idx] for idx in keep_list]
+                    if use_segment_colors and bake_display_geometry:
+                        data_curve_list = [data_curve_list[idx] for idx in keep_list]
 
     n_valid = len(valid_centers)
+    if use_segment_colors and not packed_mode and n_valid > 0:
+        shaft_points, packed_curve_offsets = _artist_helpers._pack_display_curves(
+            shaft_list
+        )
+        if bake_display_geometry:
+            packed_data_points, _ = _artist_helpers._pack_display_curves(
+                data_curve_list
+            )
+        else:
+            packed_data_points = shaft_points
+
     glyph_linewidths = None
     glyph_scalars = None
+    vertex_scalars = None
     if n_valid > 0 and (line_width_field is not None or use_multicolor_lines):
         use_batch_field_sampler = sample_grid_field_array_fn is not None or (
             sample_grid_field_fn is None
@@ -1549,15 +1601,15 @@ def _curly_vector_ncl_impl(
         )
         if use_batch_field_sampler:
 
-            def _batch_sample_field(field):
+            def _batch_sample_field(field, points=valid_centers):
                 if sample_grid_field_array_fn is not None:
-                    return sample_grid_field_array_fn(grid, field, valid_centers)
+                    return sample_grid_field_array_fn(grid, field, points)
                 return _native_helpers._call_native_sample_grid_field_array(
                     _rs_sample_grid_field_array,
                     grid,
                     field,
-                    valid_centers,
-                    (n_valid,),
+                    points,
+                    (len(points),),
                 )
 
             if line_width_field is not None:
@@ -1568,7 +1620,14 @@ def _curly_vector_ncl_impl(
                         np.isfinite(raw_widths), raw_widths, line_width_default
                     )
 
-            if use_multicolor_lines:
+            if use_segment_colors:
+                raw_colors = _batch_sample_field(color_field, packed_data_points)
+                if raw_colors is not None:
+                    raw_colors = np.asarray(raw_colors, dtype=float)
+                    vertex_scalars = np.where(
+                        np.isfinite(raw_colors), raw_colors, np.nan
+                    )
+            elif use_multicolor_lines:
                 raw_colors = _batch_sample_field(color_field)
                 if raw_colors is not None:
                     raw_colors = np.asarray(raw_colors, dtype=float)
@@ -1591,7 +1650,21 @@ def _curly_vector_ncl_impl(
                     else line_width_default
                 )
 
-        if use_multicolor_lines and glyph_scalars is None:
+        if use_segment_colors and vertex_scalars is None:
+            n_pts = len(packed_data_points)
+            vertex_scalars = np.full(n_pts, np.nan, dtype=float)
+            for idx in range(n_pts):
+                sampled_color = sample_grid_field_fn(
+                    grid,
+                    color_field,
+                    packed_data_points[idx, 0],
+                    packed_data_points[idx, 1],
+                )
+                if sampled_color is not None:
+                    val = float(sampled_color)
+                    if np.isfinite(val):
+                        vertex_scalars[idx] = val
+        elif use_multicolor_lines and not use_segment_colors and glyph_scalars is None:
             glyph_scalars = np.empty(n_valid, dtype=float)
             for idx in range(n_valid):
                 sampled_color = sample_grid_field_fn(
@@ -1620,14 +1693,27 @@ def _curly_vector_ncl_impl(
             min_edge_px=arrow_min_edge_px,
             max_edge_px=arrow_max_edge_px,
         )
-        shafts = (
-            _slice_packed_curves(shaft_points, packed_curve_offsets)
-            if packed_mode
-            else shaft_list
-        )
         shaft_linewidths_arg = (
             glyph_linewidths if line_width_field is not None else float(linewidth)
         )
+        if use_segment_colors:
+            shaft_segments, seg_scalars, tip_scalars, seg_linewidths = (
+                _artist_helpers._expand_curves_to_colored_segments(
+                    shaft_points=shaft_points,
+                    curve_offsets=packed_curve_offsets,
+                    vertex_scalars=vertex_scalars,
+                    color_default=color_default,
+                    glyph_linewidths=(
+                        glyph_linewidths if line_width_field is not None else None
+                    ),
+                )
+            )
+        else:
+            shafts = (
+                _slice_packed_curves(shaft_points, packed_curve_offsets)
+                if packed_mode
+                else shaft_list
+            )
 
         if use_batched_open_heads:
             if packed_mode and supports_packed_open:
@@ -1656,17 +1742,31 @@ def _curly_vector_ncl_impl(
                         inverse_transform=artist_inverse_transform,
                     )
                 )
-            streamlines, line_scalars, line_widths = (
-                _artist_helpers._assemble_open_head_streamlines(
-                    shafts=shafts,
-                    shaft_colors=glyph_scalars if use_multicolor_lines else None,
-                    shaft_linewidths=shaft_linewidths_arg,
-                    head_segments=open_head_segments,
-                    source_positions=source_positions,
-                    use_multicolor_lines=use_multicolor_lines,
-                    use_linewidth_field=line_width_field is not None,
+            if use_segment_colors:
+                streamlines, line_scalars, line_widths = (
+                    _artist_helpers._assemble_colored_open_head_segments(
+                        shaft_segments=shaft_segments,
+                        seg_scalars=seg_scalars,
+                        seg_linewidths=seg_linewidths,
+                        tip_scalars=tip_scalars,
+                        glyph_linewidths=glyph_linewidths,
+                        head_segments=open_head_segments,
+                        source_positions=source_positions,
+                        use_linewidth_field=line_width_field is not None,
+                    )
                 )
-            )
+            else:
+                streamlines, line_scalars, line_widths = (
+                    _artist_helpers._assemble_open_head_streamlines(
+                        shafts=shafts,
+                        shaft_colors=glyph_scalars if use_multicolor_lines else None,
+                        shaft_linewidths=shaft_linewidths_arg,
+                        head_segments=open_head_segments,
+                        source_positions=source_positions,
+                        use_multicolor_lines=use_multicolor_lines,
+                        use_linewidth_field=line_width_field is not None,
+                    )
+                )
         else:
             if packed_mode and supports_packed_filled:
                 filled_polygons, polygon_sources = build_filled_arrow_polygons_batch_fn(
@@ -1691,8 +1791,9 @@ def _curly_vector_ncl_impl(
                     inverse_transform=artist_inverse_transform,
                 )
 
+            head_scalars = tip_scalars if use_segment_colors else glyph_scalars
             glyph_rgba = (
-                np.asarray(cmap(norm(glyph_scalars)), dtype=float)
+                np.asarray(cmap(norm(head_scalars)), dtype=float)
                 if use_multicolor_lines
                 else None
             )
@@ -1716,15 +1817,23 @@ def _curly_vector_ncl_impl(
                 polygon_edgecolors,
                 polygon_linewidths,
             ) = _artist_helpers._assemble_filled_head_artists(
-                shafts=shafts,
-                shaft_colors=glyph_scalars if use_multicolor_lines else None,
-                shaft_linewidths=shaft_linewidths_arg,
+                shafts=shaft_segments if use_segment_colors else shafts,
+                shaft_colors=(
+                    seg_scalars
+                    if use_segment_colors
+                    else (glyph_scalars if use_multicolor_lines else None)
+                ),
+                shaft_linewidths=(
+                    seg_linewidths if use_segment_colors else shaft_linewidths_arg
+                ),
                 filled_polygons=filled_polygons,
                 polygon_sources=polygon_sources,
                 facecolors=filled_facecolors_arg,
                 edgecolors=filled_edgecolors_arg,
                 use_multicolor_lines=use_multicolor_lines,
                 use_linewidth_field=line_width_field is not None,
+                head_source_count=n_valid,
+                head_linewidths=shaft_linewidths_arg,
             )
 
     if existing_result is not None:

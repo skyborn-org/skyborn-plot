@@ -29,6 +29,145 @@ def _pack_display_curves(display_curves):
     return packed_points, offsets
 
 
+def _expand_curves_to_colored_segments(
+    *,
+    shaft_points,
+    curve_offsets,
+    vertex_scalars,
+    color_default,
+    glyph_linewidths=None,
+):
+    """Expand packed curve polylines into contiguous 2-point segments with scalars.
+
+    Parameters
+    ----------
+    shaft_points : ndarray of shape (P, 2)
+        Packed artist-space shaft vertices across all glyphs.
+    curve_offsets : ndarray of shape (G + 1,)
+        Curve start/end offsets into ``shaft_points``.
+    vertex_scalars : ndarray of shape (P,)
+        Sampled scalar values at each vertex in data space (may contain non-finite
+        entries).
+    color_default : float
+        Fallback scalar used when neither endpoint of a segment (or no vertex of a
+        glyph) has a finite value.
+    glyph_linewidths : ndarray of shape (G,), optional
+        Per-glyph linewidths when a 2D linewidth field is provided.
+
+    Returns
+    -------
+    tuple
+        ``(shaft_segments, seg_scalars, tip_scalars, seg_linewidths)`` with
+        contiguous shapes ``(M, 2, 2)``, ``(M,)``, ``(G,)``, and either ``(M,)``
+        or ``None``.
+    """
+    points = np.asarray(shaft_points, dtype=float)
+    offsets = np.asarray(curve_offsets, dtype=np.intp)
+    scalars = np.asarray(vertex_scalars, dtype=float)
+    fallback = float(color_default)
+
+    n_curves = max(len(offsets) - 1, 0)
+    has_linewidths = isinstance(glyph_linewidths, np.ndarray)
+    if n_curves == 0 or len(points) == 0:
+        return (
+            np.empty((0, 2, 2), dtype=float),
+            np.empty(0, dtype=float),
+            np.full(n_curves, fallback, dtype=float),
+            np.empty(0, dtype=float) if has_linewidths else None,
+        )
+
+    lengths = np.diff(offsets)
+    non_empty = lengths > 0
+    total_pts = int(offsets[-1])
+    scalars = scalars[:total_pts]
+
+    is_curve_end = np.zeros(total_pts, dtype=bool)
+    if np.any(non_empty):
+        is_curve_end[offsets[1:][non_empty] - 1] = True
+    seg_starts = np.flatnonzero(~is_curve_end)
+
+    n_segments = len(seg_starts)
+    shaft_segments = np.empty((n_segments, 2, 2), dtype=float)
+    if n_segments > 0:
+        shaft_segments[:, 0, :] = points[seg_starts]
+        shaft_segments[:, 1, :] = points[seg_starts + 1]
+
+        s0 = scalars[seg_starts]
+        s1 = scalars[seg_starts + 1]
+        f0 = np.isfinite(s0)
+        f1 = np.isfinite(s1)
+        seg_scalars = np.full(n_segments, fallback, dtype=float)
+        both_finite = f0 & f1
+        only_first = f0 & ~f1
+        only_second = ~f0 & f1
+        seg_scalars[both_finite] = 0.5 * (s0[both_finite] + s1[both_finite])
+        seg_scalars[only_first] = s0[only_first]
+        seg_scalars[only_second] = s1[only_second]
+    else:
+        seg_scalars = np.empty(0, dtype=float)
+
+    tip_scalars = np.full(n_curves, fallback, dtype=float)
+    if np.any(non_empty):
+        non_empty_starts = offsets[:-1][non_empty]
+        non_empty_ends = offsets[1:][non_empty]
+        raw_tips = scalars[non_empty_ends - 1]
+        tip_finite = np.isfinite(raw_tips)
+        if np.all(tip_finite):
+            tip_scalars[non_empty] = raw_tips
+        else:
+            finite_pos = np.where(
+                np.isfinite(scalars),
+                np.arange(total_pts, dtype=np.intp),
+                -1,
+            )
+            last_finite_idx = np.maximum.reduceat(finite_pos, non_empty_starts)
+            has_finite = last_finite_idx >= 0
+            resolved_tips = np.full(len(non_empty_starts), fallback, dtype=float)
+            resolved_tips[has_finite] = scalars[last_finite_idx[has_finite]]
+            tip_scalars[non_empty] = resolved_tips
+
+    if has_linewidths:
+        seg_counts = np.maximum(lengths - 1, 0)
+        seg_linewidths = np.repeat(
+            np.asarray(glyph_linewidths, dtype=float), seg_counts
+        )
+    else:
+        seg_linewidths = None
+
+    return shaft_segments, seg_scalars, tip_scalars, seg_linewidths
+
+
+def _assemble_colored_open_head_segments(
+    *,
+    shaft_segments,
+    seg_scalars,
+    seg_linewidths,
+    tip_scalars,
+    glyph_linewidths,
+    head_segments,
+    source_positions,
+    use_linewidth_field,
+):
+    """Combine per-segment colored shafts with tip-colored 3-vertex open arrowheads."""
+    head_segments = np.asarray(head_segments, dtype=float)
+    source_positions = np.asarray(source_positions, dtype=np.intp)
+    if source_positions.shape != (len(head_segments),):
+        raise ValueError("source_positions must match head_segments")
+
+    if len(head_segments) == 0:
+        line_widths = seg_linewidths if use_linewidth_field else None
+        return list(shaft_segments), seg_scalars, line_widths
+
+    streamlines = list(shaft_segments) + list(head_segments)
+    line_scalars = np.concatenate([seg_scalars, tip_scalars[source_positions]])
+    if use_linewidth_field:
+        gw = np.asarray(glyph_linewidths, dtype=float)[source_positions]
+        line_widths = np.concatenate([seg_linewidths, gw])
+    else:
+        line_widths = None
+    return streamlines, line_scalars, line_widths
+
+
 def _build_open_arrow_segments_batch(
     *,
     transform,
@@ -344,6 +483,8 @@ def _assemble_filled_head_artists(
     edgecolors,
     use_multicolor_lines,
     use_linewidth_field,
+    head_source_count=None,
+    head_linewidths=None,
 ):
     """Build shaft and polygon style payloads for filled-arrow batch rendering.
 
@@ -365,6 +506,12 @@ def _assemble_filled_head_artists(
         Whether a per-shaft line color list should be emitted.
     use_linewidth_field : bool
         Whether a per-shaft line width list should be emitted.
+    head_source_count : int, optional
+        Number of source glyphs indexed by ``polygon_sources``. Defaults to
+        ``len(shafts)``.
+    head_linewidths : sequence or scalar, optional
+        Per-glyph linewidths indexed by ``polygon_sources``. Defaults to
+        ``shaft_linewidths``.
 
     Returns
     -------
@@ -373,7 +520,9 @@ def _assemble_filled_head_artists(
         polygon_edgecolors, polygon_linewidths)``.
     """
 
-    streamlines = list(shafts)
+    streamlines = (
+        shafts if isinstance(shafts, np.ndarray) and shafts.ndim == 3 else list(shafts)
+    )
     if not use_multicolor_lines:
         line_colors = None
     elif isinstance(shaft_colors, np.ndarray):
@@ -394,33 +543,36 @@ def _assemble_filled_head_artists(
     if len(polygon_sources) == 0:
         return streamlines, line_colors, line_widths, [], [], []
 
-    if _is_per_item_color_ndarray(facecolors, len(shafts)):
+    source_count = len(shafts) if head_source_count is None else int(head_source_count)
+    lw_source = shaft_linewidths if head_linewidths is None else head_linewidths
+
+    if _is_per_item_color_ndarray(facecolors, source_count):
         polygon_facecolors = facecolors[polygon_sources]
-    elif _is_per_item_color_list(facecolors, len(shafts)):
+    elif _is_per_item_color_list(facecolors, source_count):
         polygon_facecolors = [
             facecolors[int(source_idx)] for source_idx in polygon_sources
         ]
     else:
         polygon_facecolors = facecolors
 
-    if _is_per_item_color_ndarray(edgecolors, len(shafts)):
+    if _is_per_item_color_ndarray(edgecolors, source_count):
         polygon_edgecolors = edgecolors[polygon_sources]
-    elif _is_per_item_color_list(edgecolors, len(shafts)):
+    elif _is_per_item_color_list(edgecolors, source_count):
         polygon_edgecolors = [
             edgecolors[int(source_idx)] for source_idx in polygon_sources
         ]
     else:
         polygon_edgecolors = edgecolors
 
-    if isinstance(shaft_linewidths, np.ndarray):
+    if isinstance(lw_source, np.ndarray):
         polygon_linewidths = np.maximum(
-            shaft_linewidths[polygon_sources] * 0.5, 0.5
+            lw_source[polygon_sources] * 0.5, 0.5
         )
-    elif np.isscalar(shaft_linewidths):
-        polygon_linewidths = max(float(shaft_linewidths) * 0.5, 0.5)
+    elif np.isscalar(lw_source):
+        polygon_linewidths = max(float(lw_source) * 0.5, 0.5)
     else:
         polygon_linewidths = [
-            max(float(shaft_linewidths[int(source_idx)]) * 0.5, 0.5)
+            max(float(lw_source[int(source_idx)]) * 0.5, 0.5)
             for source_idx in polygon_sources
         ]
     return (
