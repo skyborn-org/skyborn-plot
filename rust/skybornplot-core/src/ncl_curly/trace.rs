@@ -165,6 +165,21 @@ impl CurveValidationConfig {
     }
 }
 
+#[inline(always)]
+fn within_cyclic_step_jump(
+    grid: &GridInfo,
+    cur_x: f64,
+    cur_y: f64,
+    next: &SampleState,
+    max_jump: f64,
+) -> bool {
+    if !grid.cyclic_x {
+        return true;
+    }
+    let jump = fast_hypot(next.display_x - cur_x, next.display_y - cur_y);
+    jump.is_finite() && jump <= max_jump
+}
+
 /// Configuration controlling streamline integration stagnation cutoffs and curve validation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TraceControlConfig {
@@ -172,6 +187,8 @@ pub struct TraceControlConfig {
     pub min_speed_ratio: f64,
     /// Maximum single-step physical vector direction turn in degrees during integration.
     pub max_step_field_turn_deg: f64,
+    /// Whether the horizontal x-axis wraps periodically (`0..360` or open global longitude).
+    pub cyclic_x: bool,
     /// Validation thresholds applied to assembled curves.
     pub validation: CurveValidationConfig,
 }
@@ -181,6 +198,7 @@ impl Default for TraceControlConfig {
         Self {
             min_speed_ratio: DEFAULT_MIN_SPEED_RATIO,
             max_step_field_turn_deg: DEFAULT_MAX_STEP_FIELD_TURN_DEG,
+            cyclic_x: false,
             validation: CurveValidationConfig::default(),
         }
     }
@@ -545,7 +563,15 @@ fn trace_ncl_direction_into(
         ) else {
             break;
         };
-        if !state_within_field_turn(&state, &next_state, min_speed_sq, cos_max_field_turn) {
+        if !state_within_field_turn(&state, &next_state, min_speed_sq, cos_max_field_turn)
+            || !within_cyclic_step_jump(
+                grid,
+                current_display_x,
+                current_display_y,
+                &next_state,
+                (step_px * 4.0).max(1.0),
+            )
+        {
             break;
         }
 
@@ -605,7 +631,15 @@ fn trace_ncl_direction_into(
         ) else {
             break;
         };
-        if !state_within_field_turn(&state, &end_state, min_speed_sq, cos_max_field_turn) {
+        if !state_within_field_turn(&state, &end_state, min_speed_sq, cos_max_field_turn)
+            || !within_cyclic_step_jump(
+                grid,
+                current_display_x,
+                current_display_y,
+                &end_state,
+                (step_px * 4.0).max(actual_step * 4.0).max(1.0),
+            )
+        {
             break;
         }
 
@@ -676,6 +710,7 @@ fn validate_trace_grid_inputs(
     cell_valid: &[bool],
     ny: usize,
     nx: usize,
+    cyclic_x: bool,
 ) -> Result<bool, NclCurlyError> {
     let expected_nodes = ny
         .checked_mul(nx)
@@ -694,13 +729,16 @@ fn validate_trace_grid_inputs(
     if ny < 2 || nx < 2 {
         return Ok(false);
     }
+    let cell_nx = if cyclic_x { nx } else { nx - 1 };
     let expected_cells = (ny - 1)
-        .checked_mul(nx - 1)
+        .checked_mul(cell_nx)
         .ok_or_else(|| NclCurlyError::new("cell_valid dimensions overflow"))?;
     if cell_valid.len() != expected_cells {
-        return Err(NclCurlyError::new(
-            "cell_valid must have shape (ny-1, nx-1)",
-        ));
+        return Err(NclCurlyError::new(if cyclic_x {
+            "cell_valid must have shape (ny-1, nx)"
+        } else {
+            "cell_valid must have shape (ny-1, nx-1)"
+        }));
     }
     Ok(true)
 }
@@ -733,11 +771,11 @@ pub fn trace_ncl_direction_with_config(
     config: TraceControlConfig,
 ) -> Result<Option<TraceDirectionResult>, NclCurlyError> {
     config.validate()?;
-    if !validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx)? {
+    if !validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, config.cyclic_x)? {
         return Ok(None);
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, config.cyclic_x) else {
         return Ok(None);
     };
     let Some(initial_state) = sample_state(&grid, u, v, display_grid, cell_valid, start_x, start_y)
@@ -1548,7 +1586,8 @@ pub fn trace_ncl_glyphs_batch_with_config(
         ));
     }
 
-    let has_cells = validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx)?;
+    let has_cells =
+        validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, config.cyclic_x)?;
     let empty_result = || BatchTraceResult {
         data_points: Vec::new(),
         display_points: Vec::new(),
@@ -1560,7 +1599,7 @@ pub fn trace_ncl_glyphs_batch_with_config(
         return Ok(empty_result());
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, config.cyclic_x) else {
         return Ok(empty_result());
     };
     let viewport_width = viewport_x1 - viewport_x0;

@@ -45,13 +45,17 @@ class _NCLDisplaySampler:
 
     def __init__(self, grid, display_grid):
         self.grid = grid
+        self.cyclic_x = bool(getattr(grid, "cyclic_x", False))
         self.x_origin = float(grid.x_origin)
         self.y_origin = float(grid.y_origin)
         self.dx_safe = max(float(grid.dx), 1e-12)
         self.dy_safe = max(float(grid.dy), 1e-12)
         self.display_grid = np.asarray(display_grid, dtype=float)
         self.cell_valid = np.asarray(
-            _compute_display_cell_valid_native(display_grid=self.display_grid),
+            _compute_display_cell_valid_native(
+                display_grid=self.display_grid,
+                cyclic_x=self.cyclic_x,
+            ),
             dtype=bool,
         )
 
@@ -85,6 +89,7 @@ class _NCLDisplaySampler:
             dy=self.dy_safe,
             points=points,
             include_jacobian=bool(include_jacobian),
+            cyclic_x=self.cyclic_x,
         )
         return (
             np.asarray(display_points, dtype=float),
@@ -101,6 +106,7 @@ class _NCLNativeTraceContext:
         self.v = np.asarray(v, dtype=float)
         self.display_grid = display_sampler.display_grid
         self.cell_valid = display_sampler.cell_valid
+        self.cyclic_x = bool(getattr(grid, "cyclic_x", False))
         self.x_origin = float(grid.x_origin)
         self.y_origin = float(grid.y_origin)
         self.dx = float(grid.dx)

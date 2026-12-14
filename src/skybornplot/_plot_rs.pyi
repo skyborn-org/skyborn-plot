@@ -30,6 +30,7 @@ class nclcurly:
         viewport_y1: float,
         max_steps: int = 512,
         return_display: bool | None = None,
+        cyclic_x: bool = False,
         min_speed_ratio: float = 0.25,
     ) -> NDArray[np.float64] | tuple[NDArray[np.float64], NDArray[np.float64]] | None: ...
 
@@ -42,6 +43,7 @@ class nclcurly:
         dy: float,
         x: float,
         y: float,
+        cyclic_x: bool = False,
     ) -> float | None: ...
 
     @staticmethod
@@ -52,11 +54,13 @@ class nclcurly:
         dx: float,
         dy: float,
         points: ArrayLike,
+        cyclic_x: bool = False,
     ) -> NDArray[np.float64]: ...
 
     @staticmethod
     def compute_display_cell_valid(
         display_grid: ArrayLike,
+        cyclic_x: bool = False,
     ) -> NDArray[np.bool_]: ...
 
     @staticmethod
@@ -69,6 +73,7 @@ class nclcurly:
         dy: float,
         points: ArrayLike,
         include_jacobian: bool | None = None,
+        cyclic_x: bool = False,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None, NDArray[np.bool_]]: ...
 
     @staticmethod
@@ -153,6 +158,7 @@ class nclcurly:
         viewport_y0: float,
         viewport_x1: float,
         viewport_y1: float,
+        cyclic_x: bool = False,
         min_speed_ratio: float = 0.25,
         max_step_turn: float = 36.0,
         max_total_turn: float = 95.0,

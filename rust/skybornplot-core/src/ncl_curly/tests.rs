@@ -22,7 +22,7 @@ fn make_uniform_flow_fixture(
             display_grid.push(dy);
         }
     }
-    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx, false).unwrap();
     (u, v, display_grid, cell_valid)
 }
 
@@ -39,20 +39,24 @@ fn test_sample_grid_field_and_array_parity() {
     field[2 * nx + 3] = f64::NAN;
 
     // Interior point: (1.5, 0.5) => x=1.5*2 + y=0.5*10 = 8.0
-    let s = sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 1.5, 0.5).unwrap();
+    let s = sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 1.5, 0.5, false).unwrap();
     assert!((s.unwrap() - 8.0).abs() < 1e-12);
 
     // Right-top boundary point: (4.0, 3.0) => 4*2 + 3*10 = 38.0
-    let edge = sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 4.0, 3.0).unwrap();
+    let edge = sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 4.0, 3.0, false).unwrap();
     assert!((edge.unwrap() - 38.0).abs() < 1e-12);
 
     // Out of bounds and NaN-touching cell
-    assert!(sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, -0.1, 0.5)
-        .unwrap()
-        .is_none());
-    assert!(sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 2.5, 1.5)
-        .unwrap()
-        .is_none());
+    assert!(
+        sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, -0.1, 0.5, false)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, 2.5, 1.5, false)
+            .unwrap()
+            .is_none()
+    );
 
     // Large batch exercises Rayon parallel path and matches scalar calls
     let mut pts = Vec::with_capacity(2500 * 2);
@@ -61,12 +65,22 @@ fn test_sample_grid_field_and_array_parity() {
         pts.push(-0.2 + t * 4.4);
         pts.push(-0.2 + t * 3.4);
     }
-    let arr = sample_grid_field_array(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, &pts).unwrap();
+    let arr = sample_grid_field_array(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, &pts, false).unwrap();
     assert_eq!(arr.len(), 2500);
     for i in 0..2500 {
-        let expected =
-            sample_grid_field(&field, ny, nx, 0.0, 0.0, 1.0, 1.0, pts[i * 2], pts[i * 2 + 1])
-                .unwrap();
+        let expected = sample_grid_field(
+            &field,
+            ny,
+            nx,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            pts[i * 2],
+            pts[i * 2 + 1],
+            false,
+        )
+        .unwrap();
         match expected {
             Some(val) => assert!((arr[i] - val).abs() < 1e-14),
             None => assert!(arr[i].is_nan()),
@@ -95,7 +109,7 @@ fn test_compute_display_cell_valid_seam_and_nan() {
     // Inject a NaN at (iy=0, ix=0)
     display_grid[0] = f64::NAN;
 
-    let valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+    let valid = compute_display_cell_valid(&display_grid, ny, nx, false).unwrap();
     assert_eq!(valid.len(), (ny - 1) * (nx - 1));
     // (0, 0) touches NaN
     assert!(!valid[0]);
@@ -122,7 +136,7 @@ fn test_sample_display_grid_jacobian_and_parallel() {
             display_grid.push(50.0 - 3.0 * x + 15.0 * y);
         }
     }
-    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx, false).unwrap();
 
     let mut pts = Vec::with_capacity(2200 * 2);
     for i in 0..2200 {
@@ -143,6 +157,7 @@ fn test_sample_display_grid_jacobian_and_parallel() {
         3.0,
         &pts,
         true,
+        false,
     )
     .unwrap();
     assert!(!res.valid[0]);
@@ -594,7 +609,7 @@ fn test_parallel_thresholds_thin_cells_valid_and_arrows() {
             display_grid.push(iy as f64 * 5.0);
         }
     }
-    let valid = compute_display_cell_valid(&display_grid, ny, nx).unwrap();
+    let valid = compute_display_cell_valid(&display_grid, ny, nx, false).unwrap();
     assert_eq!(valid.len(), (ny - 1) * (nx - 1));
     assert!(valid.iter().all(|&v| v));
 
@@ -670,7 +685,7 @@ fn test_bug3_compute_display_cell_valid_anisotropic_and_log_pressure() {
             disp_aniso.push(iy as f64 * 30.0);
         }
     }
-    let valid_aniso = compute_display_cell_valid(&disp_aniso, ny, nx).unwrap();
+    let valid_aniso = compute_display_cell_valid(&disp_aniso, ny, nx, false).unwrap();
     assert_eq!(valid_aniso.len(), (ny - 1) * (nx - 1));
     assert!(
         valid_aniso.iter().all(|&v| v),
@@ -691,7 +706,7 @@ fn test_bug3_compute_display_cell_valid_anisotropic_and_log_pressure() {
             disp_log.push(py);
         }
     }
-    let valid_log = compute_display_cell_valid(&disp_log, ny_p, nx_lat).unwrap();
+    let valid_log = compute_display_cell_valid(&disp_log, ny_p, nx_lat, false).unwrap();
     assert!(
         valid_log.iter().all(|&v| v),
         "log-pressure profile must keep upper levels down to 10 hPa valid"
@@ -709,7 +724,7 @@ fn test_bug3_compute_display_cell_valid_anisotropic_and_log_pressure() {
             disp_log3.push(py);
         }
     }
-    let valid_log3 = compute_display_cell_valid(&disp_log3, ny_37, nx_37).unwrap();
+    let valid_log3 = compute_display_cell_valid(&disp_log3, ny_37, nx_37, false).unwrap();
     assert!(
         valid_log3.iter().all(|&v| v),
         "3-decade log-pressure profile must keep all cells valid"
@@ -724,7 +739,7 @@ fn test_bug3_compute_display_cell_valid_anisotropic_and_log_pressure() {
             disp_wrap.push(py);
         }
     }
-    let valid_wrap = compute_display_cell_valid(&disp_wrap, 3, 3).unwrap();
+    let valid_wrap = compute_display_cell_valid(&disp_wrap, 3, 3, false).unwrap();
     assert_eq!(valid_wrap, vec![true, false, true, false]);
 }
 
@@ -842,11 +857,12 @@ fn test_bug16_grid_and_arrow_parameter_guards() {
         (1.0, -2.0),
     ] {
         assert!(
-            sample_grid_field(&field, 2, 2, 0.0, 0.0, dx, dy, 0.5, 0.5)
+            sample_grid_field(&field, 2, 2, 0.0, 0.0, dx, dy, 0.5, 0.5, false)
                 .unwrap()
                 .is_none()
         );
-        let arr = sample_grid_field_array(&field, 2, 2, 0.0, 0.0, dx, dy, &[0.5, 0.5]).unwrap();
+        let arr =
+            sample_grid_field_array(&field, 2, 2, 0.0, 0.0, dx, dy, &[0.5, 0.5], false).unwrap();
         assert!(arr[0].is_nan());
     }
 
@@ -951,6 +967,188 @@ fn test_p0_4_stipple_linear_row_interp_matches_bilinear_reference() {
     assert!((res.candidate_points[k * 2] - 0.25 * (10.0 + 11.0 + 11.3 + 10.1)).abs() < 1e-14);
     assert!((res.candidate_points[k * 2 + 1] - 0.25 * (10.0 + 10.2 + 11.1 + 11.0)).abs() < 1e-14);
     assert_eq!(res.source_positions[k], 1);
+}
+
+#[test]
+fn test_cyclic_x_sampling_cell_valid_and_polar_ring_trace() {
+    // 1) Scalar field sampling wraps x periodically mod nx while keeping y bounded.
+    let ny = 3;
+    let nx = 4;
+    // x = [0, 10, 20, 30], period = 40
+    let field = vec![
+        10.0, 20.0, 30.0, 40.0, // y=0
+        110.0, 120.0, 130.0, 140.0, // y=1
+        210.0, 220.0, 230.0, 240.0, // y=2
+    ];
+    // At x = 35.0 (halfway between col 3 = 40 and col 0 = 10), y = 0.0 -> 25.0
+    let wrap_val =
+        sample_grid_field(&field, ny, nx, 0.0, 0.0, 10.0, 1.0, 35.0, 0.0, true).unwrap();
+    assert!((wrap_val.unwrap() - 25.0).abs() < 1e-12);
+    // Negative and past-period coordinates wrap identically
+    let neg_val =
+        sample_grid_field(&field, ny, nx, 0.0, 0.0, 10.0, 1.0, -5.0, 0.0, true).unwrap();
+    assert!((neg_val.unwrap() - 25.0).abs() < 1e-12);
+    let arr = sample_grid_field_array(
+        &field,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        10.0,
+        1.0,
+        &[35.0, 0.0, -5.0, 1.0, 45.0, 2.0, 5.0, 2.5],
+        true,
+    )
+    .unwrap();
+    assert!((arr[0] - 25.0).abs() < 1e-12);
+    assert!((arr[1] - 125.0).abs() < 1e-12);
+    assert!((arr[2] - 215.0).abs() < 1e-12);
+    assert!(arr[3].is_nan());
+
+    // 2) Continuous polar ring (36 longitudes x 5 latitudes, open-periodic 0..350):
+    //    compute_display_cell_valid(..., true) keeps ALL (ny-1)*nx cells valid, including wrap col 35->0.
+    let p_ny = 5;
+    let p_nx = 36;
+    let dx_deg = 10.0;
+    let dy_deg = 5.0;
+    let mut u = Vec::with_capacity(p_ny * p_nx);
+    let mut v = Vec::with_capacity(p_ny * p_nx);
+    let mut polar_disp = Vec::with_capacity(p_ny * p_nx * 2);
+    for iy in 0..p_ny {
+        let r = 200.0 - iy as f64 * 25.0; // concentric circles centered at (500, 500)
+        for ix in 0..p_nx {
+            let theta = (ix as f64 * dx_deg).to_radians();
+            u.push(10.0);
+            v.push(0.0);
+            polar_disp.push(500.0 + r * theta.cos());
+            polar_disp.push(500.0 + r * theta.sin());
+        }
+    }
+    let polar_valid = compute_display_cell_valid(&polar_disp, p_ny, p_nx, true).unwrap();
+    assert_eq!(polar_valid.len(), (p_ny - 1) * p_nx);
+    assert!(
+        polar_valid.iter().all(|&ok| ok),
+        "continuous polar ring must mark all cells including wrap seam valid"
+    );
+
+    // Sample display grid inside wrap cell (x=355, y=10)
+    let sampled = sample_display_grid(
+        &polar_disp,
+        p_ny,
+        p_nx,
+        &polar_valid,
+        0.0,
+        0.0,
+        dx_deg,
+        dy_deg,
+        &[355.0, 10.0],
+        true,
+        true,
+    )
+    .unwrap();
+    assert!(sampled.valid[0]);
+    assert!(sampled.jacobians.is_some());
+
+    // Trace a glyph centered right on the wrap boundary x=358 deg; it must cross 360 -> 0 cleanly.
+    let traced = trace_ncl_glyphs_batch_with_config(
+        &u,
+        &v,
+        &polar_disp,
+        &polar_valid,
+        p_ny,
+        p_nx,
+        0.0,
+        0.0,
+        dx_deg,
+        dy_deg,
+        &[358.0, 10.0],
+        &[40.0],
+        TraceAnchor::Center,
+        3.0,
+        10.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        super::TraceControlConfig {
+            cyclic_x: true,
+            ..super::TraceControlConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(traced.valid_indices, vec![0]);
+    let n_pts = traced.curve_offsets[1];
+    assert!(n_pts >= 4);
+    let min_x = traced.data_points[..n_pts * 2]
+        .iter()
+        .step_by(2)
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let max_x = traced.data_points[..n_pts * 2]
+        .iter()
+        .step_by(2)
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(min_x < 360.0 && max_x > 360.0);
+
+    // 3) Split-seam Cartesian display grid (0..350 mapped linearly to x=0..3500):
+    //    wrap column nx-1 -> 0 must fail SEAM_RATIO_LIMIT with cell_valid == false.
+    let mut split_disp = Vec::with_capacity(p_ny * p_nx * 2);
+    for iy in 0..p_ny {
+        for ix in 0..p_nx {
+            split_disp.push(ix as f64 * 20.0);
+            split_disp.push(iy as f64 * 20.0);
+        }
+    }
+    let split_valid = compute_display_cell_valid(&split_disp, p_ny, p_nx, true).unwrap();
+    for iy in 0..(p_ny - 1) {
+        for ix in 0..(p_nx - 1) {
+            assert!(split_valid[iy * p_nx + ix]);
+        }
+        assert!(
+            !split_valid[iy * p_nx + (p_nx - 1)],
+            "split-seam wrap cell must be invalid"
+        );
+    }
+
+    // 4) Step display-distance jump guard across wrap even if cell_valid is forced true.
+    let forced_valid = vec![true; (p_ny - 1) * p_nx];
+    let guarded = trace_ncl_direction_with_config(
+        &u,
+        &v,
+        &split_disp,
+        &forced_valid,
+        p_ny,
+        p_nx,
+        0.0,
+        0.0,
+        dx_deg,
+        dy_deg,
+        348.0,
+        10.0,
+        80.0,
+        1.0,
+        3.0,
+        10.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        128,
+        true,
+        super::TraceControlConfig {
+            cyclic_x: true,
+            ..super::TraceControlConfig::default()
+        },
+    )
+    .unwrap();
+    if let Some(res) = guarded {
+        let disp = res.display_curve.unwrap();
+        for w in disp.chunks_exact(2).collect::<Vec<_>>().windows(2) {
+            let jump = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+            assert!(jump <= 12.0, "wrap jump guard failed: jump={jump}");
+        }
+    }
 }
 
 #[test]

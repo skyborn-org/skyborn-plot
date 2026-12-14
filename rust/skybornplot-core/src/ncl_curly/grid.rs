@@ -14,6 +14,7 @@ const SEAM_VIEWPORT_FRAC_SQ: f64 = 0.15 * 0.15;
 pub(super) struct GridInfo {
     pub(super) nx: usize,
     pub(super) ny: usize,
+    pub(super) cyclic_x: bool,
     x_origin: f64,
     y_origin: f64,
     inv_dx: f64,
@@ -33,6 +34,7 @@ impl GridInfo {
         y_origin: f64,
         dx: f64,
         dy: f64,
+        cyclic_x: bool,
     ) -> Option<Self> {
         if !x_origin.is_finite()
             || !y_origin.is_finite()
@@ -53,6 +55,7 @@ impl GridInfo {
         Some(Self {
             nx,
             ny,
+            cyclic_x,
             x_origin,
             y_origin,
             inv_dx,
@@ -65,10 +68,71 @@ impl GridInfo {
     }
 
     #[inline]
-    pub(super) fn contains_data(&self, x: f64, y: f64) -> bool {
+    pub(super) fn cell_nx(&self) -> usize {
+        if self.cyclic_x {
+            self.nx
+        } else {
+            self.nx.saturating_sub(1)
+        }
+    }
+
+    #[inline]
+    pub(super) fn resolve_cell_x(
+        &self,
+        x: f64,
+        clamp_last_node: bool,
+    ) -> Option<(usize, usize, f64)> {
+        if self.nx == 0 || !x.is_finite() {
+            return None;
+        }
         let xi = (x - self.x_origin) * self.inv_dx;
+        if !xi.is_finite() {
+            return None;
+        }
+        if self.cyclic_x {
+            if self.nx == 1 {
+                return Some((0, 0, 0.0));
+            }
+            let n = self.nx as f64;
+            let mut wrapped = xi.rem_euclid(n);
+            if wrapped >= n {
+                wrapped = 0.0;
+            }
+            let ix = (wrapped.floor() as usize).min(self.nx - 1);
+            let ix_next = if ix + 1 == self.nx { 0 } else { ix + 1 };
+            let sx = wrapped - ix as f64;
+            Some((ix, ix_next, sx))
+        } else {
+            if !(0.0 <= xi && xi <= self.max_x_index) {
+                return None;
+            }
+            if self.nx == 1 {
+                return Some((0, 0, 0.0));
+            }
+            if clamp_last_node {
+                let ix = xi as usize;
+                let ix_next = if ix >= self.nx - 1 { ix } else { ix + 1 };
+                let sx = xi - ix as f64;
+                Some((ix, ix_next, sx))
+            } else {
+                let ix = xi.max(0.0).min(self.max_cell_x).floor() as usize;
+                Some((ix, ix + 1, xi - ix as f64))
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn contains_data(&self, x: f64, y: f64) -> bool {
         let yi = (y - self.y_origin) * self.inv_dy;
-        0.0 <= xi && xi <= self.max_x_index && 0.0 <= yi && yi <= self.max_y_index
+        if !(0.0 <= yi && yi <= self.max_y_index) {
+            return false;
+        }
+        if self.cyclic_x {
+            x.is_finite()
+        } else {
+            let xi = (x - self.x_origin) * self.inv_dx;
+            0.0 <= xi && xi <= self.max_x_index
+        }
     }
 }
 
@@ -99,28 +163,28 @@ pub(super) fn sample_state(
         return None;
     }
 
-    let xi = (x - grid.x_origin) * grid.inv_dx;
+    let (ix, ix_next, sx) = grid.resolve_cell_x(x, false)?;
     let yi = (y - grid.y_origin) * grid.inv_dy;
-    if !(0.0 <= xi && xi <= grid.max_x_index && 0.0 <= yi && yi <= grid.max_y_index) {
+    if !(0.0 <= yi && yi <= grid.max_y_index) {
         return None;
     }
 
-    let ix = xi.max(0.0).min(grid.max_cell_x).floor() as usize;
     let iy = yi.max(0.0).min(grid.max_cell_y).floor() as usize;
-    if !cell_valid[iy * (grid.nx - 1) + ix] {
+    if !cell_valid[iy * grid.cell_nx() + ix] {
         return None;
     }
 
-    let sx = xi - ix as f64;
     let sy = yi - iy as f64;
     let one_minus_sx = 1.0 - sx;
     let one_minus_sy = 1.0 - sy;
     let nx = grid.nx;
 
-    let idx00 = iy * nx + ix;
-    let idx01 = idx00 + 1;
-    let idx10 = idx00 + nx;
-    let idx11 = idx10 + 1;
+    let row0 = iy * nx;
+    let row1 = row0 + nx;
+    let idx00 = row0 + ix;
+    let idx01 = row0 + ix_next;
+    let idx10 = row1 + ix;
+    let idx11 = row1 + ix_next;
 
     let u00 = u_data[idx00];
     let u01 = u_data[idx01];
@@ -199,18 +263,15 @@ fn sample_scalar_field(grid: &GridInfo, field_data: &[f64], x: f64, y: f64) -> O
         return None;
     }
 
-    let xi = (x - grid.x_origin) * grid.inv_dx;
+    let (ix, ix_next, sx) = grid.resolve_cell_x(x, true)?;
     let yi = (y - grid.y_origin) * grid.inv_dy;
-    if !(0.0 <= xi && xi <= grid.max_x_index && 0.0 <= yi && yi <= grid.max_y_index) {
+    if !(0.0 <= yi && yi <= grid.max_y_index) {
         return None;
     }
 
-    let ix = xi as usize;
     let iy = yi as usize;
-    let ix_next = if ix == grid.nx - 1 { ix } else { ix + 1 };
     let iy_next = if iy == grid.ny - 1 { iy } else { iy + 1 };
 
-    let sx = xi - ix as f64;
     let sy = yi - iy as f64;
 
     let a00 = field_data[iy * grid.nx + ix];
@@ -238,6 +299,7 @@ pub fn sample_grid_field(
     dy: f64,
     x: f64,
     y: f64,
+    cyclic_x: bool,
 ) -> Result<Option<f64>, NclCurlyError> {
     let expected = ny
         .checked_mul(nx)
@@ -245,7 +307,7 @@ pub fn sample_grid_field(
     if field.len() != expected {
         return Err(NclCurlyError::new("field shape does not match (ny, nx)"));
     }
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, cyclic_x) else {
         return Ok(None);
     };
     Ok(sample_scalar_field(&grid, field, x, y))
@@ -264,6 +326,7 @@ pub fn sample_grid_field_array(
     dx: f64,
     dy: f64,
     points: &[f64],
+    cyclic_x: bool,
 ) -> Result<Vec<f64>, NclCurlyError> {
     let expected = ny
         .checked_mul(nx)
@@ -281,7 +344,7 @@ pub fn sample_grid_field_array(
         return Ok(output);
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, cyclic_x) else {
         return Ok(output);
     };
     if point_count >= PARALLEL_SAMPLE_THRESHOLD {
@@ -348,64 +411,48 @@ fn edge_dot_nonpositive(dx: f64, dy: f64, adx: f64, ady: f64) -> bool {
     (dx / s1) * (adx / s2) + (dy / s1) * (ady / s2) <= 0.0
 }
 
-#[cold]
+#[inline]
 #[allow(clippy::too_many_arguments)]
-fn is_horizontal_seam_edge(
+fn update_adj_edge_stats(
     display_grid: &[f64],
-    nx: usize,
-    iy: usize,
-    ix: usize,
+    i0_node: usize,
+    i1_node: usize,
+    dx: f64,
+    dy: f64,
+    has_adj: &mut bool,
+    reversed: &mut bool,
+    max_adj_sq: &mut f64,
+) {
+    let i0 = i0_node * 2;
+    let i1 = i1_node * 2;
+    let adx = display_grid[i1] - display_grid[i0];
+    let ady = display_grid[i1 + 1] - display_grid[i0 + 1];
+    if adx.is_finite() && ady.is_finite() {
+        let adj_sq = adx * adx + ady * ady;
+        if adj_sq > 1e-18 {
+            *has_adj = true;
+            if edge_dot_nonpositive(dx, dy, adx, ady) {
+                *reversed = true;
+            }
+            if adj_sq > *max_adj_sq {
+                *max_adj_sq = adj_sq;
+            }
+        }
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn finalize_seam_edge(
     dx: f64,
     dy: f64,
     len_sq: f64,
     inv_span_x: f64,
     inv_span_y: f64,
+    has_adj: bool,
+    reversed: bool,
+    max_adj_sq: f64,
 ) -> bool {
-    if !dx.is_finite() || !dy.is_finite() {
-        return true;
-    }
-    let row_base = iy * nx;
-    let mut has_adj = false;
-    let mut reversed = false;
-    let mut max_adj_sq = 0.0_f64;
-
-    if ix > 0 {
-        let i0 = (row_base + ix - 1) * 2;
-        let i1 = (row_base + ix) * 2;
-        let adx = display_grid[i1] - display_grid[i0];
-        let ady = display_grid[i1 + 1] - display_grid[i0 + 1];
-        if adx.is_finite() && ady.is_finite() {
-            let adj_sq = adx * adx + ady * ady;
-            if adj_sq > 1e-18 {
-                has_adj = true;
-                if edge_dot_nonpositive(dx, dy, adx, ady) {
-                    reversed = true;
-                }
-                if adj_sq > max_adj_sq {
-                    max_adj_sq = adj_sq;
-                }
-            }
-        }
-    }
-    if ix + 1 < nx - 1 {
-        let i0 = (row_base + ix + 1) * 2;
-        let i1 = (row_base + ix + 2) * 2;
-        let adx = display_grid[i1] - display_grid[i0];
-        let ady = display_grid[i1 + 1] - display_grid[i0 + 1];
-        if adx.is_finite() && ady.is_finite() {
-            let adj_sq = adx * adx + ady * ady;
-            if adj_sq > 1e-18 {
-                has_adj = true;
-                if edge_dot_nonpositive(dx, dy, adx, ady) {
-                    reversed = true;
-                }
-                if adj_sq > max_adj_sq {
-                    max_adj_sq = adj_sq;
-                }
-            }
-        }
-    }
-
     if reversed {
         return true;
     }
@@ -422,6 +469,61 @@ fn is_horizontal_seam_edge(
     } else {
         true
     }
+}
+
+#[cold]
+#[allow(clippy::too_many_arguments)]
+fn is_horizontal_seam_edge(
+    display_grid: &[f64],
+    nx: usize,
+    iy: usize,
+    ix: usize,
+    dx: f64,
+    dy: f64,
+    len_sq: f64,
+    inv_span_x: f64,
+    inv_span_y: f64,
+    cyclic_x: bool,
+) -> bool {
+    if !dx.is_finite() || !dy.is_finite() {
+        return true;
+    }
+    let row_base = iy * nx;
+    let mut has_adj = false;
+    let mut reversed = false;
+    let mut max_adj_sq = 0.0_f64;
+
+    if (cyclic_x && nx > 2) || ix > 0 {
+        let prev_ix = if ix > 0 { ix - 1 } else { nx - 1 };
+        update_adj_edge_stats(
+            display_grid,
+            row_base + prev_ix,
+            row_base + ix,
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_sq,
+        );
+    }
+    if (cyclic_x && nx > 2) || ix + 1 < nx - 1 {
+        let next_ix = if ix + 1 < nx { ix + 1 } else { 0 };
+        let next_ix2 = if next_ix + 1 < nx { next_ix + 1 } else { 0 };
+        update_adj_edge_stats(
+            display_grid,
+            row_base + next_ix,
+            row_base + next_ix2,
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_sq,
+        );
+    }
+
+    finalize_seam_edge(
+        dx, dy, len_sq, inv_span_x, inv_span_y, has_adj, reversed, max_adj_sq,
+    )
 }
 
 #[cold]
@@ -446,58 +548,33 @@ fn is_vertical_seam_edge(
     let mut max_adj_sq = 0.0_f64;
 
     if iy > 0 {
-        let i0 = ((iy - 1) * nx + ix) * 2;
-        let i1 = (iy * nx + ix) * 2;
-        let adx = display_grid[i1] - display_grid[i0];
-        let ady = display_grid[i1 + 1] - display_grid[i0 + 1];
-        if adx.is_finite() && ady.is_finite() {
-            let adj_sq = adx * adx + ady * ady;
-            if adj_sq > 1e-18 {
-                has_adj = true;
-                if edge_dot_nonpositive(dx, dy, adx, ady) {
-                    reversed = true;
-                }
-                if adj_sq > max_adj_sq {
-                    max_adj_sq = adj_sq;
-                }
-            }
-        }
+        update_adj_edge_stats(
+            display_grid,
+            (iy - 1) * nx + ix,
+            iy * nx + ix,
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_sq,
+        );
     }
     if iy + 1 < ny - 1 {
-        let i0 = ((iy + 1) * nx + ix) * 2;
-        let i1 = ((iy + 2) * nx + ix) * 2;
-        let adx = display_grid[i1] - display_grid[i0];
-        let ady = display_grid[i1 + 1] - display_grid[i0 + 1];
-        if adx.is_finite() && ady.is_finite() {
-            let adj_sq = adx * adx + ady * ady;
-            if adj_sq > 1e-18 {
-                has_adj = true;
-                if edge_dot_nonpositive(dx, dy, adx, ady) {
-                    reversed = true;
-                }
-                if adj_sq > max_adj_sq {
-                    max_adj_sq = adj_sq;
-                }
-            }
-        }
+        update_adj_edge_stats(
+            display_grid,
+            (iy + 1) * nx + ix,
+            (iy + 2) * nx + ix,
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_sq,
+        );
     }
 
-    if reversed {
-        return true;
-    }
-
-    let fx = dx * inv_span_x;
-    let fy = dy * inv_span_y;
-    let vp_frac_sq = fx * fx + fy * fy;
-    let exceeds_vp = !vp_frac_sq.is_finite() || vp_frac_sq > SEAM_VIEWPORT_FRAC_SQ;
-    if !exceeds_vp {
-        return false;
-    }
-    if has_adj {
-        !len_sq.is_finite() || len_sq > SEAM_RATIO_LIMIT_SQ * max_adj_sq
-    } else {
-        true
-    }
+    finalize_seam_edge(
+        dx, dy, len_sq, inv_span_x, inv_span_y, has_adj, reversed, max_adj_sq,
+    )
 }
 
 struct EdgeChunkStats {
@@ -509,10 +586,18 @@ struct EdgeChunkStats {
     max_y: f64,
 }
 
-fn collect_edge_chunk(display_grid: &[f64], ny: usize, nx: usize, y_start: usize, y_end: usize) -> EdgeChunkStats {
+fn collect_edge_chunk(
+    display_grid: &[f64],
+    ny: usize,
+    nx: usize,
+    y_start: usize,
+    y_end: usize,
+    cyclic_x: bool,
+) -> EdgeChunkStats {
     let rows = y_end - y_start;
     let v_rows = y_end.min(ny - 1).saturating_sub(y_start);
-    let mut h_sq = Vec::with_capacity(rows * (nx - 1));
+    let h_per_row = if cyclic_x { nx } else { nx - 1 };
+    let mut h_sq = Vec::with_capacity(rows * h_per_row);
     let mut v_sq = Vec::with_capacity(v_rows * nx);
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -522,9 +607,12 @@ fn collect_edge_chunk(display_grid: &[f64], ny: usize, nx: usize, y_start: usize
     for iy in y_start..y_end {
         let row_offset = iy * nx * 2;
         let row = &display_grid[row_offset..row_offset + nx * 2];
-        let mut prev_x = row[0];
-        let mut prev_y = row[1];
-        let mut prev_fin = prev_x.is_finite() && prev_y.is_finite();
+        let first_x = row[0];
+        let first_y = row[1];
+        let first_fin = first_x.is_finite() && first_y.is_finite();
+        let mut prev_x = first_x;
+        let mut prev_y = first_y;
+        let mut prev_fin = first_fin;
         if prev_fin {
             if prev_x < min_x {
                 min_x = prev_x;
@@ -569,6 +657,14 @@ fn collect_edge_chunk(display_grid: &[f64], ny: usize, nx: usize, y_start: usize
             prev_y = cy;
             prev_fin = cur_fin;
         }
+        if cyclic_x && prev_fin && first_fin {
+            let dx = first_x - prev_x;
+            let dy = first_y - prev_y;
+            let sq = dx * dx + dy * dy;
+            if sq.is_finite() && sq > 1e-18 {
+                h_sq.push(sq);
+            }
+        }
 
         if iy + 1 < ny {
             let next_offset = (iy + 1) * nx * 2;
@@ -598,8 +694,10 @@ fn collect_edge_chunk(display_grid: &[f64], ny: usize, nx: usize, y_start: usize
     }
 }
 
-/// Compute per-cell validity mask `(ny - 1, nx - 1)` for a mapped display grid `(ny, nx, 2)`.
+/// Compute per-cell validity mask `(ny - 1, cell_nx)` for a mapped display grid `(ny, nx, 2)`.
 ///
+/// When `cyclic_x` is `false`, `cell_nx = nx - 1`; when `cyclic_x` is `true`, `cell_nx = nx`
+/// (including the wrap cell connecting column `nx - 1` back to column `0`).
 /// A cell is valid when all four corner coordinates are finite and none of its horizontal
 /// or vertical edges constitutes a projection seam jump. Horizontal and vertical edge
 /// baselines are computed separately so anisotropic grids and log-pressure vertical
@@ -608,6 +706,7 @@ pub fn compute_display_cell_valid(
     display_grid: &[f64],
     ny: usize,
     nx: usize,
+    cyclic_x: bool,
 ) -> Result<Vec<bool>, NclCurlyError> {
     if ny < 2 || nx < 2 {
         return Err(NclCurlyError::new(
@@ -622,7 +721,7 @@ pub fn compute_display_cell_valid(
         return Err(NclCurlyError::new("display_grid must have shape (ny, nx, 2)"));
     }
 
-    let cell_nx = nx - 1;
+    let cell_nx = if cyclic_x { nx } else { nx - 1 };
     let cell_ny = ny - 1;
     let total_cells = cell_ny * cell_nx;
     let use_parallel = total_cells >= PARALLEL_CELL_VALID_THRESHOLD;
@@ -635,7 +734,7 @@ pub fn compute_display_cell_valid(
             .map(|chunk_idx| {
                 let y_start = chunk_idx * ROW_CHUNK;
                 let y_end = (y_start + ROW_CHUNK).min(ny);
-                collect_edge_chunk(display_grid, ny, nx, y_start, y_end)
+                collect_edge_chunk(display_grid, ny, nx, y_start, y_end, cyclic_x)
             })
             .collect();
 
@@ -678,7 +777,7 @@ pub fn compute_display_cell_valid(
         );
         (h_lim, v_lim, min_x, max_x, min_y, max_y)
     } else {
-        let mut stats = collect_edge_chunk(display_grid, ny, nx, 0, ny);
+        let mut stats = collect_edge_chunk(display_grid, ny, nx, 0, ny, cyclic_x);
         let h_lim = lower_half_median_limit_sq(&mut stats.h_sq);
         let v_lim = lower_half_median_limit_sq(&mut stats.v_sq);
         (
@@ -720,10 +819,11 @@ pub fn compute_display_cell_valid(
             p00x.is_finite() && p00y.is_finite() && p10x.is_finite() && p10y.is_finite();
 
         for (ix, out_flag) in row_out.iter_mut().enumerate() {
-            let p01x = top_row[(ix + 1) * 2];
-            let p01y = top_row[(ix + 1) * 2 + 1];
-            let p11x = bot_row[(ix + 1) * 2];
-            let p11y = bot_row[(ix + 1) * 2 + 1];
+            let ix_next = if cyclic_x && ix + 1 == nx { 0 } else { ix + 1 };
+            let p01x = top_row[ix_next * 2];
+            let p01y = top_row[ix_next * 2 + 1];
+            let p11x = bot_row[ix_next * 2];
+            let p11y = bot_row[ix_next * 2 + 1];
             let right_fin =
                 p01x.is_finite() && p01y.is_finite() && p11x.is_finite() && p11y.is_finite();
 
@@ -764,6 +864,7 @@ pub fn compute_display_cell_valid(
                             top_sq,
                             inv_span_x,
                             inv_span_y,
+                            cyclic_x,
                         ))
                         || ((!bot_sq.is_finite() || bot_sq > h_lim_sq)
                             && is_horizontal_seam_edge(
@@ -776,6 +877,7 @@ pub fn compute_display_cell_valid(
                                 bot_sq,
                                 inv_span_x,
                                 inv_span_y,
+                                cyclic_x,
                             ))
                         || ((!left_sq.is_finite() || left_sq > v_lim_sq)
                             && is_vertical_seam_edge(
@@ -796,7 +898,7 @@ pub fn compute_display_cell_valid(
                                 ny,
                                 nx,
                                 iy,
-                                ix + 1,
+                                ix_next,
                                 right_dx,
                                 right_dy,
                                 right_sq,
@@ -838,26 +940,26 @@ fn sample_display_point(
     point_y: f64,
     include_jacobian: bool,
 ) -> Option<(f64, f64, [f64; 4])> {
-    let xi = (point_x - grid.x_origin) * grid.inv_dx;
+    let (ix, ix_next, sx) = grid.resolve_cell_x(point_x, false)?;
     let yi = (point_y - grid.y_origin) * grid.inv_dy;
-    if !(0.0 <= xi && xi <= grid.max_x_index && 0.0 <= yi && yi <= grid.max_y_index) {
+    if !(0.0 <= yi && yi <= grid.max_y_index) {
         return None;
     }
 
-    let ix = xi.max(0.0).min(grid.max_cell_x).floor() as usize;
     let iy = yi.max(0.0).min(grid.max_cell_y).floor() as usize;
-    if !cell_valid[iy * (grid.nx - 1) + ix] {
+    if !cell_valid[iy * grid.cell_nx() + ix] {
         return None;
     }
 
-    let sx = xi - ix as f64;
     let sy = yi - iy as f64;
     let one_minus_sx = 1.0 - sx;
     let one_minus_sy = 1.0 - sy;
-    let idx00 = (iy * grid.nx + ix) * 2;
-    let idx01 = (iy * grid.nx + ix + 1) * 2;
-    let idx10 = ((iy + 1) * grid.nx + ix) * 2;
-    let idx11 = ((iy + 1) * grid.nx + ix + 1) * 2;
+    let row0 = iy * grid.nx;
+    let row1 = row0 + grid.nx;
+    let idx00 = (row0 + ix) * 2;
+    let idx01 = (row0 + ix_next) * 2;
+    let idx10 = (row1 + ix) * 2;
+    let idx11 = (row1 + ix_next) * 2;
 
     let p00x = display[idx00];
     let p00y = display[idx00 + 1];
@@ -912,6 +1014,7 @@ pub fn sample_display_grid(
     dy: f64,
     points: &[f64],
     include_jacobian: bool,
+    cyclic_x: bool,
 ) -> Result<SampleDisplayGridResult, NclCurlyError> {
     if ny == 0 || nx == 0 {
         return Err(NclCurlyError::new("display_grid must have non-zero shape"));
@@ -923,13 +1026,16 @@ pub fn sample_display_grid(
     if display_grid.len() != expected_display {
         return Err(NclCurlyError::new("display_grid must have shape (ny, nx, 2)"));
     }
+    let cell_nx = if cyclic_x { nx } else { nx - 1 };
     let expected_cells = (ny - 1)
-        .checked_mul(nx - 1)
+        .checked_mul(cell_nx)
         .ok_or_else(|| NclCurlyError::new("cell_valid dimensions overflow"))?;
     if cell_valid.len() != expected_cells {
-        return Err(NclCurlyError::new(
-            "cell_valid must have shape (ny-1, nx-1)",
-        ));
+        return Err(NclCurlyError::new(if cyclic_x {
+            "cell_valid must have shape (ny-1, nx)"
+        } else {
+            "cell_valid must have shape (ny-1, nx-1)"
+        }));
     }
     if points.len() % 2 != 0 {
         return Err(NclCurlyError::new("points must have shape (N, 2) or (2,)"));
@@ -952,7 +1058,7 @@ pub fn sample_display_grid(
         });
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, cyclic_x) else {
         return Ok(SampleDisplayGridResult {
             display_points,
             jacobians,
