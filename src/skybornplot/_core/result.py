@@ -39,6 +39,8 @@ class CurlyVectorPlotSet:
         length_scale: Any = None,
         rasterized: bool | None = None,
         max_magnitude: Any = _UNSET,
+        min_magnitude: float | None = None,
+        zero_field_text: Any = None,
     ) -> None:
         self.lines = lines
         self.arrows = tuple(arrows) if arrows is not None else ()
@@ -64,6 +66,10 @@ class CurlyVectorPlotSet:
         self.length_scale = length_scale
         self.ref_length_fraction = resolution
         self.rasterized = rasterized
+        self.min_magnitude = (
+            None if min_magnitude is None else float(min_magnitude)
+        )
+        self.zero_field_text = zero_field_text
 
         if max_magnitude is _UNSET:
             self.max_magnitude = (
@@ -88,6 +94,11 @@ class CurlyVectorPlotSet:
                     artist.remove()
                 except (ValueError, NotImplementedError):
                     pass
+        if self.zero_field_text is not None and hasattr(self.zero_field_text, "remove"):
+            try:
+                self.zero_field_text.remove()
+            except (ValueError, NotImplementedError):
+                pass
 
     def get_scale_factor(self) -> float:
         return self.scale_factor

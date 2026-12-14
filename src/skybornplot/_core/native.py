@@ -70,6 +70,7 @@ def _native_field_array(field):
 
 
 def _call_native_sample_grid_field(native_sampler, grid, field, xd, yd):
+    cyclic_x = bool(getattr(grid, "cyclic_x", False))
     if native_sampler is _rs_sample_grid_field:
         return _rs_sample_grid_field(
             _native_field_array(field),
@@ -79,17 +80,21 @@ def _call_native_sample_grid_field(native_sampler, grid, field, xd, yd):
             float(grid.dy),
             float(xd),
             float(yd),
+            cyclic_x,
         )
 
-    value = native_sampler(
-        field=_native_field_array(field),
-        x_origin=float(grid.x_origin),
-        y_origin=float(grid.y_origin),
-        dx=float(grid.dx),
-        dy=float(grid.dy),
-        x=float(xd),
-        y=float(yd),
-    )
+    kwargs = {
+        "field": _native_field_array(field),
+        "x_origin": float(grid.x_origin),
+        "y_origin": float(grid.y_origin),
+        "dx": float(grid.dx),
+        "dy": float(grid.dy),
+        "x": float(xd),
+        "y": float(yd),
+    }
+    if cyclic_x:
+        kwargs["cyclic_x"] = True
+    value = native_sampler(**kwargs)
     if value is None:
         return None
 
@@ -104,6 +109,7 @@ def _call_native_sample_grid_field_array(
     points,
     expected_shape,
 ):
+    cyclic_x = bool(getattr(grid, "cyclic_x", False))
     if native_sampler is _rs_sample_grid_field_array:
         sampled = _rs_sample_grid_field_array(
             _native_field_array(field),
@@ -112,19 +118,23 @@ def _call_native_sample_grid_field_array(
             float(grid.dx),
             float(grid.dy),
             _as_f64(points),
+            cyclic_x,
         )
         if sampled.shape != tuple(expected_shape):
             return None
         return sampled
 
-    sampled = native_sampler(
-        field=_native_field_array(field),
-        x_origin=float(grid.x_origin),
-        y_origin=float(grid.y_origin),
-        dx=float(grid.dx),
-        dy=float(grid.dy),
-        points=np.asarray(points, dtype=float),
-    )
+    kwargs = {
+        "field": _native_field_array(field),
+        "x_origin": float(grid.x_origin),
+        "y_origin": float(grid.y_origin),
+        "dx": float(grid.dx),
+        "dy": float(grid.dy),
+        "points": np.asarray(points, dtype=float),
+    }
+    if cyclic_x:
+        kwargs["cyclic_x"] = True
+    sampled = native_sampler(**kwargs)
     if sampled is None:
         return None
 
@@ -292,6 +302,7 @@ def _call_native_trace_ncl_direction(
 
     if native_tracer is _rs_trace_ncl_direction:
         max_steps = _trace_step_budget(max_length_px)
+        cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
         curve = _rs_trace_ncl_direction(
             native_trace_context.u,
             native_trace_context.v,
@@ -312,6 +323,8 @@ def _call_native_trace_ncl_direction(
             native_trace_context.viewport_x1,
             native_trace_context.viewport_y1,
             max_steps,
+            False,
+            cyclic_x,
         )
         if curve is None:
             return None
@@ -358,7 +371,7 @@ def _trace_kwargs(
     step_px,
     speed_scale,
 ):
-    return {
+    kwargs = {
         "u": native_trace_context.u,
         "v": native_trace_context.v,
         "display_grid": native_trace_context.display_grid,
@@ -379,6 +392,9 @@ def _trace_kwargs(
         "viewport_y1": native_trace_context.viewport_y1,
         "max_steps": _trace_step_budget(max_length_px),
     }
+    if bool(getattr(native_trace_context, "cyclic_x", False)):
+        kwargs["cyclic_x"] = True
+    return kwargs
 
 
 def _call_native_trace_ncl_direction_with_display(
@@ -395,6 +411,7 @@ def _call_native_trace_ncl_direction_with_display(
 
     if native_tracer is _rs_trace_ncl_direction:
         max_steps = _trace_step_budget(max_length_px)
+        cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
         traced = _rs_trace_ncl_direction(
             native_trace_context.u,
             native_trace_context.v,
@@ -416,6 +433,7 @@ def _call_native_trace_ncl_direction_with_display(
             native_trace_context.viewport_y1,
             max_steps,
             True,
+            cyclic_x,
         )
         if traced is None:
             return None
@@ -525,6 +543,7 @@ def _call_native_trace_ncl_glyphs_batch(
                 )
             return [], [], []
 
+        cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
         data_points, display_points, curve_offsets, valid_indices, truncated_count = (
             _rs_trace_ncl_glyphs_batch(
                 native_trace_context.u,
@@ -544,6 +563,7 @@ def _call_native_trace_ncl_glyphs_batch(
                 native_trace_context.viewport_y0,
                 native_trace_context.viewport_x1,
                 native_trace_context.viewport_y1,
+                cyclic_x,
             )
         )
 
@@ -586,26 +606,30 @@ def _call_native_trace_ncl_glyphs_batch(
         return [], [], []
 
     lengths_arr = np.asarray(target_lengths_px, dtype=float)
+    cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
+    batch_kwargs = {
+        "u": native_trace_context.u,
+        "v": native_trace_context.v,
+        "display_grid": native_trace_context.display_grid,
+        "cell_valid": native_trace_context.cell_valid,
+        "x_origin": native_trace_context.x_origin,
+        "y_origin": native_trace_context.y_origin,
+        "dx": native_trace_context.dx,
+        "dy": native_trace_context.dy,
+        "centers": centers_arr,
+        "target_lengths_px": lengths_arr,
+        "anchor": str(anchor),
+        "step_px": float(step_px),
+        "speed_scale": float(speed_scale),
+        "viewport_x0": native_trace_context.viewport_x0,
+        "viewport_y0": native_trace_context.viewport_y0,
+        "viewport_x1": native_trace_context.viewport_x1,
+        "viewport_y1": native_trace_context.viewport_y1,
+    }
+    if cyclic_x:
+        batch_kwargs["cyclic_x"] = True
     data_points, display_points, curve_offsets, valid_indices, truncated_count = (
-        native_batch_tracer(
-            u=native_trace_context.u,
-            v=native_trace_context.v,
-            display_grid=native_trace_context.display_grid,
-            cell_valid=native_trace_context.cell_valid,
-            x_origin=native_trace_context.x_origin,
-            y_origin=native_trace_context.y_origin,
-            dx=native_trace_context.dx,
-            dy=native_trace_context.dy,
-            centers=centers_arr,
-            target_lengths_px=lengths_arr,
-            anchor=str(anchor),
-            step_px=float(step_px),
-            speed_scale=float(speed_scale),
-            viewport_x0=native_trace_context.viewport_x0,
-            viewport_y0=native_trace_context.viewport_y0,
-            viewport_x1=native_trace_context.viewport_x1,
-            viewport_y1=native_trace_context.viewport_y1,
-        )
+        native_batch_tracer(**batch_kwargs)
     )
 
     if int(truncated_count) > 0:

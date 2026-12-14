@@ -12,6 +12,7 @@ import matplotlib.lines as mlines
 import numpy as np
 from matplotlib.artist import allow_rasterization
 
+from .._adapters.grid_prepare import _has_cyclic_longitude_endpoint
 from .._artists import vector_artists as _artist_helpers
 from .._shared.coords import _coerce_matching_plot_field
 from . import native as _native_helpers
@@ -40,14 +41,141 @@ def _as_finite_or_nan_float64(values):
     return arr
 
 
-def _validate_positive_finite_optional(value, name):
-    """Validate that an optional numeric control is finite and strictly positive."""
+def _validate_positive_finite_optional(value, name, *, allow_zero=False):
+    """Validate that an optional numeric control is finite and positive (or >= 0)."""
     if value is None:
         return None
-    numeric = float(value)
-    if not np.isfinite(numeric) or numeric <= 0.0:
-        raise ValueError(f"{name} must be a finite positive number, got {value!r}")
+    kind = "non-negative" if allow_zero else "positive"
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite {kind} number, got {value!r}")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError(
+            f"{name} must be a finite {kind} number, got {value!r}"
+        ) from err
+    invalid = numeric < 0.0 if allow_zero else numeric <= 0.0
+    if not np.isfinite(numeric) or invalid:
+        raise ValueError(f"{name} must be a finite {kind} number, got {value!r}")
     return numeric
+
+
+def _validate_magnitude_bounds(min_magnitude, max_magnitude):
+    """Validate optional ``min_magnitude`` and ``max_magnitude`` bounds."""
+    min_val = _validate_positive_finite_optional(
+        min_magnitude, "min_magnitude", allow_zero=True
+    )
+    max_val = _validate_positive_finite_optional(max_magnitude, "max_magnitude")
+    if min_val is not None and max_val is not None and min_val > max_val:
+        raise ValueError(
+            f"min_magnitude ({min_val}) must be <= max_magnitude ({max_val})"
+        )
+    return min_val, max_val
+
+
+def _convert_polar_to_cartesian(u, v):
+    """Convert polar ``(speed, angle_deg)`` arrays into Cartesian ``(u, v)``."""
+    speed = _as_finite_or_nan_float64(u)
+    angle_deg = _as_finite_or_nan_float64(v)
+    if speed.shape != angle_deg.shape:
+        raise ValueError("'u' and 'v' must have the same shape")
+    invalid = ~(np.isfinite(speed) & np.isfinite(angle_deg)) | (speed < 0.0)
+    if np.any(invalid):
+        speed = np.where(invalid, np.nan, speed)
+    rad = np.deg2rad(angle_deg)
+    return speed * np.cos(rad), speed * np.sin(rad)
+
+
+def _resolve_zero_field_label(zero_field_label):
+    """Normalize ``zero_field_label`` into display text or ``None``."""
+    if zero_field_label is None or zero_field_label is False:
+        return None
+    if zero_field_label is True:
+        return "ZERO FIELD"
+    if isinstance(zero_field_label, str):
+        return zero_field_label if zero_field_label else None
+    raise ValueError(
+        f"zero_field_label must be None, bool, or str, got {zero_field_label!r}"
+    )
+
+
+def _sync_zero_field_text(axes, existing_text, label_text, *, has_vectors, zorder):
+    """Create, update, or remove the centered zero-field axes label artist."""
+    if has_vectors or label_text is None:
+        if existing_text is not None:
+            if hasattr(existing_text, "set_visible"):
+                existing_text.set_visible(False)
+            if hasattr(existing_text, "remove"):
+                try:
+                    existing_text.remove()
+                except (ValueError, NotImplementedError):
+                    pass
+        return None
+
+    if existing_text is not None:
+        existing_text.set_text(label_text)
+        existing_text.set_visible(True)
+        return existing_text
+
+    return axes.text(
+        0.5,
+        0.5,
+        label_text,
+        transform=axes.transAxes,
+        ha="center",
+        va="center",
+        zorder=zorder,
+    )
+
+
+def _strip_closed_cyclic_column(x, y, u, v, color=None, linewidth=None):
+    """Slice a duplicate periodic seam column (e.g. 0..360) for open-periodic wrapping."""
+    x_arr = np.asarray(x)
+    if x_arr.ndim == 1:
+        x_1d = np.asarray(x_arr, dtype=float)
+    elif x_arr.ndim == 2 and x_arr.shape[0] > 0:
+        x_1d = np.asarray(x_arr[0, :], dtype=float)
+        if not np.allclose(x_1d, np.asarray(x_arr, dtype=float), equal_nan=True):
+            return x, y, u, v, color, linewidth, True
+    else:
+        return x, y, u, v, color, linewidth, True
+
+    nx = x_1d.size
+    if nx < 3 or not _has_cyclic_longitude_endpoint(x_1d, period=360.0):
+        return x, y, u, v, color, linewidth, True
+
+    u_arr = _as_finite_or_nan_float64(u)
+    v_arr = _as_finite_or_nan_float64(v)
+    if (
+        u_arr.ndim != 2
+        or v_arr.ndim != 2
+        or u_arr.shape != v_arr.shape
+        or u_arr.shape[1] != nx
+    ):
+        return x, y, u, v, color, linewidth, True
+
+    seam_matches = np.allclose(
+        u_arr[:, 0], u_arr[:, -1], rtol=1e-4, atol=1e-6, equal_nan=True
+    ) and np.allclose(
+        v_arr[:, 0], v_arr[:, -1], rtol=1e-4, atol=1e-6, equal_nan=True
+    )
+    if not seam_matches:
+        return x, y, u, v, color, linewidth, False
+
+    x_out = x_arr[:-1] if x_arr.ndim == 1 else x_arr[:, :-1]
+    y_arr = np.asarray(y)
+    y_out = y_arr if y_arr.ndim != 2 else y_arr[:, :-1]
+    u_out = u[:, :-1] if isinstance(u, np.ndarray) or np.ma.isMaskedArray(u) else u_arr[:, :-1]
+    v_out = v[:, :-1] if isinstance(v, np.ndarray) or np.ma.isMaskedArray(v) else v_arr[:, :-1]
+
+    color_field, _ = _coerce_matching_plot_field(color, u_arr.shape)
+    if color_field is not None:
+        color = color_field[:, :-1]
+    linewidth_field, _ = _coerce_matching_plot_field(linewidth, u_arr.shape)
+    if linewidth_field is not None:
+        linewidth = linewidth_field[:, :-1]
+
+    return x_out, y_out, u_out, v_out, color, linewidth, True
 
 
 def _resolve_open_arrow_sizes_vectorized(magnitudes, max_mag, min_edge_px, max_edge_px):
@@ -406,7 +534,7 @@ def _curve_lengths_from_magnitudes(magnitude_values, length_scale):
 class Grid:
     """Grid of data."""
 
-    def __init__(self, x, y, allow_non_uniform=False):
+    def __init__(self, x, y, allow_non_uniform=False, cyclic_x=False):
         x_in = np.asarray(x)
         y_in = np.asarray(y)
 
@@ -491,13 +619,16 @@ class Grid:
 
         self.inv_dx = 1.0 / max(float(self.dx), 1e-12)
         self.inv_dy = 1.0 / max(float(self.dy), 1e-12)
+        self.cyclic_x = bool(cyclic_x)
+        self.period_x = float(self.nx) * float(self.dx) if self.cyclic_x else None
 
     @property
     def shape(self):
         return self.ny, self.nx
 
     def within_grid(self, xi, yi):
-        return 0 <= xi <= self.nx - 1 and 0 <= yi <= self.ny - 1
+        x_ok = True if self.cyclic_x else (0 <= xi <= self.nx - 1)
+        return x_ok and 0 <= yi <= self.ny - 1
 
 
 def _resolve_curly_anchor(anchor, integration_direction):
@@ -617,6 +748,8 @@ def _select_ncl_centers(
     sample_grid_field_array=None,
     thin_ncl_mapped_candidates=None,
     thin_ncl_display_candidates=None,
+    min_magnitude=None,
+    max_magnitude=None,
     *,
     return_arrays: bool = False,
 ):
@@ -640,6 +773,8 @@ def _select_ncl_centers(
         display_points=display_points,
         start_points=start_points,
         viewport=viewport,
+        min_magnitude=min_magnitude,
+        max_magnitude=max_magnitude,
     )
 
     candidates = candidates[valid]
@@ -691,16 +826,23 @@ def _prepare_ncl_center_candidates(
         candidate_magnitudes = sample_grid_field_array(grid, magnitude, candidates)
         return candidates, candidate_magnitudes
 
-    candidates = np.asanyarray(start_points, dtype=float)
+    candidates = np.array(start_points, dtype=float, copy=True)
     if candidates.ndim != 2 or candidates.shape[1] != 2:
         raise ValueError("'start_points' must be an (N, 2) array")
+    if getattr(grid, "cyclic_x", False) and grid.period_x:
+        finite_x = np.isfinite(candidates[:, 0])
+        if np.any(finite_x):
+            candidates[finite_x, 0] = grid.x_origin + np.mod(
+                candidates[finite_x, 0] - grid.x_origin, float(grid.period_x)
+            )
     candidate_magnitudes = sample_grid_field_array(grid, magnitude, candidates)
     return candidates, candidate_magnitudes
 
 
 def _default_ncl_candidate_shape(grid, density):
     density_xy = _density_xy(density)
-    candidate_nx = min(grid.nx - 1, max(int(np.ceil(30.0 * density_xy[0])), 1))
+    x_cells = grid.nx if getattr(grid, "cyclic_x", False) else (grid.nx - 1)
+    candidate_nx = min(x_cells, max(int(np.ceil(30.0 * density_xy[0])), 1))
     candidate_ny = min(grid.ny - 1, max(int(np.ceil(30.0 * density_xy[1])), 1))
     return candidate_nx, candidate_ny
 
@@ -711,12 +853,15 @@ def _default_ncl_box_center_candidates(grid, density=1, ncl_preset=None):
         return np.empty((0, 2), dtype=float)
 
     candidate_nx, candidate_ny = _default_ncl_candidate_shape(grid, density)
-    if candidate_nx == grid.nx - 1 and candidate_ny == grid.ny - 1:
-        xs = grid.x_origin + (np.arange(grid.nx - 1) + 0.5) * grid.dx
+    cyclic_x = bool(getattr(grid, "cyclic_x", False))
+    x_cells = grid.nx if cyclic_x else (grid.nx - 1)
+    x_span = float(grid.nx) * float(grid.dx) if cyclic_x else float(grid.width)
+    if candidate_nx == x_cells and candidate_ny == grid.ny - 1:
+        xs = grid.x_origin + (np.arange(x_cells) + 0.5) * grid.dx
         ys = grid.y_origin + (np.arange(grid.ny - 1) + 0.5) * grid.dy
     else:
         x_edges = np.linspace(
-            grid.x_origin, grid.x_origin + grid.width, candidate_nx + 1
+            grid.x_origin, grid.x_origin + x_span, candidate_nx + 1
         )
         y_edges = np.linspace(
             grid.y_origin, grid.y_origin + grid.height, candidate_ny + 1
@@ -735,6 +880,8 @@ def _valid_ncl_center_candidates(
     start_points,
     viewport=None,
     viewport_margin_px=1e-3,
+    min_magnitude=None,
+    max_magnitude=None,
 ):
     candidates = np.asarray(candidates, dtype=float)
     display_points = np.asarray(display_points, dtype=float)
@@ -746,12 +893,20 @@ def _valid_ncl_center_candidates(
     x_max = x_min + float(grid.width)
     y_min = float(grid.y_origin)
     y_max = y_min + float(grid.height)
-    in_grid = (
-        (candidates[:, 0] >= x_min)
-        & (candidates[:, 0] <= x_max)
-        & (candidates[:, 1] >= y_min)
-        & (candidates[:, 1] <= y_max)
-    )
+    cyclic_x = bool(getattr(grid, "cyclic_x", False))
+    if cyclic_x:
+        in_grid = (
+            np.isfinite(candidates[:, 0])
+            & (candidates[:, 1] >= y_min)
+            & (candidates[:, 1] <= y_max)
+        )
+    else:
+        in_grid = (
+            (candidates[:, 0] >= x_min)
+            & (candidates[:, 0] <= x_max)
+            & (candidates[:, 1] >= y_min)
+            & (candidates[:, 1] <= y_max)
+        )
     if start_points is not None and not np.all(in_grid):
         bad_idx = int(np.flatnonzero(~in_grid)[0])
         xd, yd = candidates[bad_idx]
@@ -762,6 +917,10 @@ def _valid_ncl_center_candidates(
         & np.isfinite(display_points).all(axis=1)
         & np.isfinite(candidate_magnitudes)
     )
+    if min_magnitude is not None:
+        valid &= candidate_magnitudes >= float(min_magnitude)
+    if max_magnitude is not None:
+        valid &= candidate_magnitudes <= float(max_magnitude)
 
     if viewport is not None:
         vx0 = float(viewport.x0)
@@ -1034,6 +1193,11 @@ def _curly_vector_ncl_impl(
     min_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
+    min_magnitude=None,
+    max_magnitude=None,
+    cyclic=False,
+    polar=False,
+    zero_field_label=None,
     *,
     grid_cls=Grid,
     prepare_ncl_display_sampler_fn=None,
@@ -1050,7 +1214,28 @@ def _curly_vector_ncl_impl(
     existing_result=None,
     rebuild=None,
 ):
-    grid = grid_cls(x, y, allow_non_uniform=allow_non_uniform_grid)
+    min_mag_bound, max_mag_bound = _validate_magnitude_bounds(
+        min_magnitude, max_magnitude
+    )
+    resolved_zero_label = _resolve_zero_field_label(zero_field_label)
+    if existing_result is None:
+        if polar:
+            u, v = _convert_polar_to_cartesian(u, v)
+        if cyclic:
+            x, y, u, v, color, linewidth, cyclic_x = _strip_closed_cyclic_column(
+                x, y, u, v, color=color, linewidth=linewidth
+            )
+        else:
+            cyclic_x = False
+    else:
+        cyclic_x = bool(cyclic)
+
+    if cyclic_x:
+        grid = grid_cls(
+            x, y, allow_non_uniform=allow_non_uniform_grid, cyclic_x=True
+        )
+    else:
+        grid = grid_cls(x, y, allow_non_uniform=allow_non_uniform_grid)
     if existing_result is None:
         _warn_legacy_streamline_controls(grains, broken_streamlines)
 
@@ -1072,11 +1257,16 @@ def _curly_vector_ncl_impl(
         linewidth = mpl.rcParams["lines.linewidth"]
 
     if existing_result is None and transform is axes.transData:
+        x_extent_max = (
+            grid.x_origin + float(grid.nx) * float(grid.dx)
+            if getattr(grid, "cyclic_x", False)
+            else grid.x_origin + grid.width
+        )
         axes.update_datalim(
             np.array(
                 [
                     [grid.x_origin, grid.y_origin],
-                    [grid.x_origin + grid.width, grid.y_origin + grid.height],
+                    [x_extent_max, grid.y_origin + grid.height],
                 ]
             )
         )
@@ -1106,6 +1296,13 @@ def _curly_vector_ncl_impl(
             existing_result.lines.set_segments([])
             if existing_result.arrows:
                 existing_result.arrows[0].set_verts([])
+            existing_result.zero_field_text = _sync_zero_field_text(
+                axes,
+                getattr(existing_result, "zero_field_text", None),
+                resolved_zero_label,
+                has_vectors=False,
+                zorder=zorder,
+            )
             return existing_result
         lc = _VectorLines(
             [],
@@ -1118,6 +1315,13 @@ def _curly_vector_ncl_impl(
         if rasterized is not None:
             lc.set_rasterized(bool(rasterized))
         axes.add_collection(lc, autolim=False)
+        zero_field_text = _sync_zero_field_text(
+            axes,
+            None,
+            resolved_zero_label,
+            has_vectors=False,
+            zorder=zorder,
+        )
         return result_cls(
             lc,
             (),
@@ -1142,6 +1346,8 @@ def _curly_vector_ncl_impl(
             length_scale=None,
             rasterized=rasterized,
             max_magnitude=None,
+            min_magnitude=min_mag_bound,
+            zero_field_text=zero_field_text,
         )
 
     color_field, color_is_field = _coerce_matching_plot_field(color, grid.shape)
@@ -1191,18 +1397,36 @@ def _curly_vector_ncl_impl(
 
     ref_mag = 0.0 if ref_magnitude_value is None else ref_magnitude_value
     min_frac_length = float(np.clip(min_frac_length, 0.0, 1.0))
-    min_mag = float(np.min(valid_magnitude))
-    max_mag = float(np.max(valid_magnitude))
-    length_scale = _resolve_ncl_length_scale(
-        min_mag=min_mag,
-        max_mag=max_mag,
-        ref_mag=ref_mag,
-        requested_ref_length_px=requested_ref_length_px,
-        min_frac_length=min_frac_length,
-        default_max_length_px=default_max_length_px,
-    )
-    length_scale["axes_width_px"] = axes_width_px
-    ref_length_frac = float(length_scale["ref_length_px"]) / axes_width_px
+    in_range_mask = np.isfinite(magnitude)
+    if min_mag_bound is not None:
+        in_range_mask = in_range_mask & (magnitude >= min_mag_bound)
+    if max_mag_bound is not None:
+        in_range_mask = in_range_mask & (magnitude <= max_mag_bound)
+    in_range_magnitude = magnitude[in_range_mask]
+    if in_range_magnitude.size > 0:
+        min_mag = float(np.min(in_range_magnitude))
+        max_mag = float(np.max(in_range_magnitude))
+        max_mag_for_result = max_mag
+        if max_mag > 0.0:
+            length_scale = _resolve_ncl_length_scale(
+                min_mag=min_mag,
+                max_mag=max_mag,
+                ref_mag=ref_mag,
+                requested_ref_length_px=requested_ref_length_px,
+                min_frac_length=min_frac_length,
+                default_max_length_px=default_max_length_px,
+            )
+            length_scale["axes_width_px"] = axes_width_px
+            ref_length_frac = float(length_scale["ref_length_px"]) / axes_width_px
+        else:
+            length_scale = None
+            ref_length_frac = 0.0
+    else:
+        min_mag = 0.0
+        max_mag = 0.0
+        max_mag_for_result = None
+        length_scale = None
+        ref_length_frac = 0.0
     step_px = max(1.5, axes_width_px * 0.0045)
     arrow_min_edge_px = max(axes_width_px * 0.003 * max(float(arrowsize), 0.1), 1.2)
     arrow_max_edge_px = max(
@@ -1221,6 +1445,11 @@ def _curly_vector_ncl_impl(
         isinstance(select_ncl_centers_fn, partial)
         and select_ncl_centers_fn.func is _select_ncl_centers
     ) or (select_ncl_centers_fn is _select_ncl_centers)
+    center_bound_kwargs = {}
+    if min_mag_bound is not None:
+        center_bound_kwargs["min_magnitude"] = min_mag_bound
+    if max_mag_bound is not None:
+        center_bound_kwargs["max_magnitude"] = max_mag_bound
     if supports_array_centers:
         selected_centers_arr, selected_mags_arr = select_ncl_centers_fn(
             grid=grid,
@@ -1233,6 +1462,7 @@ def _curly_vector_ncl_impl(
             display_sampler=display_sampler,
             ncl_preset=ncl_preset,
             return_arrays=True,
+            **center_bound_kwargs,
         )
     else:
         selected_centers = select_ncl_centers_fn(
@@ -1245,6 +1475,7 @@ def _curly_vector_ncl_impl(
             min_distance=min_distance,
             display_sampler=display_sampler,
             ncl_preset=ncl_preset,
+            **center_bound_kwargs,
         )
         if len(selected_centers) > 0:
             selected_centers_arr = np.asarray(
@@ -1310,7 +1541,8 @@ def _curly_vector_ncl_impl(
     display_curve_list = []
 
     if (
-        trace_ncl_glyphs_batch_fn is not None
+        length_scale is not None
+        and trace_ncl_glyphs_batch_fn is not None
         and native_trace_context is not None
         and len(selected_centers_arr) > 0
     ):
@@ -1397,7 +1629,7 @@ def _curly_vector_ncl_impl(
                 idx_arr = np.asarray(kept_idx, dtype=np.intp)
                 valid_centers = selected_centers_arr[idx_arr]
                 valid_mags = selected_mags_arr[idx_arr]
-    elif len(selected_centers_arr) > 0:
+    elif length_scale is not None and len(selected_centers_arr) > 0:
         target_lengths_arr = _curve_lengths_from_magnitudes(
             selected_mags_arr, length_scale
         )
@@ -1659,6 +1891,15 @@ def _curly_vector_ncl_impl(
         existing_result.resolution = ref_length_frac
         existing_result.ref_length_fraction = ref_length_frac
         existing_result.length_scale = length_scale
+        existing_result.max_magnitude = max_mag_for_result
+        existing_result.min_magnitude = min_mag_bound
+        existing_result.zero_field_text = _sync_zero_field_text(
+            axes,
+            getattr(existing_result, "zero_field_text", None),
+            resolved_zero_label,
+            has_vectors=(n_valid > 0),
+            zorder=zorder,
+        )
         return existing_result
 
     if use_batched_filled_heads:
@@ -1728,6 +1969,14 @@ def _curly_vector_ncl_impl(
             artist.set_rasterized(bool(rasterized))
         axes.add_collection(artist, autolim=False)
 
+    zero_field_text = _sync_zero_field_text(
+        axes,
+        None,
+        resolved_zero_label,
+        has_vectors=(n_valid > 0),
+        zorder=zorder,
+    )
+
     result = result_cls(
         lc,
         tuple(arrows),
@@ -1751,12 +2000,21 @@ def _curly_vector_ncl_impl(
         ncl_preset=ncl_preset,
         length_scale=length_scale,
         rasterized=rasterized,
-        max_magnitude=max_mag,
+        max_magnitude=max_mag_for_result,
+        min_magnitude=min_mag_bound,
+        zero_field_text=zero_field_text,
     )
 
     if rebuild is not None:
         # Retain the validated inputs and the original color-cycle selection.
-        rebuild.keywords.update(u=u, v=v, color=color, linewidth=linewidth)
+        rebuild.keywords.update(
+            u=u,
+            v=v,
+            color=color,
+            linewidth=linewidth,
+            polar=False,
+            cyclic=cyclic_x,
+        )
         geometry = _VectorGeometry(result, transform, rebuild)
         for artist in (lc, *arrows):
             artist.geometry = geometry

@@ -289,7 +289,18 @@ fn trace_ncl_direction_into(
                 current_data_x,
                 current_data_y,
             ) {
-                Some(s) => s,
+                Some(s) => {
+                    if grid.cyclic_x && has_previous_display {
+                        let step_dist = fast_hypot(
+                            s.display_x - previous_display_x,
+                            s.display_y - previous_display_y,
+                        );
+                        if !step_dist.is_finite() || step_dist > (step_px * 4.0).max(1.0) {
+                            break;
+                        }
+                    }
+                    s
+                }
                 None => break,
             }
         };
@@ -349,6 +360,16 @@ fn trace_ncl_direction_into(
             chosen.candidate_x,
             chosen.candidate_y,
         ) {
+            if grid.cyclic_x {
+                let jump = fast_hypot(
+                    next_state.display_x - current_display_x,
+                    next_state.display_y - current_display_y,
+                );
+                let max_jump = (step_px * 4.0).max(chosen.actual_step * 4.0).max(1.0);
+                if !jump.is_finite() || jump > max_jump {
+                    break;
+                }
+            }
             let average_direction_x = direction_sign * (state.dir_x + next_state.dir_x);
             let average_direction_y = direction_sign * (state.dir_y + next_state.dir_y);
             let average_norm = fast_hypot(average_direction_x, average_direction_y);
@@ -385,6 +406,26 @@ fn trace_ncl_direction_into(
                     Some(step) => step,
                     None => break,
                 };
+                if grid.cyclic_x {
+                    if let Some(refined_state) = sample_state(
+                        grid,
+                        u_data,
+                        v_data,
+                        display_data,
+                        cell_valid_data,
+                        chosen.candidate_x,
+                        chosen.candidate_y,
+                    ) {
+                        let jump = fast_hypot(
+                            refined_state.display_x - current_display_x,
+                            refined_state.display_y - current_display_y,
+                        );
+                        let max_jump = (step_px * 4.0).max(chosen.actual_step * 4.0).max(1.0);
+                        if !jump.is_finite() || jump > max_jump {
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -432,6 +473,7 @@ fn validate_trace_grid_inputs(
     cell_valid: &[bool],
     ny: usize,
     nx: usize,
+    cyclic_x: bool,
 ) -> Result<bool, NclCurlyError> {
     let expected_nodes = ny
         .checked_mul(nx)
@@ -450,13 +492,16 @@ fn validate_trace_grid_inputs(
     if ny < 2 || nx < 2 {
         return Ok(false);
     }
+    let cell_nx = if cyclic_x { nx } else { nx - 1 };
     let expected_cells = (ny - 1)
-        .checked_mul(nx - 1)
+        .checked_mul(cell_nx)
         .ok_or_else(|| NclCurlyError::new("cell_valid dimensions overflow"))?;
     if cell_valid.len() != expected_cells {
-        return Err(NclCurlyError::new(
-            "cell_valid must have shape (ny-1, nx-1)",
-        ));
+        return Err(NclCurlyError::new(if cyclic_x {
+            "cell_valid must have shape (ny-1, nx)"
+        } else {
+            "cell_valid must have shape (ny-1, nx-1)"
+        }));
     }
     Ok(true)
 }
@@ -486,12 +531,13 @@ pub fn trace_ncl_direction(
     viewport_y1: f64,
     max_steps: usize,
     return_display: bool,
+    cyclic_x: bool,
 ) -> Result<Option<TraceDirectionResult>, NclCurlyError> {
-    if !validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx)? {
+    if !validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, cyclic_x)? {
         return Ok(None);
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, cyclic_x) else {
         return Ok(None);
     };
     let Some(initial_state) = sample_state(&grid, u, v, display_grid, cell_valid, start_x, start_y)
@@ -943,6 +989,7 @@ pub fn trace_ncl_glyphs_batch(
     viewport_y0: f64,
     viewport_x1: f64,
     viewport_y1: f64,
+    cyclic_x: bool,
 ) -> Result<BatchTraceResult, NclCurlyError> {
     if centers.len() % 2 != 0 {
         return Err(NclCurlyError::new("centers must have shape (M, 2)"));
@@ -954,7 +1001,7 @@ pub fn trace_ncl_glyphs_batch(
         ));
     }
 
-    let has_cells = validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx)?;
+    let has_cells = validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, cyclic_x)?;
     let empty_result = || BatchTraceResult {
         data_points: Vec::new(),
         display_points: Vec::new(),
@@ -966,7 +1013,7 @@ pub fn trace_ncl_glyphs_batch(
         return Ok(empty_result());
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, cyclic_x) else {
         return Ok(empty_result());
     };
     let viewport_width = viewport_x1 - viewport_x0;

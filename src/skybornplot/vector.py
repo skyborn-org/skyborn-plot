@@ -107,6 +107,11 @@ _ARRAY_CURLY_VECTOR_KWARG_NAMES = (
     "min_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
+    "min_magnitude",
+    "max_magnitude",
+    "cyclic",
+    "polar",
+    "zero_field_label",
 )
 _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "density",
@@ -136,6 +141,11 @@ _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "min_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
+    "min_magnitude",
+    "max_magnitude",
+    "cyclic",
+    "polar",
+    "zero_field_label",
 )
 
 _extract_curly_vector_dataset_source = (
@@ -358,6 +368,11 @@ def _array_curly_vector(
     min_frac_length: float = 0.0,
     min_distance: float | None = None,
     ncl_preset: str | None = None,
+    min_magnitude: float | None = None,
+    max_magnitude: float | None = None,
+    cyclic: bool = False,
+    polar: bool = False,
+    zero_field_label: str | bool | None = None,
 ) -> CurlyVectorPlotSet:
     """
     Draw NCL-like curved vector glyphs for a 2D vector flow.
@@ -475,6 +490,24 @@ def _array_curly_vector(
         can leave this as ``None``: regular lat-lon map grids keep the default
         map-style tuning, while non-uniform/profile-like grids are
         automatically promoted to the conservative ``'profile'`` preset.
+    min_magnitude : float or None, default: None
+        Minimum vector magnitude threshold for rendering glyphs. Vectors below
+        this threshold are omitted from candidate placement without poisoning
+        neighboring interpolation cells.
+    max_magnitude : float or None, default: None
+        Maximum vector magnitude threshold for rendering glyphs and computing
+        automatic glyph length scaling.
+    cyclic : bool, default: False
+        Whether to treat the x-axis as periodically wrapping (for global
+        longitudinal grids such as ``0..357.5`` or ``0..360``).
+    polar : bool, default: False
+        When ``True``, interpret ``(u, v)`` as ``(speed, angle_deg)`` in
+        degrees counterclockwise from ``+x`` and convert to Cartesian components
+        before plotting (masking negative speeds to ``NaN``).
+    zero_field_label : str or bool or None, default: None
+        Centered axes annotation rendered when zero valid/in-range vectors are
+        plotted. ``True`` renders ``"ZERO FIELD"``; a non-empty string renders
+        that custom text.
 
     Returns
     -------
@@ -501,6 +534,10 @@ def _array_curly_vector(
         vmin=vmin,
         vmax=vmax,
     )
+
+    if polar:
+        u, v = _vector_engine._convert_polar_to_cartesian(u, v)
+        polar = False
 
     allow_non_uniform_grid, ncl_preset = _resolve_default_ncl_preset(
         x=x,
@@ -607,9 +644,24 @@ def _curly_vector_ncl(
     min_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
+    min_magnitude=None,
+    max_magnitude=None,
+    cyclic=False,
+    polar=False,
+    zero_field_label=None,
     *,
     existing_result=None,
 ):
+    if existing_result is None:
+        if polar:
+            u, v = _vector_engine._convert_polar_to_cartesian(u, v)
+            polar = False
+        if cyclic:
+            x, y, u, v, color, linewidth, cyclic = (
+                _vector_engine._strip_closed_cyclic_column(
+                    x, y, u, v, color=color, linewidth=linewidth
+                )
+            )
     sample_grid_field_fn = partial(
         _native_helpers._call_native_sample_grid_field,
         _sample_grid_field_native,
@@ -932,6 +984,11 @@ def _curly_vector_from_dataset(
     min_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
+    min_magnitude: float | None = None,
+    max_magnitude: float | None = None,
+    cyclic: bool = False,
+    polar: bool = False,
+    zero_field_label: str | bool | None = None,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
@@ -977,6 +1034,11 @@ def _curly_vector_from_dataset(
         min_distance=min_distance,
         allow_non_uniform_grid=allow_non_uniform_grid,
         ncl_preset=ncl_preset,
+        min_magnitude=min_magnitude,
+        max_magnitude=max_magnitude,
+        cyclic=cyclic,
+        polar=polar,
+        zero_field_label=zero_field_label,
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
@@ -1030,6 +1092,11 @@ def _curly_vector_from_arrays(
     min_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
+    min_magnitude: float | None = None,
+    max_magnitude: float | None = None,
+    cyclic: bool = False,
+    polar: bool = False,
+    zero_field_label: str | bool | None = None,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
@@ -1073,6 +1140,11 @@ def _curly_vector_from_arrays(
         min_distance=min_distance,
         allow_non_uniform_grid=allow_non_uniform_grid,
         ncl_preset=ncl_preset,
+        min_magnitude=min_magnitude,
+        max_magnitude=max_magnitude,
+        cyclic=cyclic,
+        polar=polar,
+        zero_field_label=zero_field_label,
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
@@ -1190,6 +1262,23 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     ncl_preset : {None, 'profile'}, optional
         Optional preset override for NCL-like glyph tuning. In most cases you
         can leave this as ``None`` and let Skyborn choose the default behavior.
+    min_magnitude : float, optional
+        Minimum vector magnitude threshold for candidate glyph placement.
+        Vectors below this threshold are excluded without mutating ``u``/``v``.
+    max_magnitude : float, optional
+        Maximum vector magnitude threshold for candidate glyph placement and
+        automatic glyph length scaling.
+    cyclic : bool, optional
+        Whether to treat the x-axis as periodically wrapping (for global
+        longitudinal grids such as ``0..357.5`` or ``0..360``).
+    polar : bool, optional
+        When ``True``, interpret ``(u, v)`` as ``(speed, angle_deg)`` in
+        degrees counterclockwise from ``+x`` and convert to Cartesian components
+        before plotting (masking negative speeds to ``NaN``).
+    zero_field_label : str or bool, optional
+        Centered axes annotation rendered when zero valid/in-range vectors are
+        plotted. ``True`` renders ``"ZERO FIELD"``; a non-empty string renders
+        that custom text.
     regrid_shape : int or (int, int), optional
         Target shape for projection-aware Cartopy regridding. This requires a
         Cartopy CRS-like ``transform`` and a GeoAxes with a projection.

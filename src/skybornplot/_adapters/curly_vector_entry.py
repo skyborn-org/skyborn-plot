@@ -7,6 +7,9 @@ from typing import Any
 
 import numpy as np
 
+from .._core.vector_engine import _convert_polar_to_cartesian
+from .grid_prepare import _is_curvilinear_grid
+
 
 def _transform_regridded_start_points(start_points, *, src_crs, target_proj):
     """Transform source-CRS start_points into target_proj coordinates after regridding."""
@@ -180,6 +183,11 @@ def _curly_vector_from_dataset_impl(
     min_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
+    min_magnitude: float | None = None,
+    max_magnitude: float | None = None,
+    cyclic: bool = False,
+    polar: bool = False,
+    zero_field_label: str | bool | None = None,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
@@ -238,6 +246,9 @@ def _curly_vector_from_dataset_impl(
 
     if ax is None:
         ax = gca_fn()
+    if polar and (regrid_shape is not None or _is_curvilinear_grid(x, y)):
+        u, v = _convert_polar_to_cartesian(u, v)
+        polar = False
     source_transform = transform
     x, y, u, v, color, linewidth, transform = prepare_curly_vector_dataset_inputs_fn(
         ax=ax,
@@ -289,6 +300,11 @@ def _curly_vector_from_dataset_impl(
         "min_distance": min_distance,
         "allow_non_uniform_grid": allow_non_uniform_grid,
         "ncl_preset": ncl_preset,
+        "min_magnitude": min_magnitude,
+        "max_magnitude": max_magnitude,
+        "cyclic": False if regrid_shape is not None else bool(cyclic),
+        "polar": bool(polar),
+        "zero_field_label": zero_field_label,
     }
     return array_curly_vector_fn(
         ax,
@@ -338,6 +354,11 @@ def _curly_vector_from_arrays_impl(
     min_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
+    min_magnitude: float | None = None,
+    max_magnitude: float | None = None,
+    cyclic: bool = False,
+    polar: bool = False,
+    zero_field_label: str | bool | None = None,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
@@ -364,12 +385,19 @@ def _curly_vector_from_arrays_impl(
     )
 
     source_transform = transform
+    x_arr = asarray_fn(x)
+    y_arr = asarray_fn(y)
+    u_arr = asarray_fn(u)
+    v_arr = asarray_fn(v)
+    if polar and (regrid_shape is not None or _is_curvilinear_grid(x_arr, y_arr)):
+        u_arr, v_arr = _convert_polar_to_cartesian(u_arr, v_arr)
+        polar = False
     x, y, u, v, color, linewidth, transform = prepare_curly_vector_dataset_inputs_fn(
         ax=ax,
-        x=asarray_fn(x),
-        y=asarray_fn(y),
-        u=asarray_fn(u),
-        v=asarray_fn(v),
+        x=x_arr,
+        y=y_arr,
+        u=u_arr,
+        v=v_arr,
         transform=transform,
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
@@ -414,6 +442,11 @@ def _curly_vector_from_arrays_impl(
         "min_distance": min_distance,
         "allow_non_uniform_grid": allow_non_uniform_grid,
         "ncl_preset": ncl_preset,
+        "min_magnitude": min_magnitude,
+        "max_magnitude": max_magnitude,
+        "cyclic": False if regrid_shape is not None else bool(cyclic),
+        "polar": bool(polar),
+        "zero_field_label": zero_field_label,
     }
     return array_curly_vector_fn(
         ax,

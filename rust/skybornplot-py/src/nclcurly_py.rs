@@ -60,7 +60,8 @@ fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {
     viewport_x1,
     viewport_y1,
     max_steps=512,
-    return_display=None
+    return_display=None,
+    cyclic_x=false
 ))]
 #[allow(clippy::too_many_arguments)]
 fn trace_ncl_direction<'py>(
@@ -85,6 +86,7 @@ fn trace_ncl_direction<'py>(
     viewport_y1: f64,
     max_steps: isize,
     return_display: Option<&Bound<'py, PyAny>>,
+    cyclic_x: bool,
 ) -> PyResult<Py<PyAny>> {
     let ret_display = match return_display {
         Some(obj) => obj.is_truthy()?,
@@ -128,10 +130,13 @@ fn trace_ncl_direction<'py>(
     if ny < 2 || nx < 2 {
         return Ok(py.None());
     }
-    if valid_shape[0] != ny - 1 || valid_shape[1] != nx - 1 {
-        return Err(PyValueError::new_err(
-            "cell_valid must have shape (ny-1, nx-1)",
-        ));
+    let expected_cell_nx = if cyclic_x { nx } else { nx - 1 };
+    if valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx {
+        return Err(PyValueError::new_err(if cyclic_x {
+            "cell_valid must have shape (ny-1, nx)"
+        } else {
+            "cell_valid must have shape (ny-1, nx-1)"
+        }));
     }
 
     let clamped_steps = max_steps.clamp(1, 4096) as usize;
@@ -163,6 +168,7 @@ fn trace_ncl_direction<'py>(
             viewport_y1,
             clamped_steps,
             ret_display,
+            cyclic_x,
         )
     })
     .map_err(to_py_err)?;
@@ -190,7 +196,7 @@ fn trace_ncl_direction<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (field, x_origin, y_origin, dx, dy, x, y))]
+#[pyo3(signature = (field, x_origin, y_origin, dx, dy, x, y, cyclic_x=false))]
 #[allow(clippy::too_many_arguments)]
 fn sample_grid_field<'py>(
     py: Python<'py>,
@@ -201,6 +207,7 @@ fn sample_grid_field<'py>(
     dy: f64,
     x: f64,
     y: f64,
+    cyclic_x: bool,
 ) -> PyResult<Option<f64>> {
     let field_buf = F64Buffer::extract(py, field)?;
     let shape = field_buf.shape();
@@ -219,12 +226,14 @@ fn sample_grid_field<'py>(
         dy,
         x,
         y,
+        cyclic_x,
     )
     .map_err(to_py_err)
 }
 
 #[pyfunction]
-#[pyo3(signature = (field, x_origin, y_origin, dx, dy, points))]
+#[pyo3(signature = (field, x_origin, y_origin, dx, dy, points, cyclic_x=false))]
+#[allow(clippy::too_many_arguments)]
 fn sample_grid_field_array<'py>(
     py: Python<'py>,
     field: &Bound<'py, PyAny>,
@@ -233,6 +242,7 @@ fn sample_grid_field_array<'py>(
     dx: f64,
     dy: f64,
     points: &Bound<'py, PyAny>,
+    cyclic_x: bool,
 ) -> PyResult<Py<PyArray1<f64>>> {
     let field_buf = F64Buffer::extract(py, field)?;
     let f_shape = field_buf.shape();
@@ -248,17 +258,20 @@ fn sample_grid_field_array<'py>(
     let pts_slice = pts_buf.as_slice();
 
     let out = maybe_detach(py, n_pts * 2, || {
-        rs_sample_grid_field_array(f_slice, ny, nx, x_origin, y_origin, dx, dy, pts_slice)
+        rs_sample_grid_field_array(
+            f_slice, ny, nx, x_origin, y_origin, dx, dy, pts_slice, cyclic_x,
+        )
     })
     .map_err(to_py_err)?;
     Ok(PyArray1::from_vec(py, out).unbind())
 }
 
 #[pyfunction]
-#[pyo3(signature = (display_grid))]
+#[pyo3(signature = (display_grid, cyclic_x=false))]
 fn compute_display_cell_valid<'py>(
     py: Python<'py>,
     display_grid: &Bound<'py, PyAny>,
+    cyclic_x: bool,
 ) -> PyResult<Py<PyArray2<bool>>> {
     let disp_buf = F64Buffer::extract(py, display_grid)?;
     let shape = disp_buf.shape();
@@ -276,15 +289,16 @@ fn compute_display_cell_valid<'py>(
     }
     let disp_slice = disp_buf.as_slice();
     let valid = maybe_detach(py, ny * nx * 2, || {
-        rs_compute_display_cell_valid(disp_slice, ny, nx)
+        rs_compute_display_cell_valid(disp_slice, ny, nx, cyclic_x)
     })
     .map_err(to_py_err)?;
-    let arr = PyArray1::from_vec(py, valid).reshape([ny - 1, nx - 1])?;
+    let cell_nx = if cyclic_x { nx } else { nx - 1 };
+    let arr = PyArray1::from_vec(py, valid).reshape([ny - 1, cell_nx])?;
     Ok(arr.unbind())
 }
 
 #[pyfunction]
-#[pyo3(signature = (display_grid, cell_valid, x_origin, y_origin, dx, dy, points, include_jacobian=None))]
+#[pyo3(signature = (display_grid, cell_valid, x_origin, y_origin, dx, dy, points, include_jacobian=None, cyclic_x=false))]
 #[allow(clippy::too_many_arguments)]
 fn sample_display_grid<'py>(
     py: Python<'py>,
@@ -296,6 +310,7 @@ fn sample_display_grid<'py>(
     dy: f64,
     points: &Bound<'py, PyAny>,
     include_jacobian: Option<&Bound<'py, PyAny>>,
+    cyclic_x: bool,
 ) -> PyResult<(Py<PyArray2<f64>>, Py<PyAny>, Py<PyArray1<bool>>)> {
     let inc_jac = match include_jacobian {
         Some(obj) => obj.is_truthy()?,
@@ -321,10 +336,13 @@ fn sample_display_grid<'py>(
     let n_pts = validate_points_shape(pts_buf.shape())?;
     let ny = disp_shape[0];
     let nx = disp_shape[1];
-    if ny == 0 || nx == 0 || valid_shape[0] != ny - 1 || valid_shape[1] != nx - 1 {
-        return Err(PyValueError::new_err(
-            "cell_valid must have shape (ny-1, nx-1)",
-        ));
+    let expected_cell_nx = if cyclic_x { nx } else { nx - 1 };
+    if ny == 0 || nx == 0 || valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx {
+        return Err(PyValueError::new_err(if cyclic_x {
+            "cell_valid must have shape (ny-1, nx)"
+        } else {
+            "cell_valid must have shape (ny-1, nx-1)"
+        }));
     }
 
     let disp_slice = disp_buf.as_slice();
@@ -343,6 +361,7 @@ fn sample_display_grid<'py>(
             dy,
             pts_slice,
             inc_jac,
+            cyclic_x,
         )
     })
     .map_err(to_py_err)?;
@@ -606,7 +625,8 @@ fn build_filled_arrow_polygons<'py>(
     viewport_x0,
     viewport_y0,
     viewport_x1,
-    viewport_y1
+    viewport_y1,
+    cyclic_x=false
 ))]
 #[allow(clippy::too_many_arguments)]
 fn trace_ncl_glyphs_batch<'py>(
@@ -628,6 +648,7 @@ fn trace_ncl_glyphs_batch<'py>(
     viewport_y0: f64,
     viewport_x1: f64,
     viewport_y1: f64,
+    cyclic_x: bool,
 ) -> PyResult<(
     Py<PyArray2<f64>>,
     Py<PyArray2<f64>>,
@@ -683,10 +704,13 @@ fn trace_ncl_glyphs_batch<'py>(
             "display_grid must match the u/v grid shape",
         ));
     }
-    if ny >= 2 && nx >= 2 && (valid_shape[0] != ny - 1 || valid_shape[1] != nx - 1) {
-        return Err(PyValueError::new_err(
-            "cell_valid must have shape (ny-1, nx-1)",
-        ));
+    let expected_cell_nx = if cyclic_x { nx } else { nx - 1 };
+    if ny >= 2 && nx >= 2 && (valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx) {
+        return Err(PyValueError::new_err(if cyclic_x {
+            "cell_valid must have shape (ny-1, nx)"
+        } else {
+            "cell_valid must have shape (ny-1, nx-1)"
+        }));
     }
 
     let n_centers = c_shape[0];
@@ -718,6 +742,7 @@ fn trace_ncl_glyphs_batch<'py>(
             viewport_y0,
             viewport_x1,
             viewport_y1,
+            cyclic_x,
         )
     })
     .map_err(to_py_err)?;
