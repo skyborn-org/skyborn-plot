@@ -7,6 +7,7 @@ use skybornplot_core::ncl_curly::{
     build_filled_arrow_polygons as rs_build_filled_arrow_polygons,
     build_open_arrow_segments as rs_build_open_arrow_segments,
     compute_display_cell_valid as rs_compute_display_cell_valid,
+    filter_non_overlapping_curves as rs_filter_non_overlapping_curves,
     generate_cell_candidates as rs_generate_cell_candidates,
     sample_display_grid as rs_sample_display_grid,
     sample_grid_field as rs_sample_grid_field,
@@ -415,6 +416,56 @@ fn thin_display_candidates<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (
+    display_points,
+    curve_offsets,
+    viewport_x0,
+    viewport_y0,
+    viewport_width,
+    viewport_height,
+    min_clearance_frac
+))]
+#[allow(clippy::too_many_arguments)]
+fn filter_non_overlapping_curves<'py>(
+    py: Python<'py>,
+    display_points: &Bound<'py, PyAny>,
+    curve_offsets: &Bound<'py, PyAny>,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    min_clearance_frac: f64,
+) -> PyResult<Py<PyArray1<isize>>> {
+    let pts_buf = F64Buffer::extract(py, display_points)?;
+    let pts_shape = pts_buf.shape();
+    if pts_shape.len() != 2 || pts_shape[1] != 2 {
+        return Err(PyValueError::new_err(
+            "display_points must have shape (M, 2)",
+        ));
+    }
+    let offsets = extract_1d_usize_offsets(
+        py,
+        curve_offsets,
+        "curve_offsets must be a 1D array",
+        "curve_offsets must be monotonic and stay within display_points",
+    )?;
+    let pts_slice = pts_buf.as_slice();
+    let selected = maybe_detach(py, pts_slice.len(), || {
+        rs_filter_non_overlapping_curves(
+            pts_slice,
+            &offsets,
+            viewport_x0,
+            viewport_y0,
+            viewport_width,
+            viewport_height,
+            min_clearance_frac,
+        )
+    })
+    .map_err(to_py_err)?;
+    Ok(usize_vec_to_intp(py, selected))
+}
+
+#[pyfunction]
 #[pyo3(signature = (corners, mapped_corners, source_points, spacing_frac))]
 fn generate_cell_candidates<'py>(
     py: Python<'py>,
@@ -750,6 +801,7 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(sample_display_grid, &sub)?)?;
     sub.add_function(wrap_pyfunction!(thin_mapped_candidates, &sub)?)?;
     sub.add_function(wrap_pyfunction!(thin_display_candidates, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(filter_non_overlapping_curves, &sub)?)?;
     sub.add_function(wrap_pyfunction!(generate_cell_candidates, &sub)?)?;
     sub.add_function(wrap_pyfunction!(validate_display_curve, &sub)?)?;
     sub.add_function(wrap_pyfunction!(build_open_arrow_segments, &sub)?)?;

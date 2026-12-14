@@ -3,7 +3,9 @@
 use std::fmt;
 
 mod arrows;
+mod collision;
 mod grid;
+mod spatial_hash;
 mod stipple;
 mod thinning;
 mod trace;
@@ -28,6 +30,7 @@ pub(super) fn fast_hypot(x: f64, y: f64) -> f64 {
 }
 
 pub use arrows::{build_filled_arrow_polygons, build_open_arrow_segments};
+pub use collision::filter_non_overlapping_curves;
 pub use grid::{
     compute_display_cell_valid, sample_display_grid, sample_grid_field, sample_grid_field_array,
 };
