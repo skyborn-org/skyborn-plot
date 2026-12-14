@@ -107,6 +107,7 @@ _ARRAY_CURLY_VECTOR_KWARG_NAMES = (
     "min_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
+    "color_along_curve",
 )
 _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "density",
@@ -136,6 +137,7 @@ _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "min_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
+    "color_along_curve",
 )
 
 _extract_curly_vector_dataset_source = (
@@ -358,6 +360,7 @@ def _array_curly_vector(
     min_frac_length: float = 0.0,
     min_distance: float | None = None,
     ncl_preset: str | None = None,
+    color_along_curve: bool = False,
 ) -> CurlyVectorPlotSet:
     """
     Draw NCL-like curved vector glyphs for a 2D vector flow.
@@ -475,6 +478,12 @@ def _array_curly_vector(
         can leave this as ``None``: regular lat-lon map grids keep the default
         map-style tuning, while non-uniform/profile-like grids are
         automatically promoted to the conservative ``'profile'`` preset.
+    color_along_curve : bool, default: False
+        When ``True`` and ``color``/``c`` is a 2D scalar field, sample the
+        scalar field at every curve vertex and color each curved shaft segment
+        continuously along the trajectory (with arrow heads colored by their
+        tip vertex scalar). When ``False`` (default), each glyph uses a single
+        color sampled at its anchor center.
 
     Returns
     -------
@@ -607,6 +616,7 @@ def _curly_vector_ncl(
     min_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
+    color_along_curve=False,
     *,
     existing_result=None,
 ):
@@ -936,6 +946,7 @@ def _curly_vector_from_dataset(
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
     isel: Any = None,
+    color_along_curve: bool = False,
 ) -> CurlyVectorPlotSet:
     """Plot NCL-like curly vectors from an xarray dataset."""
     return _entry_adapter._curly_vector_from_dataset_impl(
@@ -981,6 +992,7 @@ def _curly_vector_from_dataset(
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
         isel=isel,
+        color_along_curve=color_along_curve,
         resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
         extract_curly_vector_dataset_source_fn=_extract_curly_vector_dataset_source,
         prepare_dataset_style_field_fn=_prepare_dataset_style_field,
@@ -1033,6 +1045,7 @@ def _curly_vector_from_arrays(
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
+    color_along_curve: bool = False,
 ) -> CurlyVectorPlotSet:
     """Array-input adapter that preserves Cartopy and curvilinear support."""
     return _entry_adapter._curly_vector_from_arrays_impl(
@@ -1076,6 +1089,7 @@ def _curly_vector_from_arrays(
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
+        color_along_curve=color_along_curve,
         resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
         asarray_fn=_filled_array_preserving_float32,
         prepare_curly_vector_dataset_inputs_fn=_prepare_curly_vector_dataset_inputs,
@@ -1203,6 +1217,12 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     isel : mapping or tuple, optional
         Dataset-only selection forwarded before extracting ``x``, ``y``, ``u``,
         and ``v`` from ``ds``.
+    color_along_curve : bool, default: False
+        When ``True`` and ``color``/``c`` is a 2D scalar field, sample the
+        scalar field at every curve vertex and color each curved shaft segment
+        continuously along the trajectory (with arrow heads colored by their
+        tip vertex scalar). When ``False`` (default), each glyph uses a single
+        color sampled at its anchor center.
     **kwargs
         Additional style and artist options supported by the public wrapper.
 
