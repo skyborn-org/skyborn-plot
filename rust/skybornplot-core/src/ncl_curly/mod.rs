@@ -33,7 +33,14 @@ pub use grid::{
 };
 pub use stipple::generate_cell_candidates;
 pub use thinning::{thin_display_candidates, thin_mapped_candidates};
-pub use trace::{trace_ncl_direction, trace_ncl_glyphs_batch, validate_display_curve};
+pub use trace::{
+    trace_ncl_direction, trace_ncl_direction_with_config, trace_ncl_glyphs_batch,
+    trace_ncl_glyphs_batch_with_config, validate_display_curve,
+    validate_display_curve_with_config, CurveValidationConfig, TraceControlConfig,
+    DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG, DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG,
+    DEFAULT_MAX_STEP_FIELD_TURN_DEG, DEFAULT_MAX_STEP_TURN_DEG, DEFAULT_MAX_TORTUOSITY,
+    DEFAULT_MAX_TOTAL_TURN_DEG, DEFAULT_MIN_SPEED_RATIO,
+};
 
 /// Error returned when an `ncl_curly` kernel receives invalid array dimensions or parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]

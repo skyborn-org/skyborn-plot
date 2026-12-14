@@ -82,6 +82,7 @@ pub(super) struct SampleState {
     pub(super) j11: f64,
     pub(super) dir_x: f64,
     pub(super) dir_y: f64,
+    pub(super) speed_sq: f64,
 }
 
 #[inline]
@@ -137,6 +138,10 @@ pub(super) fn sample_state(
     if !u_value.is_finite() || !v_value.is_finite() {
         return None;
     }
+    let speed_sq = u_value * u_value + v_value * v_value;
+    if !speed_sq.is_finite() || speed_sq <= 1e-24 {
+        return None;
+    }
 
     let d00 = idx00 * 2;
     let d01 = idx01 * 2;
@@ -184,6 +189,7 @@ pub(super) fn sample_state(
         j11,
         dir_x: vec_x * inv_vec_norm,
         dir_y: vec_y * inv_vec_norm,
+        speed_sq,
     })
 }
 
