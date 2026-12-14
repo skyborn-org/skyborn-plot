@@ -105,6 +105,8 @@ _ARRAY_CURLY_VECTOR_KWARG_NAMES = (
     "ref_length_px",
     "min_frac_length",
     "min_distance",
+    "avoid_overlap",
+    "min_path_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
     "min_magnitude",
@@ -112,6 +114,7 @@ _ARRAY_CURLY_VECTOR_KWARG_NAMES = (
     "cyclic",
     "polar",
     "zero_field_label",
+    "color_along_curve",
 )
 _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "density",
@@ -139,6 +142,8 @@ _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "ref_length_px",
     "min_frac_length",
     "min_distance",
+    "avoid_overlap",
+    "min_path_distance",
     "allow_non_uniform_grid",
     "ncl_preset",
     "min_magnitude",
@@ -146,6 +151,7 @@ _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "cyclic",
     "polar",
     "zero_field_label",
+    "color_along_curve",
 )
 
 _extract_curly_vector_dataset_source = (
@@ -171,6 +177,9 @@ from .nclcurly_core import (
 )
 from .nclcurly_core import (
     build_open_arrow_segments as _build_open_arrow_segments_native,
+)
+from .nclcurly_core import (
+    filter_non_overlapping_curves as _filter_non_overlapping_curves_native,
 )
 from .nclcurly_core import sample_grid_field as _sample_grid_field_native
 from .nclcurly_core import sample_grid_field_array as _sample_grid_field_array_native
@@ -367,12 +376,15 @@ def _array_curly_vector(
     ref_length_px: float | None = None,
     min_frac_length: float = 0.0,
     min_distance: float | None = None,
+    avoid_overlap: bool = False,
+    min_path_distance: float | None = None,
     ncl_preset: str | None = None,
     min_magnitude: float | None = None,
     max_magnitude: float | None = None,
     cyclic: bool = False,
     polar: bool = False,
     zero_field_label: str | bool | None = None,
+    color_along_curve: bool = False,
 ) -> CurlyVectorPlotSet:
     """
     Draw NCL-like curved vector glyphs for a 2D vector flow.
@@ -485,29 +497,31 @@ def _array_curly_vector(
     min_distance : float or None, default: None
         Minimum glyph-center spacing as a fraction of the axes width for
         the NCL-like curved-glyph renderer. If omitted, it is inferred from ``density``.
+    avoid_overlap : bool, default: False
+        When ``True``, enable display-space path-overlap and collision avoidance
+        in deterministic scan order. Colliding curves are culled rather than
+        shortened so surviving glyphs keep quantitative length agreement with
+        :class:`CurlyVectorKey`. When ``min_path_distance`` is omitted, a
+        clearance is derived from the resolved candidate spacing.
+    min_path_distance : float or None, default: None
+        Explicit minimum clearance between rendered glyph curves as a normalized
+        viewport fraction (``>= 0.0``). Values ``> 0.0`` enable collision
+        culling and ``0.0`` disables it.
     ncl_preset : {None, 'profile'}, default: None
         Optional preset override for NCL-like glyph tuning. In most cases you
         can leave this as ``None``: regular lat-lon map grids keep the default
         map-style tuning, while non-uniform/profile-like grids are
         automatically promoted to the conservative ``'profile'`` preset.
-    min_magnitude : float or None, default: None
-        Minimum vector magnitude threshold for rendering glyphs. Vectors below
-        this threshold are omitted from candidate placement without poisoning
-        neighboring interpolation cells.
-    max_magnitude : float or None, default: None
-        Maximum vector magnitude threshold for rendering glyphs and computing
-        automatic glyph length scaling.
-    cyclic : bool, default: False
-        Whether to treat the x-axis as periodically wrapping (for global
-        longitudinal grids such as ``0..357.5`` or ``0..360``).
-    polar : bool, default: False
-        When ``True``, interpret ``(u, v)`` as ``(speed, angle_deg)`` in
-        degrees counterclockwise from ``+x`` and convert to Cartesian components
-        before plotting (masking negative speeds to ``NaN``).
     zero_field_label : str or bool or None, default: None
         Centered axes annotation rendered when zero valid/in-range vectors are
         plotted. ``True`` renders ``"ZERO FIELD"``; a non-empty string renders
         that custom text.
+    color_along_curve : bool, default: False
+        When ``True`` and ``color``/``c`` is a 2D scalar field, sample the
+        scalar field at every curve vertex and color each curved shaft segment
+        continuously along the trajectory (with arrow heads colored by their
+        tip vertex scalar). When ``False`` (default), each glyph uses a single
+        color sampled at its anchor center.
 
     Returns
     -------
@@ -642,6 +656,8 @@ def _curly_vector_ncl(
     ref_length_px=None,
     min_frac_length=0.0,
     min_distance=None,
+    avoid_overlap=False,
+    min_path_distance=None,
     allow_non_uniform_grid=False,
     ncl_preset=None,
     min_magnitude=None,
@@ -649,6 +665,7 @@ def _curly_vector_ncl(
     cyclic=False,
     polar=False,
     zero_field_label=None,
+    color_along_curve=False,
     *,
     existing_result=None,
 ):
@@ -730,6 +747,10 @@ def _curly_vector_ncl(
         _native_helpers._call_native_trace_ncl_glyphs_batch,
         _trace_ncl_glyphs_batch_native,
     )
+    filter_non_overlapping_curves_fn = partial(
+        _native_helpers._call_native_filter_non_overlapping_curves,
+        _filter_non_overlapping_curves_native,
+    )
     plot_args = _collect_named_kwargs(locals(), _CURLY_VECTOR_NCL_KWARG_NAMES)
     rebuild = None
     if existing_result is None:
@@ -755,6 +776,7 @@ def _curly_vector_ncl(
         build_filled_arrow_polygons_batch_fn=build_filled_arrow_polygons_batch_fn,
         display_points_to_data_fn=_display_points_to_data,
         trace_ncl_glyphs_batch_fn=trace_ncl_glyphs_batch_fn,
+        filter_non_overlapping_curves_fn=filter_non_overlapping_curves_fn,
         result_cls=CurlyVectorPlotSet,
     )
 
@@ -982,6 +1004,8 @@ def _curly_vector_from_dataset(
     ref_length_px: float | None = None,
     min_frac_length=0.0,
     min_distance: float | None = None,
+    avoid_overlap: bool = False,
+    min_path_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
     min_magnitude: float | None = None,
@@ -993,6 +1017,7 @@ def _curly_vector_from_dataset(
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
     isel: Any = None,
+    color_along_curve: bool = False,
 ) -> CurlyVectorPlotSet:
     """Plot NCL-like curly vectors from an xarray dataset."""
     return _entry_adapter._curly_vector_from_dataset_impl(
@@ -1032,6 +1057,8 @@ def _curly_vector_from_dataset(
         ref_length_px=ref_length_px,
         min_frac_length=min_frac_length,
         min_distance=min_distance,
+        avoid_overlap=avoid_overlap,
+        min_path_distance=min_path_distance,
         allow_non_uniform_grid=allow_non_uniform_grid,
         ncl_preset=ncl_preset,
         min_magnitude=min_magnitude,
@@ -1043,6 +1070,7 @@ def _curly_vector_from_dataset(
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
         isel=isel,
+        color_along_curve=color_along_curve,
         resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
         extract_curly_vector_dataset_source_fn=_extract_curly_vector_dataset_source,
         prepare_dataset_style_field_fn=_prepare_dataset_style_field,
@@ -1090,6 +1118,8 @@ def _curly_vector_from_arrays(
     ref_length_px: float | None = None,
     min_frac_length=0.0,
     min_distance: float | None = None,
+    avoid_overlap: bool = False,
+    min_path_distance: float | None = None,
     allow_non_uniform_grid: bool = False,
     ncl_preset: str | None = None,
     min_magnitude: float | None = None,
@@ -1100,6 +1130,7 @@ def _curly_vector_from_arrays(
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
+    color_along_curve: bool = False,
 ) -> CurlyVectorPlotSet:
     """Array-input adapter that preserves Cartopy and curvilinear support."""
     return _entry_adapter._curly_vector_from_arrays_impl(
@@ -1138,6 +1169,8 @@ def _curly_vector_from_arrays(
         ref_length_px=ref_length_px,
         min_frac_length=min_frac_length,
         min_distance=min_distance,
+        avoid_overlap=avoid_overlap,
+        min_path_distance=min_path_distance,
         allow_non_uniform_grid=allow_non_uniform_grid,
         ncl_preset=ncl_preset,
         min_magnitude=min_magnitude,
@@ -1148,6 +1181,7 @@ def _curly_vector_from_arrays(
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
+        color_along_curve=color_along_curve,
         resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
         asarray_fn=_filled_array_preserving_float32,
         prepare_curly_vector_dataset_inputs_fn=_prepare_curly_vector_dataset_inputs,
@@ -1259,6 +1293,17 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     min_distance : float, optional
         Minimum glyph-center spacing as a fraction of the axes width. If
         omitted, it is inferred from ``density``.
+    avoid_overlap : bool, optional
+        When ``True``, perform deterministic scan-order culling of colliding
+        display-space curves whose paths come closer than the resolved
+        clearance. Surviving glyphs are never shortened, preserving
+        quantitative length agreement with :class:`CurlyVectorKey`. When
+        ``min_path_distance`` is ``None``, clearance is derived from the
+        resolved candidate spacing.
+    min_path_distance : float, optional
+        Explicit minimum path-to-path clearance in normalized viewport fraction
+        (``>= 0.0``). Values ``> 0.0`` enable collision culling; ``0.0``
+        disables it.
     ncl_preset : {None, 'profile'}, optional
         Optional preset override for NCL-like glyph tuning. In most cases you
         can leave this as ``None`` and let Skyborn choose the default behavior.
@@ -1292,6 +1337,12 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     isel : mapping or tuple, optional
         Dataset-only selection forwarded before extracting ``x``, ``y``, ``u``,
         and ``v`` from ``ds``.
+    color_along_curve : bool, default: False
+        When ``True`` and ``color``/``c`` is a 2D scalar field, sample the
+        scalar field at every curve vertex and color each curved shaft segment
+        continuously along the trajectory (with arrow heads colored by their
+        tip vertex scalar). When ``False`` (default), each glyph uses a single
+        color sampled at its anchor center.
     **kwargs
         Additional style and artist options supported by the public wrapper.
 

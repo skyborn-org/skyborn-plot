@@ -354,7 +354,6 @@ fn test_trace_ncl_direction_and_batch_parity() {
         1400.0,
         512,
         true,
-        false,
     )
     .unwrap()
     .unwrap();
@@ -398,7 +397,6 @@ fn test_trace_ncl_direction_and_batch_parity() {
             0.0,
             1400.0,
             1400.0,
-            false,
         )
         .unwrap();
 
@@ -444,7 +442,6 @@ fn test_trace_ncl_direction_and_batch_parity() {
                     1400.0,
                     trace_step_budget(lengths[first_idx]),
                     true,
-                    false,
                 )
                 .unwrap()
                 .unwrap();
@@ -474,7 +471,6 @@ fn test_trace_ncl_direction_and_batch_parity() {
                     1400.0,
                     trace_step_budget(lengths[first_idx]),
                     true,
-                    false,
                 )
                 .unwrap()
                 .unwrap();
@@ -524,7 +520,6 @@ fn test_trace_ncl_glyphs_batch_truncation_count() {
         0.0,
         9000.0,
         9000.0,
-        false,
     )
     .unwrap();
     assert!(batch.truncated_count >= 1);
@@ -566,7 +561,6 @@ fn test_trace_viewport_clipping_and_edge_cases() {
         500.0,
         512,
         true,
-        false,
     )
     .unwrap()
     .unwrap();
@@ -597,7 +591,6 @@ fn test_trace_viewport_clipping_and_edge_cases() {
         10.0,
         10.0,
         64,
-        false,
         false,
     )
     .unwrap();
@@ -786,7 +779,6 @@ fn test_bug10_out_of_viewport_starts_rejected_without_stubs() {
         600.0,
         64,
         true,
-        false,
     )
     .unwrap();
     assert!(stub.is_none(), "out-of-viewport start must not emit 1-step stub");
@@ -815,7 +807,6 @@ fn test_bug10_out_of_viewport_starts_rejected_without_stubs() {
         600.0,
         64,
         true,
-        false,
     )
     .unwrap();
     assert!(crossing_in.is_none());
@@ -848,7 +839,6 @@ fn test_bug10_out_of_viewport_starts_rejected_without_stubs() {
         300.0,
         600.0,
         600.0,
-        false,
     )
     .unwrap();
     assert_eq!(batch.valid_indices, vec![3]);
@@ -1060,7 +1050,7 @@ fn test_cyclic_x_sampling_cell_valid_and_polar_ring_trace() {
     assert!(sampled.jacobians.is_some());
 
     // Trace a glyph centered right on the wrap boundary x=358 deg; it must cross 360 -> 0 cleanly.
-    let traced = trace_ncl_glyphs_batch(
+    let traced = trace_ncl_glyphs_batch_with_config(
         &u,
         &v,
         &polar_disp,
@@ -1080,7 +1070,10 @@ fn test_cyclic_x_sampling_cell_valid_and_polar_ring_trace() {
         0.0,
         1000.0,
         1000.0,
-        true,
+        super::TraceControlConfig {
+            cyclic_x: true,
+            ..super::TraceControlConfig::default()
+        },
     )
     .unwrap();
     assert_eq!(traced.valid_indices, vec![0]);
@@ -1120,7 +1113,7 @@ fn test_cyclic_x_sampling_cell_valid_and_polar_ring_trace() {
 
     // 4) Step display-distance jump guard across wrap even if cell_valid is forced true.
     let forced_valid = vec![true; (p_ny - 1) * p_nx];
-    let guarded = trace_ncl_direction(
+    let guarded = trace_ncl_direction_with_config(
         &u,
         &v,
         &split_disp,
@@ -1143,7 +1136,10 @@ fn test_cyclic_x_sampling_cell_valid_and_polar_ring_trace() {
         1000.0,
         128,
         true,
-        true,
+        super::TraceControlConfig {
+            cyclic_x: true,
+            ..super::TraceControlConfig::default()
+        },
     )
     .unwrap();
     if let Some(res) = guarded {
@@ -1153,4 +1149,564 @@ fn test_cyclic_x_sampling_cell_valid_and_polar_ring_trace() {
             assert!(jump <= 12.0, "wrap jump guard failed: jump={jump}");
         }
     }
+}
+
+#[test]
+fn test_filter_non_overlapping_curves_crossing_parallel_and_shadowing() {
+    // Viewport [0, 100] x [0, 100], min_clearance_frac = 0.05 (5 px)
+    // Curve 0: (10, 50) -> (90, 50) [horizontal]
+    // Curve 1: (50, 10) -> (50, 90) [crossing X-segment -> must be culled]
+    // Curve 2: (10, 53) -> (90, 53) [3 px away < 5 px -> must be culled]
+    // Curve 3: (10, 60) -> (90, 60) [10 px away > 5 px -> must be kept]
+    // Curve 4: (50, 58) -> (50, 90) [crosses curve 3 -> must be culled]
+    // Curve 5: (48, 10) -> (48, 40) [within 2 px of culled curve 1, >= 10 px from curve 0 & 3 -> must be kept]
+    let display_points = vec![
+        10.0, 50.0, 90.0, 50.0, // 0
+        50.0, 10.0, 50.0, 90.0, // 1
+        10.0, 53.0, 90.0, 53.0, // 2
+        10.0, 60.0, 90.0, 60.0, // 3
+        50.0, 58.0, 50.0, 90.0, // 4
+        48.0, 10.0, 48.0, 40.0, // 5
+    ];
+    let offsets = vec![0, 2, 4, 6, 8, 10, 12];
+
+    let kept =
+        filter_non_overlapping_curves(&display_points, &offsets, 0.0, 0.0, 100.0, 100.0, 0.05)
+            .unwrap();
+    assert_eq!(kept, vec![0, 3, 5]);
+
+    // Zero clearance disables culling and keeps all curves in scan order
+    let kept_all =
+        filter_non_overlapping_curves(&display_points, &offsets, 0.0, 0.0, 100.0, 100.0, 0.0)
+            .unwrap();
+    assert_eq!(kept_all, vec![0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn test_filter_non_overlapping_curves_matches_bruteforce_oracle() {
+    use super::collision::segment_segment_dist_sq;
+
+    // Deterministic multi-segment curves including negative/outside coordinates and long diagonals
+    let mut display_points = Vec::new();
+    let mut offsets = vec![0usize];
+    let mut seed: u64 = 0xCAFE_BABE_1029_3847;
+    let mut next_unit = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((seed >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+
+    for idx in 0..180 {
+        let n_pts = if idx % 15 == 0 { 2 } else { 4 };
+        let mut x = -30.0 + 260.0 * next_unit();
+        let mut y = -20.0 + 240.0 * next_unit();
+        let span = if idx % 15 == 0 { 180.0 } else { 18.0 };
+        let angle = next_unit() * std::f64::consts::TAU;
+        let step_x = angle.cos() * span;
+        let step_y = angle.sin() * span;
+        for _ in 0..n_pts {
+            display_points.push(x);
+            display_points.push(y);
+            x += step_x;
+            y += step_y;
+        }
+        offsets.push(display_points.len() / 2);
+    }
+
+    let vx0 = 10.0;
+    let vy0 = 20.0;
+    let vw = 200.0;
+    let vh = 180.0;
+
+    for clearance in [0.06, 0.002] {
+        let selected =
+            filter_non_overlapping_curves(&display_points, &offsets, vx0, vy0, vw, vh, clearance)
+                .unwrap();
+
+        let clearance_sq = clearance * clearance;
+        let n_curves = offsets.len() - 1;
+        let mut oracle = Vec::new();
+        for ci in 0..n_curves {
+            let s_i = offsets[ci];
+            let e_i = offsets[ci + 1];
+            let mut collides = false;
+            'outer: for &cj in &oracle {
+                let s_j = offsets[cj];
+                let e_j = offsets[cj + 1];
+                for pi in s_i..(e_i - 1) {
+                    let ax0 = (display_points[pi * 2] - vx0) / vw;
+                    let ay0 = (display_points[pi * 2 + 1] - vy0) / vh;
+                    let ax1 = (display_points[(pi + 1) * 2] - vx0) / vw;
+                    let ay1 = (display_points[(pi + 1) * 2 + 1] - vy0) / vh;
+                    for pj in s_j..(e_j - 1) {
+                        let bx0 = (display_points[pj * 2] - vx0) / vw;
+                        let by0 = (display_points[pj * 2 + 1] - vy0) / vh;
+                        let bx1 = (display_points[(pj + 1) * 2] - vx0) / vw;
+                        let by1 = (display_points[(pj + 1) * 2 + 1] - vy0) / vh;
+                        if segment_segment_dist_sq(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1)
+                            < clearance_sq
+                        {
+                            collides = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            if !collides {
+                oracle.push(ci);
+            }
+        }
+        assert_eq!(selected, oracle, "mismatch for clearance={clearance}");
+    }
+}
+
+#[test]
+fn test_filter_non_overlapping_curves_validation_and_degenerate_inputs() {
+    assert!(
+        filter_non_overlapping_curves(&[0.0, 0.0, 1.0], &[0, 1], 0.0, 0.0, 10.0, 10.0, 0.02)
+            .is_err()
+    );
+    assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, -0.01).is_err());
+    assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, f64::NAN).is_err());
+    assert!(
+        filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, f64::INFINITY).is_err()
+    );
+    assert!(filter_non_overlapping_curves(&[], &[], 0.0, 0.0, 10.0, 10.0, 0.02).is_err());
+    assert!(filter_non_overlapping_curves(
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0, 3],
+        0.0,
+        0.0,
+        10.0,
+        10.0,
+        0.02
+    )
+    .is_err());
+
+    // Empty curves, single-point curve, and NaN curve are skipped safely
+    let pts = vec![
+        1.0, 1.0, // curve 0: 1 point (skipped)
+        2.0, 2.0, f64::NAN, 3.0, // curve 1: non-finite (skipped)
+        4.0, 4.0, 8.0, 4.0, // curve 2: valid
+    ];
+    let offsets = vec![0, 1, 3, 5];
+    let kept = filter_non_overlapping_curves(&pts, &offsets, 0.0, 0.0, 10.0, 10.0, 0.05).unwrap();
+    assert_eq!(kept, vec![2]);
+}
+
+fn curve_from_headings(headings_deg: &[f64], step_len: f64) -> Vec<f64> {
+    let mut coords = Vec::with_capacity((headings_deg.len() + 1) * 2);
+    let mut x = 0.0;
+    let mut y = 0.0;
+    coords.push(x);
+    coords.push(y);
+    for &deg in headings_deg {
+        let rad = deg.to_radians();
+        x += step_len * rad.cos();
+        y += step_len * rad.sin();
+        coords.push(x);
+        coords.push(y);
+    }
+    coords
+}
+
+#[test]
+fn test_validate_display_curve_tightened_thresholds() {
+    // 1. Single-step turn > 36 deg rejected by default, accepted when relaxed to 45 deg
+    let step_kink = curve_from_headings(&[0.0, 42.0], 10.0);
+    assert!(!validate_display_curve(&step_kink, 500.0, 500.0).unwrap());
+    let relaxed_step = CurveValidationConfig {
+        max_step_turn_deg: 45.0,
+        ..CurveValidationConfig::default()
+    };
+    assert!(validate_display_curve_with_config(&step_kink, 500.0, 500.0, relaxed_step).unwrap());
+
+    // 2. Cumulative monotonic turn > 95 deg rejected by default, accepted at 110 deg
+    let monotonic_hook = curve_from_headings(&[0.0, 35.0, 70.0, 105.0], 10.0);
+    assert!(!validate_display_curve(&monotonic_hook, 500.0, 500.0).unwrap());
+    let relaxed_total = CurveValidationConfig {
+        max_total_turn_deg: 110.0,
+        max_tortuosity: 1.30,
+        ..CurveValidationConfig::default()
+    };
+    assert!(
+        validate_display_curve_with_config(&monotonic_hook, 500.0, 500.0, relaxed_total).unwrap()
+    );
+
+    // 3. Minor-side inflection > 10 deg (S-bend [+12, -12, -12], total=36 <= 45) rejected
+    let s_minor_over = curve_from_headings(&[0.0, 12.0, 0.0, -12.0], 10.0);
+    assert!(!validate_display_curve(&s_minor_over, 500.0, 500.0).unwrap());
+
+    // Mild S-bend within minor <= 10 deg and total <= 45 deg accepted
+    let s_mild = curve_from_headings(&[0.0, 8.0, 0.0], 10.0);
+    assert!(validate_display_curve(&s_mild, 500.0, 500.0).unwrap());
+
+    // 4. Inflection with minor_turn=6 (> 2 deg) and total_turn=48 (> 45 deg) rejected
+    let s_total_over = curve_from_headings(&[0.0, 21.0, 42.0, 36.0], 10.0);
+    assert!(!validate_display_curve(&s_total_over, 500.0, 500.0).unwrap());
+
+    // 5. Smooth C-curve with 0.5 deg wobble (minor <= 2 deg, total=54.5 <= 95) preserved
+    let smooth_c = curve_from_headings(&[0.0, 18.0, 36.0, 54.0, 53.5], 10.0);
+    assert!(validate_display_curve(&smooth_c, 500.0, 500.0).unwrap());
+
+    // 6. Quarter-circle arc with total_turn=90 <= 95 but tortuosity ~1.195 > 1.18 rejected
+    let tortuous_arc = curve_from_headings(&[0.0, 30.0, 60.0, 90.0], 10.0);
+    assert!(!validate_display_curve(&tortuous_arc, 500.0, 500.0).unwrap());
+
+    // 7. Invalid config thresholds return descriptive errors
+    for bad in [
+        CurveValidationConfig {
+            max_step_turn_deg: 0.0,
+            ..CurveValidationConfig::default()
+        },
+        CurveValidationConfig {
+            max_tortuosity: 0.95,
+            ..CurveValidationConfig::default()
+        },
+        CurveValidationConfig {
+            max_inflection_minor_turn_deg: -1.0,
+            ..CurveValidationConfig::default()
+        },
+        CurveValidationConfig {
+            max_total_turn_deg: f64::NAN,
+            ..CurveValidationConfig::default()
+        },
+    ] {
+        assert!(validate_display_curve_with_config(&smooth_c, 500.0, 500.0, bad).is_err());
+    }
+    assert!(trace_ncl_direction_with_config(
+        &[1.0; 4],
+        &[0.0; 4],
+        &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[true],
+        2,
+        2,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.5,
+        0.5,
+        10.0,
+        1.0,
+        2.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        16,
+        false,
+        TraceControlConfig {
+            min_speed_ratio: 1.0,
+            ..TraceControlConfig::default()
+        },
+    )
+    .is_err());
+}
+
+#[test]
+fn test_stagnation_cutoff_stops_cleanly_at_sink_and_source() {
+    let ny = 41;
+    let nx = 41;
+    let x_origin = -10.0;
+    let y_origin = -10.0;
+    let dx = 0.5;
+    let dy = 0.5;
+    let sink_uv = |x: f64, y: f64| -> (f64, f64) {
+        let e = (-(x * x + y * y) / 18.0).exp();
+        (-x * e, -y * e)
+    };
+    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
+        ny,
+        nx,
+        |ix, iy| sink_uv(x_origin + ix * dx, y_origin + iy * dy),
+        |ix, iy| {
+            (
+                (x_origin + ix * dx + 10.0) * 50.0,
+                (y_origin + iy * dy + 10.0) * 50.0,
+            )
+        },
+    );
+
+    // Forward trace into the convergence sink at (0, 0)
+    let sx = -1.2;
+    let sy = 0.2;
+    let (u0, v0) = sink_uv(sx, sy);
+    let seed_speed = fast_hypot(u0, v0);
+    let traced = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        sx,
+        sy,
+        180.0,
+        1.0,
+        3.0,
+        1.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        512,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    let end_x = traced.curve[traced.curve.len() - 2];
+    let end_y = traced.curve[traced.curve.len() - 1];
+    assert!(end_x < 0.0, "trace must stop before crossing sink (end_x={end_x})");
+    let (ue, ve) = sink_uv(end_x, end_y);
+    let end_speed = fast_hypot(ue, ve);
+    assert!(end_speed / seed_speed >= DEFAULT_MIN_SPEED_RATIO - 1e-4);
+    assert!(validate_display_curve(traced.display_curve.as_ref().unwrap(), 1000.0, 1000.0).unwrap());
+
+    // Disabling min_speed_ratio (0.0) lets the trace advance closer to the sink
+    let no_ratio = TraceControlConfig {
+        min_speed_ratio: 0.0,
+        ..TraceControlConfig::default()
+    };
+    let closer = trace_ncl_direction_with_config(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        sx,
+        sy,
+        180.0,
+        1.0,
+        3.0,
+        1.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        512,
+        true,
+        no_ratio,
+    )
+    .unwrap()
+    .unwrap();
+    let closer_end_x = closer.curve[closer.curve.len() - 2];
+    assert!(closer_end_x > end_x, "min_speed_ratio=0 should step closer to (0,0)");
+
+    // Backward trace into a divergence source must likewise stop before crossing (0, 0)
+    let src_u: Vec<f64> = u.iter().map(|val| -val).collect();
+    let src_v: Vec<f64> = v.iter().map(|val| -val).collect();
+    let src_traced = trace_ncl_direction(
+        &src_u,
+        &src_v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        1.2,
+        -0.2,
+        180.0,
+        -1.0,
+        3.0,
+        1.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        512,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    let src_end_x = src_traced.curve[src_traced.curve.len() - 2];
+    assert!(
+        src_end_x > 0.0,
+        "backward trace into source must not cross (0, 0) (src_end_x={src_end_x})"
+    );
+}
+
+#[test]
+fn test_multipole_divergent_potential_flow_no_wormy_glyphs() {
+    let ny = 41;
+    let nx = 61;
+    let interior_poles = [
+        (18.0_f64, 22.0_f64, -1.0_f64, 6.0_f64),
+        (30.0, 17.0, 0.95, 5.5),
+        (42.0, 23.0, -0.85, 6.0),
+        (12.0, 11.0, 0.75, 5.5),
+        (48.0, 12.0, 0.8, 5.5),
+    ];
+    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
+        ny,
+        nx,
+        |x, y| {
+            let mut ux = 0.0;
+            let mut vy = 0.0;
+            for &(px, py, amp, sig) in &interior_poles {
+                let ddx = x - px;
+                let ddy = y - py;
+                let g = amp * (-0.5 * (ddx * ddx + ddy * ddy) / (sig * sig)).exp();
+                ux += -g * ddx / (sig * sig);
+                vy += -g * ddy / (sig * sig);
+            }
+            (ux * 100.0, vy * 100.0)
+        },
+        |x, y| (x * 20.0, y * 20.0),
+    );
+    let mut centers = Vec::new();
+    let mut lengths = Vec::new();
+    for iy in 2..ny - 2 {
+        for ix in 2..nx - 2 {
+            if ix % 2 == 0 && iy % 2 == 0 {
+                centers.push(ix as f64);
+                centers.push(iy as f64);
+                lengths.push(70.0);
+            }
+        }
+    }
+    // Explicit near-singularity seeds right next to source/sink centers
+    for (sx, sy) in [(18.35, 22.15), (29.65, 17.2), (30.25, 16.75), (41.7, 23.2)] {
+        centers.push(sx);
+        centers.push(sy);
+        lengths.push(75.0);
+    }
+
+    let vw = (nx - 1) as f64 * 20.0;
+    let vh = (ny - 1) as f64 * 20.0;
+    for anchor in [TraceAnchor::Center, TraceAnchor::Tail, TraceAnchor::Head] {
+        let batch = trace_ncl_glyphs_batch(
+            &u,
+            &v,
+            &display_grid,
+            &cell_valid,
+            ny,
+            nx,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            &centers,
+            &lengths,
+            anchor,
+            3.0,
+            1.0,
+            0.0,
+            0.0,
+            vw,
+            vh,
+        )
+        .unwrap();
+        assert!(!batch.valid_indices.is_empty());
+        // Near-singularity seeds at the end must still produce clean glyphs via fallback/truncation
+        let total_centers = centers.len() / 2;
+        for near_idx in (total_centers - 4)..total_centers {
+            assert!(
+                batch.valid_indices.contains(&near_idx),
+                "near-singularity seed {near_idx} dropped for anchor={anchor:?}"
+            );
+        }
+        for w in batch.curve_offsets.windows(2) {
+            let seg = &batch.display_points[w[0] * 2..w[1] * 2];
+            assert!(
+                validate_display_curve(seg, vw, vh).unwrap(),
+                "rendered glyph violated tightened curve bounds"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_rotational_cyclone_smooth_curvature_preserved() {
+    let ny = 41;
+    let nx = 41;
+    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
+        ny,
+        nx,
+        |x, y| {
+            let dx = x - 20.0;
+            let dy = y - 20.0;
+            let e = (-(dx * dx + dy * dy) / 36.0).exp();
+            (-dy * e, dx * e)
+        },
+        |x, y| (x * 20.0, y * 20.0),
+    );
+    let mut centers = Vec::new();
+    let mut lengths = Vec::new();
+    for iy in (6..35).step_by(3) {
+        for ix in (6..35).step_by(3) {
+            if ix == 20 && iy == 20 {
+                continue;
+            }
+            centers.push(ix as f64);
+            centers.push(iy as f64);
+            lengths.push(60.0);
+        }
+    }
+    let vw = 800.0;
+    let vh = 800.0;
+    let batch = trace_ncl_glyphs_batch(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        &centers,
+        &lengths,
+        TraceAnchor::Center,
+        3.0,
+        1.0,
+        0.0,
+        0.0,
+        vw,
+        vh,
+    )
+    .unwrap();
+    assert_eq!(batch.valid_indices.len(), centers.len() / 2);
+
+    let mut max_turn_seen = 0.0_f64;
+    for w in batch.curve_offsets.windows(2) {
+        let seg = &batch.display_points[w[0] * 2..w[1] * 2];
+        assert!(validate_display_curve(seg, vw, vh).unwrap());
+        let n_pts = seg.len() / 2;
+        if n_pts >= 3 {
+            let mut tot = 0.0;
+            for i in 0..(n_pts - 2) {
+                let dx0 = seg[(i + 1) * 2] - seg[i * 2];
+                let dy0 = seg[(i + 1) * 2 + 1] - seg[i * 2 + 1];
+                let dx1 = seg[(i + 2) * 2] - seg[(i + 1) * 2];
+                let dy1 = seg[(i + 2) * 2 + 1] - seg[(i + 1) * 2 + 1];
+                let n0 = fast_hypot(dx0, dy0);
+                let n1 = fast_hypot(dx1, dy1);
+                if n0 > 1e-6 && n1 > 1e-6 {
+                    let dot = ((dx0 * dx1 + dy0 * dy1) / (n0 * n1)).clamp(-1.0, 1.0);
+                    tot += dot.acos() * (180.0 / std::f64::consts::PI);
+                }
+            }
+            if tot > max_turn_seen {
+                max_turn_seen = tot;
+            }
+        }
+    }
+    assert!(
+        max_turn_seen > 20.0,
+        "smooth cyclone curvature should remain >= 20 deg, got {max_turn_seen}"
+    );
 }

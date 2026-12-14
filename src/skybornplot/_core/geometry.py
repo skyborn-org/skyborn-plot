@@ -74,7 +74,55 @@ def _candidate_data_from_display_step(
     return _display_to_data(transform, candidate_display)
 
 
-def _evaluate_ncl_display_curve(curve, transform, viewport=None):
+_DEFAULT_MAX_STEP_TURN_DEG = 36.0
+_DEFAULT_MAX_TOTAL_TURN_DEG = 95.0
+_DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG = 45.0
+_DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG = 10.0
+_INFLECTION_MINOR_EPSILON_DEG = 2.0
+_DEFAULT_MAX_TORTUOSITY = 1.18
+
+
+def _evaluate_ncl_display_curve(
+    curve,
+    transform,
+    viewport=None,
+    *,
+    max_step_turn=_DEFAULT_MAX_STEP_TURN_DEG,
+    max_total_turn=_DEFAULT_MAX_TOTAL_TURN_DEG,
+    max_inflection_total_turn=_DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG,
+    max_inflection_minor_turn=_DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG,
+    max_tortuosity=_DEFAULT_MAX_TORTUOSITY,
+):
+    # Retained as the pure-Python/NumPy parity oracle alongside the default Rust
+    # `validate_display_curve` kernel invoked by `vector.py`.
+    max_step_turn = float(max_step_turn)
+    max_total_turn = float(max_total_turn)
+    max_inflection_total_turn = float(max_inflection_total_turn)
+    max_inflection_minor_turn = float(max_inflection_minor_turn)
+    max_tortuosity = float(max_tortuosity)
+    for value, lo, inclusive_lo, hi, msg in (
+        (max_step_turn, 0.0, False, 180.0, "max_step_turn must be finite and in (0, 180]"),
+        (max_total_turn, 0.0, False, np.inf, "max_total_turn must be finite and positive"),
+        (
+            max_inflection_total_turn,
+            0.0,
+            False,
+            np.inf,
+            "max_inflection_total_turn must be finite and positive",
+        ),
+        (
+            max_inflection_minor_turn,
+            0.0,
+            True,
+            np.inf,
+            "max_inflection_minor_turn must be finite and non-negative",
+        ),
+        (max_tortuosity, 1.0, True, np.inf, "max_tortuosity must be finite and >= 1.0"),
+    ):
+        lo_ok = value >= lo if inclusive_lo else value > lo
+        if not (np.isfinite(value) and lo_ok and value <= hi):
+            raise ValueError(msg)
+
     try:
         display_curve = transform.transform(np.asarray(curve, dtype=float))
     except Exception:
@@ -103,6 +151,10 @@ def _evaluate_ncl_display_curve(curve, transform, viewport=None):
     if arc_length <= 1e-6 or chord_length <= 1e-6:
         return None, False
 
+    tortuosity = arc_length / chord_length
+    if tortuosity > max_tortuosity:
+        return None, False
+
     directions = segments / seg_lengths[:, None]
     if len(directions) < 2:
         return display_curve, False
@@ -111,11 +163,17 @@ def _evaluate_ncl_display_curve(curve, transform, viewport=None):
     turn_angles = np.degrees(np.arccos(turn_cos))
     max_turn = float(np.max(turn_angles, initial=0.0))
     total_turn = float(np.sum(turn_angles))
-    tortuosity = arc_length / chord_length
+    if max_turn > max_step_turn:
+        return None, False
+    if total_turn > max_total_turn:
+        return None, False
 
     cross = (
         directions[:-1, 0] * directions[1:, 1] - directions[:-1, 1] * directions[1:, 0]
     )
+    pos_turn = float(np.sum(turn_angles[cross > 1e-6]))
+    neg_turn = float(np.sum(turn_angles[cross < -1e-6]))
+    minor_turn = min(pos_turn, neg_turn)
     turn_sign = np.sign(cross[np.abs(cross) > 1e-6])
     sign_changes = (
         int(np.count_nonzero(turn_sign[1:] * turn_sign[:-1] < 0))
@@ -123,13 +181,13 @@ def _evaluate_ncl_display_curve(curve, transform, viewport=None):
         else 0
     )
 
-    if tortuosity > 1.28:
+    if minor_turn > max_inflection_minor_turn:
         return None, False
-    if max_turn > 52.0:
-        return None, False
-    if total_turn > 120.0:
-        return None, False
-    if sign_changes > 0 and total_turn > 70.0:
+    if (
+        sign_changes > 0
+        and minor_turn > _INFLECTION_MINOR_EPSILON_DEG
+        and total_turn > max_inflection_total_turn
+    ):
         return None, False
     return display_curve, False
 

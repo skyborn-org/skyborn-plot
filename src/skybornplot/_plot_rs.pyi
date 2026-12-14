@@ -31,6 +31,7 @@ class nclcurly:
         max_steps: int = 512,
         return_display: bool | None = None,
         cyclic_x: bool = False,
+        min_speed_ratio: float = 0.25,
     ) -> NDArray[np.float64] | tuple[NDArray[np.float64], NDArray[np.float64]] | None: ...
 
     @staticmethod
@@ -92,6 +93,17 @@ class nclcurly:
     ) -> NDArray[np.intp]: ...
 
     @staticmethod
+    def filter_non_overlapping_curves(
+        display_points: ArrayLike,
+        curve_offsets: ArrayLike,
+        viewport_x0: float,
+        viewport_y0: float,
+        viewport_width: float,
+        viewport_height: float,
+        min_clearance_frac: float,
+    ) -> NDArray[np.intp]: ...
+
+    @staticmethod
     def generate_cell_candidates(
         corners: ArrayLike,
         mapped_corners: ArrayLike,
@@ -104,6 +116,11 @@ class nclcurly:
         display_curve: ArrayLike,
         viewport_width: float = 0.0,
         viewport_height: float = 0.0,
+        max_step_turn: float = 36.0,
+        max_total_turn: float = 95.0,
+        max_inflection_total_turn: float = 45.0,
+        max_inflection_minor_turn: float = 10.0,
+        max_tortuosity: float = 1.18,
     ) -> bool: ...
 
     @staticmethod
@@ -142,6 +159,12 @@ class nclcurly:
         viewport_x1: float,
         viewport_y1: float,
         cyclic_x: bool = False,
+        min_speed_ratio: float = 0.25,
+        max_step_turn: float = 36.0,
+        max_total_turn: float = 95.0,
+        max_inflection_total_turn: float = 45.0,
+        max_inflection_minor_turn: float = 10.0,
+        max_tortuosity: float = 1.18,
     ) -> tuple[
         NDArray[np.float64],
         NDArray[np.float64],

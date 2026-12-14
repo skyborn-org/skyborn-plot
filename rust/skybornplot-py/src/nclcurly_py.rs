@@ -7,19 +7,91 @@ use skybornplot_core::ncl_curly::{
     build_filled_arrow_polygons as rs_build_filled_arrow_polygons,
     build_open_arrow_segments as rs_build_open_arrow_segments,
     compute_display_cell_valid as rs_compute_display_cell_valid,
+    filter_non_overlapping_curves as rs_filter_non_overlapping_curves,
     generate_cell_candidates as rs_generate_cell_candidates,
     sample_display_grid as rs_sample_display_grid,
     sample_grid_field as rs_sample_grid_field,
     sample_grid_field_array as rs_sample_grid_field_array,
     thin_display_candidates as rs_thin_display_candidates,
     thin_mapped_candidates as rs_thin_mapped_candidates,
-    trace_ncl_direction as rs_trace_ncl_direction,
-    trace_ncl_glyphs_batch as rs_trace_ncl_glyphs_batch,
-    validate_display_curve as rs_validate_display_curve,
-    NclCurlyError, TraceAnchor,
+    trace_ncl_direction_with_config as rs_trace_ncl_direction_with_config,
+    trace_ncl_glyphs_batch_with_config as rs_trace_ncl_glyphs_batch_with_config,
+    validate_display_curve_with_config as rs_validate_display_curve_with_config,
+    CurveValidationConfig, NclCurlyError, TraceAnchor, TraceControlConfig,
 };
 
 use crate::{extract_1d_usize_offsets, maybe_detach, usize_vec_to_intp, BoolBuffer, F64Buffer};
+
+type TraceGridBuffers<'py> = (
+    F64Buffer<'py>,
+    F64Buffer<'py>,
+    F64Buffer<'py>,
+    BoolBuffer<'py>,
+    usize,
+    usize,
+);
+
+fn extract_trace_grid_buffers<'py>(
+    py: Python<'py>,
+    u: &Bound<'py, PyAny>,
+    v: &Bound<'py, PyAny>,
+    display_grid: &Bound<'py, PyAny>,
+    cell_valid: &Bound<'py, PyAny>,
+    allow_degenerate: bool,
+    cyclic_x: bool,
+) -> PyResult<Option<TraceGridBuffers<'py>>> {
+    let u_buf = F64Buffer::extract(py, u)?;
+    let v_buf = F64Buffer::extract(py, v)?;
+    let disp_buf = F64Buffer::extract(py, display_grid)?;
+    let valid_buf = BoolBuffer::extract(py, cell_valid)?;
+
+    let u_shape = u_buf.shape();
+    let v_shape = v_buf.shape();
+    let disp_shape = disp_buf.shape();
+    let valid_shape = valid_buf.shape();
+
+    if u_shape.len() != 2 || v_shape.len() != 2 {
+        return Err(PyValueError::new_err("u and v must be 2D float64 arrays"));
+    }
+    if disp_shape.len() != 3 || disp_shape[2] != 2 {
+        return Err(PyValueError::new_err(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
+    }
+    if valid_shape.len() != 2 {
+        return Err(PyValueError::new_err(
+            "cell_valid must be a 2D boolean array",
+        ));
+    }
+
+    let ny = u_shape[0];
+    let nx = u_shape[1];
+    if v_shape[0] != ny || v_shape[1] != nx {
+        return Err(PyValueError::new_err("u and v must share the same shape"));
+    }
+    if disp_shape[0] != ny || disp_shape[1] != nx {
+        return Err(PyValueError::new_err(
+            "display_grid must match the u/v grid shape",
+        ));
+    }
+    if ny < 2 || nx < 2 {
+        return if allow_degenerate {
+            Ok(None)
+        } else {
+            Err(PyValueError::new_err("grid must contain at least one cell"))
+        };
+    }
+    let expected_cell_nx = if cyclic_x { nx } else { nx - 1 };
+    if valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx {
+        return Err(PyValueError::new_err(if cyclic_x {
+            "cell_valid must have shape (ny-1, nx)"
+        } else {
+            "cell_valid must have shape (ny-1, nx-1)"
+        }));
+    }
+
+    Ok(Some((u_buf, v_buf, disp_buf, valid_buf, ny, nx)))
+}
 
 #[inline]
 fn to_py_err(err: NclCurlyError) -> PyErr {
@@ -61,7 +133,8 @@ fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {
     viewport_y1,
     max_steps=512,
     return_display=None,
-    cyclic_x=false
+    cyclic_x=false,
+    min_speed_ratio=0.25
 ))]
 #[allow(clippy::too_many_arguments)]
 fn trace_ncl_direction<'py>(
@@ -87,57 +160,25 @@ fn trace_ncl_direction<'py>(
     max_steps: isize,
     return_display: Option<&Bound<'py, PyAny>>,
     cyclic_x: bool,
+    min_speed_ratio: f64,
 ) -> PyResult<Py<PyAny>> {
+    let config = TraceControlConfig {
+        min_speed_ratio,
+        cyclic_x,
+        ..TraceControlConfig::default()
+    };
+    config.validate().map_err(to_py_err)?;
+
     let ret_display = match return_display {
         Some(obj) => obj.is_truthy()?,
         None => false,
     };
 
-    let u_buf = F64Buffer::extract(py, u)?;
-    let v_buf = F64Buffer::extract(py, v)?;
-    let disp_buf = F64Buffer::extract(py, display_grid)?;
-    let valid_buf = BoolBuffer::extract(py, cell_valid)?;
-
-    let u_shape = u_buf.shape();
-    let v_shape = v_buf.shape();
-    let disp_shape = disp_buf.shape();
-    let valid_shape = valid_buf.shape();
-
-    if u_shape.len() != 2 || v_shape.len() != 2 {
-        return Err(PyValueError::new_err("u and v must be 2D float64 arrays"));
-    }
-    if disp_shape.len() != 3 || disp_shape[2] != 2 {
-        return Err(PyValueError::new_err(
-            "display_grid must have shape (ny, nx, 2)",
-        ));
-    }
-    if valid_shape.len() != 2 {
-        return Err(PyValueError::new_err(
-            "cell_valid must be a 2D boolean array",
-        ));
-    }
-
-    let ny = u_shape[0];
-    let nx = u_shape[1];
-    if v_shape[0] != ny || v_shape[1] != nx {
-        return Err(PyValueError::new_err("u and v must share the same shape"));
-    }
-    if disp_shape[0] != ny || disp_shape[1] != nx {
-        return Err(PyValueError::new_err(
-            "display_grid must match the u/v grid shape",
-        ));
-    }
-    if ny < 2 || nx < 2 {
+    let Some((u_buf, v_buf, disp_buf, valid_buf, ny, nx)) =
+        extract_trace_grid_buffers(py, u, v, display_grid, cell_valid, true, cyclic_x)?
+    else {
         return Ok(py.None());
-    }
-    let expected_cell_nx = if cyclic_x { nx } else { nx - 1 };
-    if valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx {
-        return Err(PyValueError::new_err(if cyclic_x {
-            "cell_valid must have shape (ny-1, nx)"
-        } else {
-            "cell_valid must have shape (ny-1, nx-1)"
-        }));
-    }
+    };
 
     let clamped_steps = max_steps.clamp(1, 4096) as usize;
     let u_slice = u_buf.as_slice();
@@ -145,7 +186,7 @@ fn trace_ncl_direction<'py>(
     let disp_slice = disp_buf.as_slice();
     let valid_slice = valid_buf.as_slice();
     let res = maybe_detach(py, clamped_steps.saturating_mul(8), || {
-        rs_trace_ncl_direction(
+        rs_trace_ncl_direction_with_config(
             u_slice,
             v_slice,
             disp_slice,
@@ -168,7 +209,7 @@ fn trace_ncl_direction<'py>(
             viewport_y1,
             clamped_steps,
             ret_display,
-            cyclic_x,
+            config,
         )
     })
     .map_err(to_py_err)?;
@@ -434,6 +475,56 @@ fn thin_display_candidates<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (
+    display_points,
+    curve_offsets,
+    viewport_x0,
+    viewport_y0,
+    viewport_width,
+    viewport_height,
+    min_clearance_frac
+))]
+#[allow(clippy::too_many_arguments)]
+fn filter_non_overlapping_curves<'py>(
+    py: Python<'py>,
+    display_points: &Bound<'py, PyAny>,
+    curve_offsets: &Bound<'py, PyAny>,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    min_clearance_frac: f64,
+) -> PyResult<Py<PyArray1<isize>>> {
+    let pts_buf = F64Buffer::extract(py, display_points)?;
+    let pts_shape = pts_buf.shape();
+    if pts_shape.len() != 2 || pts_shape[1] != 2 {
+        return Err(PyValueError::new_err(
+            "display_points must have shape (M, 2)",
+        ));
+    }
+    let offsets = extract_1d_usize_offsets(
+        py,
+        curve_offsets,
+        "curve_offsets must be a 1D array",
+        "curve_offsets must be monotonic and stay within display_points",
+    )?;
+    let pts_slice = pts_buf.as_slice();
+    let selected = maybe_detach(py, pts_slice.len(), || {
+        rs_filter_non_overlapping_curves(
+            pts_slice,
+            &offsets,
+            viewport_x0,
+            viewport_y0,
+            viewport_width,
+            viewport_height,
+            min_clearance_frac,
+        )
+    })
+    .map_err(to_py_err)?;
+    Ok(usize_vec_to_intp(py, selected))
+}
+
+#[pyfunction]
 #[pyo3(signature = (corners, mapped_corners, source_points, spacing_frac))]
 fn generate_cell_candidates<'py>(
     py: Python<'py>,
@@ -485,20 +576,48 @@ fn generate_cell_candidates<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (display_curve, viewport_width=0.0, viewport_height=0.0))]
+#[pyo3(signature = (
+    display_curve,
+    viewport_width=0.0,
+    viewport_height=0.0,
+    max_step_turn=36.0,
+    max_total_turn=95.0,
+    max_inflection_total_turn=45.0,
+    max_inflection_minor_turn=10.0,
+    max_tortuosity=1.18
+))]
+#[allow(clippy::too_many_arguments)]
 fn validate_display_curve<'py>(
     py: Python<'py>,
     display_curve: &Bound<'py, PyAny>,
     viewport_width: f64,
     viewport_height: f64,
+    max_step_turn: f64,
+    max_total_turn: f64,
+    max_inflection_total_turn: f64,
+    max_inflection_minor_turn: f64,
+    max_tortuosity: f64,
 ) -> PyResult<bool> {
+    let config = CurveValidationConfig {
+        max_step_turn_deg: max_step_turn,
+        max_total_turn_deg: max_total_turn,
+        max_inflection_total_turn_deg: max_inflection_total_turn,
+        max_inflection_minor_turn_deg: max_inflection_minor_turn,
+        max_tortuosity,
+    };
+    config.validate().map_err(to_py_err)?;
     let curve_buf = F64Buffer::extract(py, display_curve)?;
     let shape = curve_buf.shape();
     if shape.len() != 2 || shape[1] != 2 {
         return Err(PyValueError::new_err("display_curve must have shape (N, 2)"));
     }
-    rs_validate_display_curve(curve_buf.as_slice(), viewport_width, viewport_height)
-        .map_err(to_py_err)
+    rs_validate_display_curve_with_config(
+        curve_buf.as_slice(),
+        viewport_width,
+        viewport_height,
+        config,
+    )
+    .map_err(to_py_err)
 }
 
 fn validate_arrow_batch_inputs<'py>(
@@ -626,7 +745,13 @@ fn build_filled_arrow_polygons<'py>(
     viewport_y0,
     viewport_x1,
     viewport_y1,
-    cyclic_x=false
+    cyclic_x=false,
+    min_speed_ratio=0.25,
+    max_step_turn=36.0,
+    max_total_turn=95.0,
+    max_inflection_total_turn=45.0,
+    max_inflection_minor_turn=10.0,
+    max_tortuosity=1.18
 ))]
 #[allow(clippy::too_many_arguments)]
 fn trace_ncl_glyphs_batch<'py>(
@@ -649,6 +774,12 @@ fn trace_ncl_glyphs_batch<'py>(
     viewport_x1: f64,
     viewport_y1: f64,
     cyclic_x: bool,
+    min_speed_ratio: f64,
+    max_step_turn: f64,
+    max_total_turn: f64,
+    max_inflection_total_turn: f64,
+    max_inflection_minor_turn: f64,
+    max_tortuosity: f64,
 ) -> PyResult<(
     Py<PyArray2<f64>>,
     Py<PyArray2<f64>>,
@@ -656,35 +787,28 @@ fn trace_ncl_glyphs_batch<'py>(
     Py<PyArray1<isize>>,
     usize,
 )> {
+    let config = TraceControlConfig {
+        min_speed_ratio,
+        cyclic_x,
+        validation: CurveValidationConfig {
+            max_step_turn_deg: max_step_turn,
+            max_total_turn_deg: max_total_turn,
+            max_inflection_total_turn_deg: max_inflection_total_turn,
+            max_inflection_minor_turn_deg: max_inflection_minor_turn,
+            max_tortuosity,
+        },
+        ..TraceControlConfig::default()
+    };
+    config.validate().map_err(to_py_err)?;
     let parsed_anchor = TraceAnchor::parse(anchor).map_err(to_py_err)?;
 
-    let u_buf = F64Buffer::extract(py, u)?;
-    let v_buf = F64Buffer::extract(py, v)?;
-    let disp_buf = F64Buffer::extract(py, display_grid)?;
-    let valid_buf = BoolBuffer::extract(py, cell_valid)?;
+    let grid_bufs =
+        extract_trace_grid_buffers(py, u, v, display_grid, cell_valid, true, cyclic_x)?;
     let centers_buf = F64Buffer::extract(py, centers)?;
     let lengths_buf = F64Buffer::extract(py, target_lengths_px)?;
 
-    let u_shape = u_buf.shape();
-    let v_shape = v_buf.shape();
-    let disp_shape = disp_buf.shape();
-    let valid_shape = valid_buf.shape();
     let c_shape = centers_buf.shape();
     let l_shape = lengths_buf.shape();
-
-    if u_shape.len() != 2 || v_shape.len() != 2 {
-        return Err(PyValueError::new_err("u and v must be 2D float64 arrays"));
-    }
-    if disp_shape.len() != 3 || disp_shape[2] != 2 {
-        return Err(PyValueError::new_err(
-            "display_grid must have shape (ny, nx, 2)",
-        ));
-    }
-    if valid_shape.len() != 2 {
-        return Err(PyValueError::new_err(
-            "cell_valid must be a 2D boolean array",
-        ));
-    }
     if c_shape.len() != 2 || c_shape[1] != 2 {
         return Err(PyValueError::new_err("centers must have shape (M, 2)"));
     }
@@ -694,24 +818,17 @@ fn trace_ncl_glyphs_batch<'py>(
         ));
     }
 
-    let ny = u_shape[0];
-    let nx = u_shape[1];
-    if v_shape[0] != ny || v_shape[1] != nx {
-        return Err(PyValueError::new_err("u and v must share the same shape"));
-    }
-    if disp_shape[0] != ny || disp_shape[1] != nx {
-        return Err(PyValueError::new_err(
-            "display_grid must match the u/v grid shape",
-        ));
-    }
-    let expected_cell_nx = if cyclic_x { nx } else { nx - 1 };
-    if ny >= 2 && nx >= 2 && (valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx) {
-        return Err(PyValueError::new_err(if cyclic_x {
-            "cell_valid must have shape (ny-1, nx)"
-        } else {
-            "cell_valid must have shape (ny-1, nx-1)"
-        }));
-    }
+    let Some((u_buf, v_buf, disp_buf, valid_buf, ny, nx)) = grid_bufs else {
+        let data_arr = PyArray1::from_vec(py, Vec::<f64>::new())
+            .reshape([0, 2])?
+            .unbind();
+        let disp_arr = PyArray1::from_vec(py, Vec::<f64>::new())
+            .reshape([0, 2])?
+            .unbind();
+        let offsets_arr = usize_vec_to_intp(py, vec![0]);
+        let valid_idx_arr = usize_vec_to_intp(py, Vec::new());
+        return Ok((data_arr, disp_arr, offsets_arr, valid_idx_arr, 0));
+    };
 
     let n_centers = c_shape[0];
     let u_slice = u_buf.as_slice();
@@ -722,7 +839,7 @@ fn trace_ncl_glyphs_batch<'py>(
     let l_slice = lengths_buf.as_slice();
 
     let res = maybe_detach(py, n_centers.saturating_mul(512), || {
-        rs_trace_ncl_glyphs_batch(
+        rs_trace_ncl_glyphs_batch_with_config(
             u_slice,
             v_slice,
             disp_slice,
@@ -742,7 +859,7 @@ fn trace_ncl_glyphs_batch<'py>(
             viewport_y0,
             viewport_x1,
             viewport_y1,
-            cyclic_x,
+            config,
         )
     })
     .map_err(to_py_err)?;
@@ -775,6 +892,7 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(sample_display_grid, &sub)?)?;
     sub.add_function(wrap_pyfunction!(thin_mapped_candidates, &sub)?)?;
     sub.add_function(wrap_pyfunction!(thin_display_candidates, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(filter_non_overlapping_curves, &sub)?)?;
     sub.add_function(wrap_pyfunction!(generate_cell_candidates, &sub)?)?;
     sub.add_function(wrap_pyfunction!(validate_display_curve, &sub)?)?;
     sub.add_function(wrap_pyfunction!(build_open_arrow_segments, &sub)?)?;

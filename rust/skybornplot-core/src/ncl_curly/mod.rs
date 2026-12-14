@@ -3,7 +3,9 @@
 use std::fmt;
 
 mod arrows;
+mod collision;
 mod grid;
+mod spatial_hash;
 mod stipple;
 mod thinning;
 mod trace;
@@ -28,12 +30,20 @@ pub(super) fn fast_hypot(x: f64, y: f64) -> f64 {
 }
 
 pub use arrows::{build_filled_arrow_polygons, build_open_arrow_segments};
+pub use collision::filter_non_overlapping_curves;
 pub use grid::{
     compute_display_cell_valid, sample_display_grid, sample_grid_field, sample_grid_field_array,
 };
 pub use stipple::generate_cell_candidates;
 pub use thinning::{thin_display_candidates, thin_mapped_candidates};
-pub use trace::{trace_ncl_direction, trace_ncl_glyphs_batch, validate_display_curve};
+pub use trace::{
+    trace_ncl_direction, trace_ncl_direction_with_config, trace_ncl_glyphs_batch,
+    trace_ncl_glyphs_batch_with_config, validate_display_curve,
+    validate_display_curve_with_config, CurveValidationConfig, TraceControlConfig,
+    DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG, DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG,
+    DEFAULT_MAX_STEP_FIELD_TURN_DEG, DEFAULT_MAX_STEP_TURN_DEG, DEFAULT_MAX_TORTUOSITY,
+    DEFAULT_MAX_TOTAL_TURN_DEG, DEFAULT_MIN_SPEED_RATIO,
+};
 
 /// Error returned when an `ncl_curly` kernel receives invalid array dimensions or parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]

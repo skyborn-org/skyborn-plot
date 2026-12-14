@@ -11,9 +11,221 @@ const TRACE_BATCH_CHUNK_SIZE: usize = 64;
 const MIN_ACCEPTED_TRACE_STEP_PX: f64 = 0.2;
 const MAX_NATIVE_TRACE_STEPS: usize = 4096;
 const RAD_TO_DEG: f64 = 180.0 / std::f64::consts::PI;
-// cos(52 deg) ≈ 0.6156614753256583; subtracting 1e-12 avoids any boundary false-reject
-// before falling through to exact `dot.acos() * RAD_TO_DEG > 52.0`.
-const COS_52_DEG_LOWER: f64 = 0.615_661_475_324;
+
+/// Default minimum local-to-seed wind speed ratio before a half-trace stops early.
+pub const DEFAULT_MIN_SPEED_RATIO: f64 = 0.25;
+/// Default maximum single-step physical wind vector turn in degrees during integration.
+pub const DEFAULT_MAX_STEP_FIELD_TURN_DEG: f64 = 45.0;
+/// Default maximum single-step display turning angle in degrees.
+pub const DEFAULT_MAX_STEP_TURN_DEG: f64 = 36.0;
+/// Default maximum cumulative display turning angle in degrees.
+pub const DEFAULT_MAX_TOTAL_TURN_DEG: f64 = 95.0;
+/// Default maximum cumulative display turning angle in degrees when a curve inflects.
+pub const DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG: f64 = 45.0;
+/// Default maximum minor-side turning angle in degrees when a curve inflects.
+pub const DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG: f64 = 10.0;
+const INFLECTION_MINOR_EPSILON_DEG: f64 = 2.0;
+/// Default maximum display arc-to-chord tortuosity ratio.
+pub const DEFAULT_MAX_TORTUOSITY: f64 = 1.18;
+
+const DEFAULT_COS_MAX_FIELD_TURN: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const DEFAULT_COS_MAX_STEP_TURN_LOWER: f64 = 0.809_016_994_374_947_5 - 1e-12;
+const DEFAULT_COS_SQ_MAX_STEP_TURN_LOWER: f64 =
+    DEFAULT_COS_MAX_STEP_TURN_LOWER * DEFAULT_COS_MAX_STEP_TURN_LOWER;
+
+#[derive(Clone, Copy)]
+struct PreparedValidation {
+    config: CurveValidationConfig,
+    cos_max_step_turn_lower: f64,
+    cos_sq_max_step_turn_lower: f64,
+}
+
+impl PreparedValidation {
+    #[inline]
+    fn new(config: CurveValidationConfig) -> Self {
+        let cos_max_step_turn_lower = if config.max_step_turn_deg == DEFAULT_MAX_STEP_TURN_DEG {
+            DEFAULT_COS_MAX_STEP_TURN_LOWER
+        } else {
+            config.max_step_turn_deg.to_radians().cos() - 1e-12
+        };
+        let cos_sq_max_step_turn_lower = if config.max_step_turn_deg == DEFAULT_MAX_STEP_TURN_DEG {
+            DEFAULT_COS_SQ_MAX_STEP_TURN_LOWER
+        } else {
+            cos_max_step_turn_lower * cos_max_step_turn_lower
+        };
+        Self {
+            config,
+            cos_max_step_turn_lower,
+            cos_sq_max_step_turn_lower,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PreparedTraceControl {
+    min_speed_ratio_sq: f64,
+    cos_max_field_turn: f64,
+    validation: PreparedValidation,
+}
+
+impl PreparedTraceControl {
+    #[inline]
+    fn new(config: TraceControlConfig) -> Self {
+        let cos_max_field_turn =
+            if config.max_step_field_turn_deg == DEFAULT_MAX_STEP_FIELD_TURN_DEG {
+                DEFAULT_COS_MAX_FIELD_TURN
+            } else {
+                config.max_step_field_turn_deg.to_radians().cos()
+            };
+        Self {
+            min_speed_ratio_sq: config.min_speed_ratio * config.min_speed_ratio,
+            cos_max_field_turn,
+            validation: PreparedValidation::new(config.validation),
+        }
+    }
+}
+
+#[inline(always)]
+fn state_within_field_turn(
+    seed: &SampleState,
+    next: &SampleState,
+    min_speed_sq: f64,
+    cos_limit: f64,
+) -> bool {
+    if next.speed_sq < min_speed_sq {
+        return false;
+    }
+    let dot = seed.dir_x * next.dir_x + seed.dir_y * next.dir_y;
+    dot.is_finite() && dot >= cos_limit
+}
+
+/// Configuration bounds for validating display-space curly-vector curves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurveValidationConfig {
+    /// Maximum single-step display turning angle in degrees.
+    pub max_step_turn_deg: f64,
+    /// Maximum cumulative display turning angle in degrees.
+    pub max_total_turn_deg: f64,
+    /// Maximum cumulative turning angle allowed when a curve reverses curvature sign.
+    pub max_inflection_total_turn_deg: f64,
+    /// Maximum minor-side turning angle in degrees allowed when curvature reverses sign.
+    pub max_inflection_minor_turn_deg: f64,
+    /// Maximum allowed ratio of arc length to chord length.
+    pub max_tortuosity: f64,
+}
+
+impl Default for CurveValidationConfig {
+    fn default() -> Self {
+        Self {
+            max_step_turn_deg: DEFAULT_MAX_STEP_TURN_DEG,
+            max_total_turn_deg: DEFAULT_MAX_TOTAL_TURN_DEG,
+            max_inflection_total_turn_deg: DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG,
+            max_inflection_minor_turn_deg: DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG,
+            max_tortuosity: DEFAULT_MAX_TORTUOSITY,
+        }
+    }
+}
+
+impl CurveValidationConfig {
+    /// Validate that all curve quality thresholds are finite and within valid bounds.
+    pub fn validate(&self) -> Result<(), NclCurlyError> {
+        if !self.max_step_turn_deg.is_finite()
+            || self.max_step_turn_deg <= 0.0
+            || self.max_step_turn_deg > 180.0
+        {
+            return Err(NclCurlyError::new(
+                "max_step_turn_deg must be finite and in (0, 180]",
+            ));
+        }
+        if !self.max_total_turn_deg.is_finite() || self.max_total_turn_deg <= 0.0 {
+            return Err(NclCurlyError::new(
+                "max_total_turn_deg must be finite and positive",
+            ));
+        }
+        if !self.max_inflection_total_turn_deg.is_finite()
+            || self.max_inflection_total_turn_deg <= 0.0
+        {
+            return Err(NclCurlyError::new(
+                "max_inflection_total_turn_deg must be finite and positive",
+            ));
+        }
+        if !self.max_inflection_minor_turn_deg.is_finite()
+            || self.max_inflection_minor_turn_deg < 0.0
+        {
+            return Err(NclCurlyError::new(
+                "max_inflection_minor_turn_deg must be finite and non-negative",
+            ));
+        }
+        if !self.max_tortuosity.is_finite() || self.max_tortuosity < 1.0 {
+            return Err(NclCurlyError::new(
+                "max_tortuosity must be finite and >= 1.0",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[inline(always)]
+fn within_cyclic_step_jump(
+    grid: &GridInfo,
+    cur_x: f64,
+    cur_y: f64,
+    next: &SampleState,
+    max_jump: f64,
+) -> bool {
+    if !grid.cyclic_x {
+        return true;
+    }
+    let jump = fast_hypot(next.display_x - cur_x, next.display_y - cur_y);
+    jump.is_finite() && jump <= max_jump
+}
+
+/// Configuration controlling streamline integration stagnation cutoffs and curve validation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TraceControlConfig {
+    /// Minimum local-to-seed wind speed ratio before a half-trace stops early (`0.0` disables).
+    pub min_speed_ratio: f64,
+    /// Maximum single-step physical vector direction turn in degrees during integration.
+    pub max_step_field_turn_deg: f64,
+    /// Whether the horizontal x-axis wraps periodically (`0..360` or open global longitude).
+    pub cyclic_x: bool,
+    /// Validation thresholds applied to assembled curves.
+    pub validation: CurveValidationConfig,
+}
+
+impl Default for TraceControlConfig {
+    fn default() -> Self {
+        Self {
+            min_speed_ratio: DEFAULT_MIN_SPEED_RATIO,
+            max_step_field_turn_deg: DEFAULT_MAX_STEP_FIELD_TURN_DEG,
+            cyclic_x: false,
+            validation: CurveValidationConfig::default(),
+        }
+    }
+}
+
+impl TraceControlConfig {
+    /// Validate tracing control bounds and nested curve validation thresholds.
+    pub fn validate(&self) -> Result<(), NclCurlyError> {
+        if !self.min_speed_ratio.is_finite()
+            || self.min_speed_ratio < 0.0
+            || self.min_speed_ratio >= 1.0
+        {
+            return Err(NclCurlyError::new(
+                "min_speed_ratio must be finite and in [0, 1)",
+            ));
+        }
+        if !self.max_step_field_turn_deg.is_finite()
+            || self.max_step_field_turn_deg <= 0.0
+            || self.max_step_field_turn_deg > 180.0
+        {
+            return Err(NclCurlyError::new(
+                "max_step_field_turn_deg must be finite and in (0, 180]",
+            ));
+        }
+        self.validation.validate()
+    }
+}
 
 #[inline]
 fn display_step_to_data(
@@ -124,6 +336,8 @@ struct ProposedStep {
     candidate_y: f64,
     candidate_display_x: f64,
     candidate_display_y: f64,
+    display_step_x: f64,
+    display_step_y: f64,
     actual_step: f64,
     clipped: bool,
 }
@@ -201,6 +415,8 @@ fn propose_trace_step(
         candidate_y,
         candidate_display_x,
         candidate_display_y,
+        display_step_x,
+        display_step_y,
         actual_step,
         clipped,
     })
@@ -227,6 +443,7 @@ fn trace_ncl_direction_into(
     viewport_x1: f64,
     viewport_y1: f64,
     max_steps: usize,
+    control: &PreparedTraceControl,
     curve: &mut Vec<f64>,
     mut display_curve: Option<&mut Vec<f64>>,
 ) -> (bool, bool) {
@@ -256,6 +473,11 @@ fn trace_ncl_direction_into(
     }
 
     let max_steps = max_steps.clamp(1, MAX_NATIVE_TRACE_STEPS);
+    let min_speed_sq = initial_state.speed_sq * control.min_speed_ratio_sq;
+    let cos_max_field_turn = control.cos_max_field_turn;
+    let cos_max_step_turn_lower = control.validation.cos_max_step_turn_lower;
+    let cos_sq_max_step_turn_lower = control.validation.cos_sq_max_step_turn_lower;
+    let max_step_turn_deg = control.validation.config.max_step_turn_deg;
 
     curve.push(start_x);
     curve.push(start_y);
@@ -266,44 +488,23 @@ fn trace_ncl_direction_into(
 
     let mut current_data_x = start_x;
     let mut current_data_y = start_y;
+    let mut current_state = *initial_state;
     let mut previous_display_x = 0.0;
     let mut previous_display_y = 0.0;
     let mut has_previous_display = false;
+    let mut prev_seg: Option<(f64, f64, f64)> = None;
     let mut travelled = 0.0;
 
-    for step_index in 0..max_steps {
+    for _step_index in 0..max_steps {
         let remaining = max_length_px - travelled;
         if !remaining.is_finite() || remaining <= 1e-6 {
             break;
         }
 
-        let state = if step_index == 0 {
-            *initial_state
-        } else {
-            match sample_state(
-                grid,
-                u_data,
-                v_data,
-                display_data,
-                cell_valid_data,
-                current_data_x,
-                current_data_y,
-            ) {
-                Some(s) => {
-                    if grid.cyclic_x && has_previous_display {
-                        let step_dist = fast_hypot(
-                            s.display_x - previous_display_x,
-                            s.display_y - previous_display_y,
-                        );
-                        if !step_dist.is_finite() || step_dist > (step_px * 4.0).max(1.0) {
-                            break;
-                        }
-                    }
-                    s
-                }
-                None => break,
-            }
-        };
+        let state = current_state;
+        if state.speed_sq < min_speed_sq {
+            break;
+        }
 
         let current_display_x = state.display_x;
         let current_display_y = state.display_y;
@@ -326,7 +527,7 @@ fn trace_ncl_direction_into(
             break;
         }
 
-        let mut chosen = match propose_trace_step(
+        let trial = match propose_trace_step(
             grid,
             current_data_x,
             current_data_y,
@@ -351,7 +552,75 @@ fn trace_ncl_direction_into(
             None => break,
         };
 
-        if let Some(next_state) = sample_state(
+        let Some(next_state) = sample_state(
+            grid,
+            u_data,
+            v_data,
+            display_data,
+            cell_valid_data,
+            trial.candidate_x,
+            trial.candidate_y,
+        ) else {
+            break;
+        };
+        if !state_within_field_turn(&state, &next_state, min_speed_sq, cos_max_field_turn)
+            || !within_cyclic_step_jump(
+                grid,
+                current_display_x,
+                current_display_y,
+                &next_state,
+                (step_px * 4.0).max(1.0),
+            )
+        {
+            break;
+        }
+
+        let average_direction_x = direction_sign * (state.dir_x + next_state.dir_x);
+        let average_direction_y = direction_sign * (state.dir_y + next_state.dir_y);
+        let average_norm = fast_hypot(average_direction_x, average_direction_y);
+        let chosen = if average_norm > 1e-12 {
+            let inv_avg_norm = 1.0 / average_norm;
+            let avg_dir_x = average_direction_x * inv_avg_norm;
+            let avg_dir_y = average_direction_y * inv_avg_norm;
+            let avg_j00 = 0.5 * (state.j00 + next_state.j00);
+            let avg_j01 = 0.5 * (state.j01 + next_state.j01);
+            let avg_j10 = 0.5 * (state.j10 + next_state.j10);
+            let avg_j11 = 0.5 * (state.j11 + next_state.j11);
+
+            match propose_trace_step(
+                grid,
+                current_data_x,
+                current_data_y,
+                current_display_x,
+                current_display_y,
+                corrected_display_x,
+                corrected_display_y,
+                avg_dir_x,
+                avg_dir_y,
+                step_length,
+                remaining,
+                avg_j00,
+                avg_j01,
+                avg_j10,
+                avg_j11,
+                viewport_x0,
+                viewport_y0,
+                viewport_x1,
+                viewport_y1,
+            ) {
+                Some(step) => step,
+                None => break,
+            }
+        } else {
+            break;
+        };
+
+        let actual_step = chosen.actual_step;
+        if actual_step <= MIN_ACCEPTED_TRACE_STEP_PX {
+            break;
+        }
+
+        let Some(end_state) = sample_state(
             grid,
             u_data,
             v_data,
@@ -359,79 +628,45 @@ fn trace_ncl_direction_into(
             cell_valid_data,
             chosen.candidate_x,
             chosen.candidate_y,
-        ) {
-            if grid.cyclic_x {
-                let jump = fast_hypot(
-                    next_state.display_x - current_display_x,
-                    next_state.display_y - current_display_y,
-                );
-                let max_jump = (step_px * 4.0).max(chosen.actual_step * 4.0).max(1.0);
-                if !jump.is_finite() || jump > max_jump {
+        ) else {
+            break;
+        };
+        if !state_within_field_turn(&state, &end_state, min_speed_sq, cos_max_field_turn)
+            || !within_cyclic_step_jump(
+                grid,
+                current_display_x,
+                current_display_y,
+                &end_state,
+                (step_px * 4.0).max(actual_step * 4.0).max(1.0),
+            )
+        {
+            break;
+        }
+
+        let cur_dx = chosen.display_step_x;
+        let cur_dy = chosen.display_step_y;
+        if let Some((prev_dx, prev_dy, prev_len)) = prev_seg {
+            let seg_dot = prev_dx * cur_dx + prev_dy * cur_dy;
+            let len_prod = prev_len * actual_step;
+            let len_prod_sq = len_prod * len_prod;
+            let fast_pass = len_prod > 0.0
+                && len_prod_sq.is_finite()
+                && if cos_max_step_turn_lower >= 0.0 {
+                    seg_dot > 0.0 && seg_dot * seg_dot >= cos_sq_max_step_turn_lower * len_prod_sq
+                } else {
+                    seg_dot >= cos_max_step_turn_lower * len_prod
+                };
+            if !fast_pass {
+                if !seg_dot.is_finite() || !len_prod.is_finite() || len_prod <= 0.0 {
+                    break;
+                }
+                let cos_angle = (seg_dot / len_prod).clamp(-1.0, 1.0);
+                if cos_angle < cos_max_step_turn_lower
+                    || (cos_angle < 1.0 && cos_angle.acos() * RAD_TO_DEG > max_step_turn_deg)
+                {
                     break;
                 }
             }
-            let average_direction_x = direction_sign * (state.dir_x + next_state.dir_x);
-            let average_direction_y = direction_sign * (state.dir_y + next_state.dir_y);
-            let average_norm = fast_hypot(average_direction_x, average_direction_y);
-            if average_norm > 1e-12 {
-                let inv_avg_norm = 1.0 / average_norm;
-                let avg_dir_x = average_direction_x * inv_avg_norm;
-                let avg_dir_y = average_direction_y * inv_avg_norm;
-                let avg_j00 = 0.5 * (state.j00 + next_state.j00);
-                let avg_j01 = 0.5 * (state.j01 + next_state.j01);
-                let avg_j10 = 0.5 * (state.j10 + next_state.j10);
-                let avg_j11 = 0.5 * (state.j11 + next_state.j11);
-
-                chosen = match propose_trace_step(
-                    grid,
-                    current_data_x,
-                    current_data_y,
-                    current_display_x,
-                    current_display_y,
-                    corrected_display_x,
-                    corrected_display_y,
-                    avg_dir_x,
-                    avg_dir_y,
-                    step_length,
-                    remaining,
-                    avg_j00,
-                    avg_j01,
-                    avg_j10,
-                    avg_j11,
-                    viewport_x0,
-                    viewport_y0,
-                    viewport_x1,
-                    viewport_y1,
-                ) {
-                    Some(step) => step,
-                    None => break,
-                };
-                if grid.cyclic_x {
-                    if let Some(refined_state) = sample_state(
-                        grid,
-                        u_data,
-                        v_data,
-                        display_data,
-                        cell_valid_data,
-                        chosen.candidate_x,
-                        chosen.candidate_y,
-                    ) {
-                        let jump = fast_hypot(
-                            refined_state.display_x - current_display_x,
-                            refined_state.display_y - current_display_y,
-                        );
-                        let max_jump = (step_px * 4.0).max(chosen.actual_step * 4.0).max(1.0);
-                        if !jump.is_finite() || jump > max_jump {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        let actual_step = chosen.actual_step;
-        if actual_step <= MIN_ACCEPTED_TRACE_STEP_PX {
-            break;
         }
 
         curve.push(chosen.candidate_x);
@@ -444,8 +679,10 @@ fn trace_ncl_direction_into(
         previous_display_x = current_display_x;
         previous_display_y = current_display_y;
         has_previous_display = true;
+        prev_seg = Some((cur_dx, cur_dy, actual_step));
         current_data_x = chosen.candidate_x;
         current_data_y = chosen.candidate_y;
+        current_state = end_state;
         travelled += actual_step;
 
         if chosen.clipped {
@@ -506,9 +743,9 @@ fn validate_trace_grid_inputs(
     Ok(true)
 }
 
-/// Trace a single forward or backward curly-vector branch on regular gridded fields.
+/// Trace a single forward or backward curly-vector branch with explicit tracing controls.
 #[allow(clippy::too_many_arguments)]
-pub fn trace_ncl_direction(
+pub fn trace_ncl_direction_with_config(
     u: &[f64],
     v: &[f64],
     display_grid: &[f64],
@@ -531,13 +768,14 @@ pub fn trace_ncl_direction(
     viewport_y1: f64,
     max_steps: usize,
     return_display: bool,
-    cyclic_x: bool,
+    config: TraceControlConfig,
 ) -> Result<Option<TraceDirectionResult>, NclCurlyError> {
-    if !validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, cyclic_x)? {
+    config.validate()?;
+    if !validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, config.cyclic_x)? {
         return Ok(None);
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, cyclic_x) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, config.cyclic_x) else {
         return Ok(None);
     };
     let Some(initial_state) = sample_state(&grid, u, v, display_grid, cell_valid, start_x, start_y)
@@ -554,6 +792,7 @@ pub fn trace_ncl_direction(
         None
     };
 
+    let control = PreparedTraceControl::new(config);
     let (ok, _) = trace_ncl_direction_into(
         &grid,
         u,
@@ -571,6 +810,7 @@ pub fn trace_ncl_direction(
         viewport_x1,
         viewport_y1,
         clamped_steps,
+        &control,
         &mut curve,
         display_curve.as_mut(),
     );
@@ -585,12 +825,66 @@ pub fn trace_ncl_direction(
     }))
 }
 
-#[inline]
+/// Trace a single forward or backward curly-vector branch on regular gridded fields.
+#[allow(clippy::too_many_arguments)]
+pub fn trace_ncl_direction(
+    u: &[f64],
+    v: &[f64],
+    display_grid: &[f64],
+    cell_valid: &[bool],
+    ny: usize,
+    nx: usize,
+    x_origin: f64,
+    y_origin: f64,
+    dx: f64,
+    dy: f64,
+    start_x: f64,
+    start_y: f64,
+    max_length_px: f64,
+    direction_sign: f64,
+    step_px: f64,
+    speed_scale: f64,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_x1: f64,
+    viewport_y1: f64,
+    max_steps: usize,
+    return_display: bool,
+) -> Result<Option<TraceDirectionResult>, NclCurlyError> {
+    trace_ncl_direction_with_config(
+        u,
+        v,
+        display_grid,
+        cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        start_x,
+        start_y,
+        max_length_px,
+        direction_sign,
+        step_px,
+        speed_scale,
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        max_steps,
+        return_display,
+        TraceControlConfig::default(),
+    )
+}
+
 fn validate_display_curve_slice(
     curve: &[f64],
     viewport_width: f64,
     viewport_height: f64,
+    prepared: &PreparedValidation,
 ) -> bool {
+    let config = &prepared.config;
     let n_points = curve.len() / 2;
     if n_points < 2 {
         return false;
@@ -606,10 +900,13 @@ fn validate_display_curve_slice(
     } else {
         0.0
     };
+    let cos_max_step_turn_lower = prepared.cos_max_step_turn_lower;
 
     let mut valid_count = 0usize;
     let mut arc_length = 0.0;
     let mut total_turn = 0.0;
+    let mut pos_turn = 0.0;
+    let mut neg_turn = 0.0;
     let mut previous_turn_sign = 0i32;
     let mut sign_changes = 0usize;
     let mut prev_dir: Option<(f64, f64)> = None;
@@ -627,8 +924,7 @@ fn validate_display_curve_slice(
             let cur_y = dy * inv_len;
             if let Some((px, py)) = prev_dir {
                 let dot = (px * cur_x + py * cur_y).clamp(-1.0, 1.0);
-                // Early exit before expensive `acos` when turn strictly exceeds 52 deg.
-                if dot < COS_52_DEG_LOWER {
+                if dot < cos_max_step_turn_lower {
                     return false;
                 }
                 let angle = if dot >= 1.0 {
@@ -636,24 +932,36 @@ fn validate_display_curve_slice(
                 } else {
                     dot.acos() * RAD_TO_DEG
                 };
-                if angle > 52.0 {
+                if angle > config.max_step_turn_deg {
                     return false;
                 }
                 total_turn += angle;
-                if total_turn > 120.0 {
+                if total_turn > config.max_total_turn_deg {
                     return false;
                 }
 
                 let cross = px * cur_y - py * cur_x;
-                if cross.abs() > 1e-6 {
-                    let current_turn_sign = if cross > 0.0 { 1 } else { -1 };
-                    if previous_turn_sign != 0 && current_turn_sign * previous_turn_sign < 0 {
+                if cross > 1e-6 {
+                    pos_turn += angle;
+                    if previous_turn_sign < 0 {
                         sign_changes += 1;
                     }
-                    previous_turn_sign = current_turn_sign;
+                    previous_turn_sign = 1;
+                } else if cross < -1e-6 {
+                    neg_turn += angle;
+                    if previous_turn_sign > 0 {
+                        sign_changes += 1;
+                    }
+                    previous_turn_sign = -1;
                 }
-                if sign_changes > 0 && total_turn > 70.0 {
-                    return false;
+                if sign_changes > 0 {
+                    let minor_turn = pos_turn.min(neg_turn);
+                    if minor_turn > config.max_inflection_minor_turn_deg
+                        || (minor_turn > INFLECTION_MINOR_EPSILON_DEG
+                            && total_turn > config.max_inflection_total_turn_deg)
+                    {
+                        return false;
+                    }
                 }
             }
             prev_dir = Some((cur_x, cur_y));
@@ -675,7 +983,27 @@ fn validate_display_curve_slice(
     }
 
     let tortuosity = arc_length / chord_length;
-    tortuosity <= 1.28
+    tortuosity <= config.max_tortuosity
+}
+
+/// Validate display-space curly-vector geometry using explicit validation thresholds.
+pub fn validate_display_curve_with_config(
+    display_curve: &[f64],
+    viewport_width: f64,
+    viewport_height: f64,
+    config: CurveValidationConfig,
+) -> Result<bool, NclCurlyError> {
+    config.validate()?;
+    if display_curve.len() % 2 != 0 {
+        return Err(NclCurlyError::new("display_curve must have shape (N, 2)"));
+    }
+    let prepared = PreparedValidation::new(config);
+    Ok(validate_display_curve_slice(
+        display_curve,
+        viewport_width,
+        viewport_height,
+        &prepared,
+    ))
 }
 
 /// Validate display-space curly-vector geometry against jump, tortuosity, and turn-angle limits.
@@ -684,14 +1012,12 @@ pub fn validate_display_curve(
     viewport_width: f64,
     viewport_height: f64,
 ) -> Result<bool, NclCurlyError> {
-    if display_curve.len() % 2 != 0 {
-        return Err(NclCurlyError::new("display_curve must have shape (N, 2)"));
-    }
-    Ok(validate_display_curve_slice(
+    validate_display_curve_with_config(
         display_curve,
         viewport_width,
         viewport_height,
-    ))
+        CurveValidationConfig::default(),
+    )
 }
 
 #[inline]
@@ -739,6 +1065,157 @@ enum GlyphResultBuf {
     UseFwd,
 }
 
+#[inline(always)]
+fn push_sample_pair(curve: &mut Vec<f64>, disp: &mut Vec<f64>, x: f64, y: f64, dx: f64, dy: f64) {
+    curve.push(x);
+    curve.push(y);
+    disp.push(dx);
+    disp.push(dy);
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn build_local_tangent_fallback(
+    grid: &GridInfo,
+    u_data: &[f64],
+    v_data: &[f64],
+    display_data: &[f64],
+    cell_valid_data: &[bool],
+    start_x: f64,
+    start_y: f64,
+    initial_state: &SampleState,
+    fallback_len: f64,
+    anchor: TraceAnchor,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_x1: f64,
+    viewport_y1: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    control: &PreparedTraceControl,
+    scratch: &mut TraceScratch,
+) -> GlyphResultBuf {
+    if !fallback_len.is_finite() || fallback_len <= MIN_ACCEPTED_TRACE_STEP_PX {
+        return GlyphResultBuf::None;
+    }
+    let min_speed_sq = initial_state.speed_sq * control.min_speed_ratio_sq;
+    let try_tangent_half = |direction_sign: f64, half_len: f64| -> Option<ProposedStep> {
+        for scale in [1.0, 0.5] {
+            let step_len = half_len * scale;
+            if !step_len.is_finite() || step_len <= MIN_ACCEPTED_TRACE_STEP_PX {
+                continue;
+            }
+            let Some(step) = propose_trace_step(
+                grid,
+                start_x,
+                start_y,
+                initial_state.display_x,
+                initial_state.display_y,
+                initial_state.display_x,
+                initial_state.display_y,
+                direction_sign * initial_state.dir_x,
+                direction_sign * initial_state.dir_y,
+                step_len,
+                step_len,
+                initial_state.j00,
+                initial_state.j01,
+                initial_state.j10,
+                initial_state.j11,
+                viewport_x0,
+                viewport_y0,
+                viewport_x1,
+                viewport_y1,
+            ) else {
+                continue;
+            };
+            if step.actual_step <= MIN_ACCEPTED_TRACE_STEP_PX {
+                continue;
+            }
+            let Some(end_state) = sample_state(
+                grid,
+                u_data,
+                v_data,
+                display_data,
+                cell_valid_data,
+                step.candidate_x,
+                step.candidate_y,
+            ) else {
+                continue;
+            };
+            if state_within_field_turn(initial_state, &end_state, min_speed_sq, 0.0) {
+                return Some(step);
+            }
+        }
+        None
+    };
+
+    let (bwd, fwd) = match anchor {
+        TraceAnchor::Center => {
+            let half_len = fallback_len * 0.5;
+            (
+                try_tangent_half(-1.0, half_len),
+                try_tangent_half(1.0, half_len),
+            )
+        }
+        TraceAnchor::Tail => match try_tangent_half(1.0, fallback_len) {
+            Some(f) => (None, Some(f)),
+            None => return GlyphResultBuf::None,
+        },
+        TraceAnchor::Head => match try_tangent_half(-1.0, fallback_len) {
+            Some(b) => (Some(b), None),
+            None => return GlyphResultBuf::None,
+        },
+    };
+    if bwd.is_none() && fwd.is_none() {
+        return GlyphResultBuf::None;
+    }
+
+    scratch.bwd_curve.clear();
+    scratch.bwd_disp.clear();
+    if let Some(b) = bwd {
+        push_sample_pair(
+            &mut scratch.bwd_curve,
+            &mut scratch.bwd_disp,
+            b.candidate_x,
+            b.candidate_y,
+            b.candidate_display_x,
+            b.candidate_display_y,
+        );
+    }
+    push_sample_pair(
+        &mut scratch.bwd_curve,
+        &mut scratch.bwd_disp,
+        start_x,
+        start_y,
+        initial_state.display_x,
+        initial_state.display_y,
+    );
+    if let Some(f) = fwd {
+        push_sample_pair(
+            &mut scratch.bwd_curve,
+            &mut scratch.bwd_disp,
+            f.candidate_x,
+            f.candidate_y,
+            f.candidate_display_x,
+            f.candidate_display_y,
+        );
+    }
+
+    if scratch.bwd_curve.len() / 2 >= 2
+        && validate_display_curve_slice(
+            &scratch.bwd_disp,
+            viewport_width,
+            viewport_height,
+            &control.validation,
+        )
+    {
+        GlyphResultBuf::UseBwd
+    } else {
+        GlyphResultBuf::None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn trace_single_glyph_scratch(
     grid: &GridInfo,
@@ -757,6 +1234,7 @@ fn trace_single_glyph_scratch(
     viewport_y1: f64,
     viewport_width: f64,
     viewport_height: f64,
+    control: &PreparedTraceControl,
     scratch: &mut TraceScratch,
 ) -> (GlyphResultBuf, usize) {
     if !total_length_px.is_finite() || total_length_px <= 0.0 {
@@ -764,9 +1242,15 @@ fn trace_single_glyph_scratch(
     }
 
     // Sample initial state once across both branches and up to 4 retries.
-    let Some(initial_state) =
-        sample_state(grid, u_data, v_data, display_data, cell_valid_data, start_x, start_y)
-    else {
+    let Some(initial_state) = sample_state(
+        grid,
+        u_data,
+        v_data,
+        display_data,
+        cell_valid_data,
+        start_x,
+        start_y,
+    ) else {
         return (GlyphResultBuf::None, 0);
     };
     if !viewport_contains(
@@ -808,6 +1292,7 @@ fn trace_single_glyph_scratch(
                         viewport_x1,
                         viewport_y1,
                         max_steps,
+                        control,
                         &mut scratch.bwd_curve,
                         Some(&mut scratch.bwd_disp),
                     );
@@ -832,6 +1317,7 @@ fn trace_single_glyph_scratch(
                         viewport_x1,
                         viewport_y1,
                         max_steps,
+                        control,
                         &mut scratch.fwd_curve,
                         Some(&mut scratch.fwd_disp),
                     );
@@ -875,6 +1361,7 @@ fn trace_single_glyph_scratch(
                         viewport_x1,
                         viewport_y1,
                         max_steps,
+                        control,
                         &mut scratch.fwd_curve,
                         Some(&mut scratch.fwd_disp),
                     );
@@ -906,6 +1393,7 @@ fn trace_single_glyph_scratch(
                         viewport_x1,
                         viewport_y1,
                         max_steps,
+                        control,
                         &mut scratch.bwd_curve,
                         Some(&mut scratch.bwd_disp),
                     );
@@ -923,27 +1411,19 @@ fn trace_single_glyph_scratch(
             }
         };
 
-        let valid = match result_buf {
-            GlyphResultBuf::None => false,
-            GlyphResultBuf::UseBwd => {
-                scratch.bwd_curve.len() / 2 >= 2
-                    && validate_display_curve_slice(
-                        &scratch.bwd_disp,
-                        viewport_width,
-                        viewport_height,
-                    )
+        let disp_slice = match result_buf {
+            GlyphResultBuf::None => None,
+            GlyphResultBuf::UseBwd if scratch.bwd_curve.len() / 2 >= 2 => {
+                Some(scratch.bwd_disp.as_slice())
             }
-            GlyphResultBuf::UseFwd => {
-                scratch.fwd_curve.len() / 2 >= 2
-                    && validate_display_curve_slice(
-                        &scratch.fwd_disp,
-                        viewport_width,
-                        viewport_height,
-                    )
+            GlyphResultBuf::UseFwd if scratch.fwd_curve.len() / 2 >= 2 => {
+                Some(scratch.fwd_disp.as_slice())
             }
+            _ => None,
         };
-
-        if valid {
+        if disp_slice.is_some_and(|disp| {
+            validate_display_curve_slice(disp, viewport_width, viewport_height, &control.validation)
+        }) {
             return (result_buf, truncated_count);
         }
 
@@ -953,7 +1433,113 @@ fn trace_single_glyph_scratch(
         }
     }
 
-    (GlyphResultBuf::None, truncated_count)
+    let fallback_len = current_length_px
+        .min(step_px * 4.0)
+        .max(step_px * 1.2)
+        .min(total_length_px);
+    let fallback_buf = build_local_tangent_fallback(
+        grid,
+        u_data,
+        v_data,
+        display_data,
+        cell_valid_data,
+        start_x,
+        start_y,
+        &initial_state,
+        fallback_len,
+        anchor,
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        viewport_width,
+        viewport_height,
+        control,
+        scratch,
+    );
+    (fallback_buf, truncated_count)
+}
+
+enum OffsetSink<'a> {
+    Cumulative {
+        offsets: &'a mut Vec<usize>,
+        cursor: usize,
+    },
+    Counts(&'a mut Vec<usize>),
+}
+
+impl OffsetSink<'_> {
+    #[inline]
+    fn push_points(&mut self, n_pts: usize) {
+        match self {
+            OffsetSink::Cumulative { offsets, cursor } => {
+                *cursor += n_pts;
+                offsets.push(*cursor);
+            }
+            OffsetSink::Counts(counts) => counts.push(n_pts),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trace_glyph_range(
+    range: std::ops::Range<usize>,
+    grid: &GridInfo,
+    u: &[f64],
+    v: &[f64],
+    display_grid: &[f64],
+    cell_valid: &[bool],
+    centers: &[f64],
+    target_lengths_px: &[f64],
+    anchor: TraceAnchor,
+    step_px: f64,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_x1: f64,
+    viewport_y1: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    control: &PreparedTraceControl,
+    scratch: &mut TraceScratch,
+    data_points: &mut Vec<f64>,
+    display_points: &mut Vec<f64>,
+    valid_indices: &mut Vec<usize>,
+    offset_sink: &mut OffsetSink<'_>,
+) -> usize {
+    let mut truncated_count = 0usize;
+    for idx in range {
+        let (which, trunc) = trace_single_glyph_scratch(
+            grid,
+            u,
+            v,
+            display_grid,
+            cell_valid,
+            centers[idx * 2],
+            centers[idx * 2 + 1],
+            target_lengths_px[idx],
+            anchor,
+            step_px,
+            viewport_x0,
+            viewport_y0,
+            viewport_x1,
+            viewport_y1,
+            viewport_width,
+            viewport_height,
+            control,
+            scratch,
+        );
+        truncated_count += trunc;
+        let (curve_slice, disp_slice) = match which {
+            GlyphResultBuf::None => continue,
+            GlyphResultBuf::UseBwd => (&scratch.bwd_curve, &scratch.bwd_disp),
+            GlyphResultBuf::UseFwd => (&scratch.fwd_curve, &scratch.fwd_disp),
+        };
+        data_points.extend_from_slice(curve_slice);
+        display_points.extend_from_slice(disp_slice);
+        offset_sink.push_points(curve_slice.len() / 2);
+        valid_indices.push(idx);
+    }
+    truncated_count
 }
 
 struct ChunkBatchOutput {
@@ -964,12 +1550,10 @@ struct ChunkBatchOutput {
     truncated_count: usize,
 }
 
-/// Trace, stitch, validate, and retry a batch of curly-vector glyphs in parallel via Rayon.
-///
-/// Mirrors the Python `_build_ncl_curve` + `_trace_ncl_curve_with_display` + `validate_display_curve`
-/// loop across `M` seed centers while preserving deterministic ascending center order.
+/// Trace, stitch, validate, and retry a batch of curly-vector glyphs in parallel via Rayon
+/// with explicit tracing and curve-validation controls.
 #[allow(clippy::too_many_arguments)]
-pub fn trace_ncl_glyphs_batch(
+pub fn trace_ncl_glyphs_batch_with_config(
     u: &[f64],
     v: &[f64],
     display_grid: &[f64],
@@ -989,8 +1573,9 @@ pub fn trace_ncl_glyphs_batch(
     viewport_y0: f64,
     viewport_x1: f64,
     viewport_y1: f64,
-    cyclic_x: bool,
+    config: TraceControlConfig,
 ) -> Result<BatchTraceResult, NclCurlyError> {
+    config.validate()?;
     if centers.len() % 2 != 0 {
         return Err(NclCurlyError::new("centers must have shape (M, 2)"));
     }
@@ -1001,7 +1586,8 @@ pub fn trace_ncl_glyphs_batch(
         ));
     }
 
-    let has_cells = validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, cyclic_x)?;
+    let has_cells =
+        validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, config.cyclic_x)?;
     let empty_result = || BatchTraceResult {
         data_points: Vec::new(),
         display_points: Vec::new(),
@@ -1013,11 +1599,12 @@ pub fn trace_ncl_glyphs_batch(
         return Ok(empty_result());
     }
 
-    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, cyclic_x) else {
+    let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, config.cyclic_x) else {
         return Ok(empty_result());
     };
     let viewport_width = viewport_x1 - viewport_x0;
     let viewport_height = viewport_y1 - viewport_y0;
+    let control = PreparedTraceControl::new(config);
 
     if n_centers < PARALLEL_BATCH_TRACE_THRESHOLD {
         let mut scratch = TraceScratch::new();
@@ -1026,42 +1613,34 @@ pub fn trace_ncl_glyphs_batch(
         let mut curve_offsets = Vec::with_capacity(n_centers + 1);
         let mut valid_indices = Vec::with_capacity(n_centers);
         curve_offsets.push(0);
-        let mut point_cursor = 0usize;
-        let mut truncated_count = 0usize;
-
-        for idx in 0..n_centers {
-            let (which, trunc) = trace_single_glyph_scratch(
-                &grid,
-                u,
-                v,
-                display_grid,
-                cell_valid,
-                centers[idx * 2],
-                centers[idx * 2 + 1],
-                target_lengths_px[idx],
-                anchor,
-                step_px,
-                viewport_x0,
-                viewport_y0,
-                viewport_x1,
-                viewport_y1,
-                viewport_width,
-                viewport_height,
-                &mut scratch,
-            );
-            truncated_count += trunc;
-            let (curve_slice, disp_slice) = match which {
-                GlyphResultBuf::None => continue,
-                GlyphResultBuf::UseBwd => (&scratch.bwd_curve, &scratch.bwd_disp),
-                GlyphResultBuf::UseFwd => (&scratch.fwd_curve, &scratch.fwd_disp),
-            };
-            let n_pts = curve_slice.len() / 2;
-            data_points.extend_from_slice(curve_slice);
-            display_points.extend_from_slice(disp_slice);
-            point_cursor += n_pts;
-            curve_offsets.push(point_cursor);
-            valid_indices.push(idx);
-        }
+        let mut offset_sink = OffsetSink::Cumulative {
+            offsets: &mut curve_offsets,
+            cursor: 0,
+        };
+        let truncated_count = trace_glyph_range(
+            0..n_centers,
+            &grid,
+            u,
+            v,
+            display_grid,
+            cell_valid,
+            centers,
+            target_lengths_px,
+            anchor,
+            step_px,
+            viewport_x0,
+            viewport_y0,
+            viewport_x1,
+            viewport_y1,
+            viewport_width,
+            viewport_height,
+            &control,
+            &mut scratch,
+            &mut data_points,
+            &mut display_points,
+            &mut valid_indices,
+            &mut offset_sink,
+        );
 
         return Ok(BatchTraceResult {
             data_points,
@@ -1087,38 +1666,31 @@ pub fn trace_ncl_glyphs_batch(
                 valid_indices: Vec::with_capacity(count),
                 truncated_count: 0,
             };
-
-            for idx in start..end {
-                let (which, trunc) = trace_single_glyph_scratch(
-                    &grid,
-                    u,
-                    v,
-                    display_grid,
-                    cell_valid,
-                    centers[idx * 2],
-                    centers[idx * 2 + 1],
-                    target_lengths_px[idx],
-                    anchor,
-                    step_px,
-                    viewport_x0,
-                    viewport_y0,
-                    viewport_x1,
-                    viewport_y1,
-                    viewport_width,
-                    viewport_height,
-                    &mut scratch,
-                );
-                out.truncated_count += trunc;
-                let (curve_slice, disp_slice) = match which {
-                    GlyphResultBuf::None => continue,
-                    GlyphResultBuf::UseBwd => (&scratch.bwd_curve, &scratch.bwd_disp),
-                    GlyphResultBuf::UseFwd => (&scratch.fwd_curve, &scratch.fwd_disp),
-                };
-                out.data_points.extend_from_slice(curve_slice);
-                out.display_points.extend_from_slice(disp_slice);
-                out.point_counts.push(curve_slice.len() / 2);
-                out.valid_indices.push(idx);
-            }
+            let mut offset_sink = OffsetSink::Counts(&mut out.point_counts);
+            out.truncated_count = trace_glyph_range(
+                start..end,
+                &grid,
+                u,
+                v,
+                display_grid,
+                cell_valid,
+                centers,
+                target_lengths_px,
+                anchor,
+                step_px,
+                viewport_x0,
+                viewport_y0,
+                viewport_x1,
+                viewport_y1,
+                viewport_width,
+                viewport_height,
+                &control,
+                &mut scratch,
+                &mut out.data_points,
+                &mut out.display_points,
+                &mut out.valid_indices,
+                &mut offset_sink,
+            );
 
             out
         })
@@ -1157,4 +1729,54 @@ pub fn trace_ncl_glyphs_batch(
         valid_indices,
         truncated_count,
     })
+}
+
+/// Trace, stitch, validate, and retry a batch of curly-vector glyphs in parallel via Rayon.
+///
+/// Mirrors the Python `_build_ncl_curve` + `_trace_ncl_curve_with_display` + `validate_display_curve`
+/// loop across `M` seed centers while preserving deterministic ascending center order.
+#[allow(clippy::too_many_arguments)]
+pub fn trace_ncl_glyphs_batch(
+    u: &[f64],
+    v: &[f64],
+    display_grid: &[f64],
+    cell_valid: &[bool],
+    ny: usize,
+    nx: usize,
+    x_origin: f64,
+    y_origin: f64,
+    dx: f64,
+    dy: f64,
+    centers: &[f64],
+    target_lengths_px: &[f64],
+    anchor: TraceAnchor,
+    step_px: f64,
+    speed_scale: f64,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_x1: f64,
+    viewport_y1: f64,
+) -> Result<BatchTraceResult, NclCurlyError> {
+    trace_ncl_glyphs_batch_with_config(
+        u,
+        v,
+        display_grid,
+        cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        centers,
+        target_lengths_px,
+        anchor,
+        step_px,
+        speed_scale,
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        TraceControlConfig::default(),
+    )
 }

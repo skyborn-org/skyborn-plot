@@ -1,138 +1,13 @@
 //! Spatial-hash candidate thinning in scan order.
 
+use super::spatial_hash::{clamp_f64_to_i64, normalize_viewport_dims, SpatialBuckets, EMPTY};
 use super::NclCurlyError;
-
-const EMPTY: u32 = u32::MAX;
-const MAX_FLAT_GRID_SIDE: usize = 256;
 
 #[derive(Clone, Copy)]
 struct AcceptedPoint {
     x: f64,
     y: f64,
     next: u32,
-}
-
-#[derive(Clone, Copy)]
-struct OverflowSlot {
-    bx: i64,
-    by: i64,
-    head: u32,
-}
-
-#[inline]
-fn clamp_f64_to_i64(value: f64) -> i64 {
-    const MIN_VAL: f64 = -9223372036854774784.0;
-    const MAX_VAL: f64 = 9223372036854774784.0;
-    if !value.is_finite() {
-        0
-    } else if value < MIN_VAL {
-        i64::MIN + 2
-    } else if value > MAX_VAL {
-        i64::MAX - 2
-    } else {
-        value as i64
-    }
-}
-
-#[inline]
-fn hash_bucket_coords(bx: i64, by: i64) -> usize {
-    let mut h = (bx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (by as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    h ^= h >> 30;
-    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    h ^= h >> 27;
-    h as usize
-}
-
-/// Online open-addressing hash map storing only accepted bucket heads for
-/// coordinates outside the flat grid (or when `spacing_frac` is very small).
-struct OverflowBuckets {
-    slots: Vec<OverflowSlot>,
-    mask: usize,
-    len: usize,
-}
-
-impl OverflowBuckets {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            slots: Vec::new(),
-            mask: 0,
-            len: 0,
-        }
-    }
-
-    #[inline]
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    #[inline]
-    fn get(&self, bx: i64, by: i64) -> u32 {
-        if self.len == 0 {
-            return EMPTY;
-        }
-        let mut slot = hash_bucket_coords(bx, by) & self.mask;
-        loop {
-            let entry = &self.slots[slot];
-            if entry.head == EMPTY {
-                return EMPTY;
-            }
-            if entry.bx == bx && entry.by == by {
-                return entry.head;
-            }
-            slot = (slot + 1) & self.mask;
-        }
-    }
-
-    fn grow(&mut self, new_cap: usize) {
-        let mut new_slots = vec![
-            OverflowSlot {
-                bx: 0,
-                by: 0,
-                head: EMPTY,
-            };
-            new_cap
-        ];
-        let new_mask = new_cap - 1;
-        for entry in &self.slots {
-            if entry.head != EMPTY {
-                let mut slot = hash_bucket_coords(entry.bx, entry.by) & new_mask;
-                while new_slots[slot].head != EMPTY {
-                    slot = (slot + 1) & new_mask;
-                }
-                new_slots[slot] = *entry;
-            }
-        }
-        self.slots = new_slots;
-        self.mask = new_mask;
-    }
-
-    #[inline]
-    fn push(&mut self, bx: i64, by: i64, new_head: u32) -> u32 {
-        if self.slots.is_empty() {
-            self.grow(64);
-        } else if (self.len + 1) * 2 > self.slots.len() {
-            self.grow(self.slots.len() * 2);
-        }
-        let mut slot = hash_bucket_coords(bx, by) & self.mask;
-        loop {
-            let entry = &mut self.slots[slot];
-            if entry.head == EMPTY {
-                entry.bx = bx;
-                entry.by = by;
-                entry.head = new_head;
-                self.len += 1;
-                return EMPTY;
-            }
-            if entry.bx == bx && entry.by == by {
-                let prev = entry.head;
-                entry.head = new_head;
-                return prev;
-            }
-            slot = (slot + 1) & self.mask;
-        }
-    }
 }
 
 #[inline(always)]
@@ -195,20 +70,9 @@ fn thin_scaled_points(
     // Use a cache-resident flat 2D grid covering [-1..=dim] when grid_side <= 256
     // (<= 65,536 cells = <= 256 KiB; typically ~10 KiB for spacing_frac ~ 0.02..0.05).
     // Out-of-range points (or tiny spacing_frac) seamlessly spill to `overflow`.
-    let raw_cells = bucket_scale.ceil();
-    let grid_side: usize = if raw_cells.is_finite() && raw_cells <= (MAX_FLAT_GRID_SIDE - 3) as f64
-    {
-        (raw_cells as usize).max(1) + 2
-    } else {
-        0
-    };
-    let grid_side_u64 = grid_side as u64;
-    let mut flat_grid: Vec<u32> = if grid_side > 0 {
-        vec![EMPTY; grid_side * grid_side]
-    } else {
-        Vec::new()
-    };
-    let mut overflow = OverflowBuckets::new();
+    let mut buckets = SpatialBuckets::new(bucket_scale);
+    let grid_side = buckets.grid_side;
+    let grid_side_u64 = buckets.grid_side_u64;
 
     let est_kept = if grid_side > 0 {
         (grid_side * grid_side).min(point_count)
@@ -243,7 +107,6 @@ fn thin_scaled_points(
         let by = clamp_f64_to_i64(((py - origin_y) * bucket_scale_y).floor());
 
         let mut rejected = false;
-        let has_overflow = !overflow.is_empty();
 
         // Fast path: interior of flat_grid (all 3x3 neighbors guaranteed inside flat_grid).
         let gx = bx.wrapping_add(1) as u64;
@@ -268,7 +131,7 @@ fn thin_scaled_points(
                 center_cell + gs + 1,
             ];
             for cell in neighbor_cells {
-                let head = flat_grid[cell];
+                let head = buckets.flat_grid[cell];
                 if head != EMPTY
                     && bucket_rejects(head, &accepted, px, py, inv_width, inv_height, spacing_sq)
                 {
@@ -278,8 +141,8 @@ fn thin_scaled_points(
             }
             if !rejected {
                 let new_id = accepted.len() as u32;
-                let prev_head = flat_grid[center_cell];
-                flat_grid[center_cell] = new_id;
+                let prev_head = buckets.flat_grid[center_cell];
+                buckets.flat_grid[center_cell] = new_id;
                 accepted.push(AcceptedPoint {
                     x: px,
                     y: py,
@@ -292,17 +155,7 @@ fn thin_scaled_points(
 
         // General path: border of flat_grid, outside flat_grid, or grid_side == 0.
         for &(ox, oy) in &OFFSETS {
-            let sx = bx + ox;
-            let sy = by + oy;
-            let ux = sx.wrapping_add(1) as u64;
-            let uy = sy.wrapping_add(1) as u64;
-            let head = if ux < grid_side_u64 && uy < grid_side_u64 {
-                flat_grid[(uy as usize) * grid_side + (ux as usize)]
-            } else if has_overflow {
-                overflow.get(sx, sy)
-            } else {
-                EMPTY
-            };
+            let head = buckets.get(bx + ox, by + oy);
             if head != EMPTY
                 && bucket_rejects(head, &accepted, px, py, inv_width, inv_height, spacing_sq)
             {
@@ -313,14 +166,7 @@ fn thin_scaled_points(
 
         if !rejected {
             let new_id = accepted.len() as u32;
-            let prev_head = if gx < grid_side_u64 && gy < grid_side_u64 {
-                let cell = (gy as usize) * grid_side + (gx as usize);
-                let prev = flat_grid[cell];
-                flat_grid[cell] = new_id;
-                prev
-            } else {
-                overflow.push(bx, by, new_id)
-            };
+            let prev_head = buckets.push(bx, by, new_id);
             accepted.push(AcceptedPoint {
                 x: px,
                 y: py,
@@ -363,16 +209,7 @@ pub fn thin_display_candidates(
     if display_points.len() % 2 != 0 {
         return Err(NclCurlyError::new("display_points must have shape (N, 2)"));
     }
-    let width = if viewport_width > 1.0 {
-        viewport_width
-    } else {
-        1.0
-    };
-    let height = if viewport_height > 1.0 {
-        viewport_height
-    } else {
-        1.0
-    };
+    let (width, height) = normalize_viewport_dims(viewport_width, viewport_height);
     Ok(thin_scaled_points(
         display_points,
         viewport_x0,

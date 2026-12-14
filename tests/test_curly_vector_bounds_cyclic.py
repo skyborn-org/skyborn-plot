@@ -6,7 +6,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import xarray as xr
-
 from skybornplot import curly_vector, curly_vector_key
 from skybornplot._core.result import CurlyVectorPlotSet
 
@@ -445,3 +444,44 @@ def test_cyclic_cartopy_polar_stereo_wraps_and_plate_carree_no_slash(closed):
             )
     finally:
         plt.close(fig_pc)
+
+
+def test_combined_cyclic_bounds_collision_and_continuous_color_polar_stereo():
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    lon = np.arange(0.0, 360.0, 5.0)
+    lat = np.linspace(35.0, 85.0, 12)
+    Lon, Lat = np.meshgrid(lon, lat)
+    u = 9.0 + 3.0 * np.cos(np.deg2rad(Lon * 2.0))
+    v = 3.0 * np.sin(np.deg2rad(Lon * 2.0))
+    scalar = 270.0 + 10.0 * np.cos(np.deg2rad(Lon)) - 0.4 * (Lat - 35.0)
+
+    fig = plt.figure(figsize=(5.5, 5.5))
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.NorthPolarStereo())
+    ax.set_extent([-180, 180, 40, 90], crs=ccrs.PlateCarree())
+    try:
+        res = curly_vector(
+            ax,
+            lon,
+            lat,
+            u,
+            v,
+            transform=ccrs.PlateCarree(),
+            density=1.8,
+            cyclic=True,
+            min_magnitude=4.0,
+            max_magnitude=15.0,
+            avoid_overlap=True,
+            min_path_distance=0.02,
+            color=scalar,
+            color_along_curve=True,
+        )
+        fig.canvas.draw()
+        segs = res.lines.get_segments()
+        arr = res.lines.get_array()
+        assert len(segs) > 0
+        assert arr is not None
+        assert len(arr) == len(segs)
+        assert np.all(np.isfinite(arr))
+    finally:
+        plt.close(fig)

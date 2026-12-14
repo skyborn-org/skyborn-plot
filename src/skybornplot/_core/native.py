@@ -14,6 +14,9 @@ from .._plot_rs.nclcurly import (
     build_open_arrow_segments as _rs_build_open_arrow_segments,
 )
 from .._plot_rs.nclcurly import (
+    filter_non_overlapping_curves as _rs_filter_non_overlapping_curves,
+)
+from .._plot_rs.nclcurly import (
     generate_cell_candidates as _rs_generate_cell_candidates,
 )
 from .._plot_rs.nclcurly import sample_grid_field as _rs_sample_grid_field
@@ -165,6 +168,41 @@ def _call_native_thin_ncl_mapped_candidates(
     if selected is None:
         return None
     return np.asarray(selected, dtype=int).tolist()
+
+
+def _call_native_filter_non_overlapping_curves(
+    native_filter,
+    display_points,
+    curve_offsets,
+    viewport,
+    min_clearance_frac,
+):
+    """Filter overlapping packed display curves through the native collision kernel."""
+    if native_filter is _rs_filter_non_overlapping_curves:
+        return _as_intp(
+            _rs_filter_non_overlapping_curves(
+                _as_f64(display_points),
+                _as_intp(curve_offsets),
+                float(viewport.x0),
+                float(viewport.y0),
+                float(viewport.width),
+                float(viewport.height),
+                float(min_clearance_frac),
+            )
+        )
+
+    selected = native_filter(
+        display_points=np.asarray(display_points, dtype=float),
+        curve_offsets=np.asarray(curve_offsets, dtype=np.intp),
+        viewport_x0=float(viewport.x0),
+        viewport_y0=float(viewport.y0),
+        viewport_width=float(viewport.width),
+        viewport_height=float(viewport.height),
+        min_clearance_frac=float(min_clearance_frac),
+    )
+    if selected is None:
+        return None
+    return _as_intp(selected)
 
 
 def _call_native_thin_ncl_display_candidates(
