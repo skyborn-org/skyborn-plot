@@ -96,7 +96,7 @@ jobs:
                 fi
                 INTERPS+=("$py")
               done
-              /opt/python/cp312-cp312/bin/maturin build --profile dist --out dist --compatibility pypi -i "${INTERPS[@]}"
+              /opt/python/cp312-cp312/bin/maturin build --profile dist --strip --out dist --compatibility pypi -i "${INTERPS[@]}"
               chmod -R a+rX dist
             '
 
@@ -192,7 +192,7 @@ jobs:
           command: build
           target: ${{ matrix.target }}
           cache: kache
-          args: --profile dist --out dist --compatibility pypi -i ${{ steps.py.outputs.interps }}
+          args: --profile dist --strip --out dist --compatibility pypi -i ${{ steps.py.outputs.interps }}
 
       - name: Verify macOS wheels
         shell: bash
@@ -277,7 +277,7 @@ jobs:
           command: build
           target: x86_64-pc-windows-msvc
           cache: kache
-          args: --profile dist --out dist --compatibility pypi -i ${{ steps.py.outputs.interps }}
+          args: --profile dist --strip --out dist --compatibility pypi -i ${{ steps.py.outputs.interps }}
 
       - name: Smoke test Windows wheel
         shell: pwsh

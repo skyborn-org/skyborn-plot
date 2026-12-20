@@ -9,6 +9,8 @@ import numpy as np
 
 from .._core.native import (
     _call_native_generate_cell_candidates,
+    _call_native_generate_pattern_candidates,
+    _call_native_thin_display_candidates_ordered,
     _call_native_thin_ncl_display_candidates,
 )
 from .._core.thinning import (
@@ -18,7 +20,13 @@ from .._core.thinning import (
 from .._shared import coords as _coord_helpers
 from .._shared.style import _resolve_scatter_aliases
 from ..nclcurly_core import generate_cell_candidates as _generate_cell_candidates_native
+from ..nclcurly_core import (
+    generate_pattern_candidates as _generate_pattern_candidates_native,
+)
 from ..nclcurly_core import thin_display_candidates as _thin_display_candidates
+from ..nclcurly_core import (
+    thin_display_candidates_ordered as _thin_display_candidates_ordered,
+)
 
 
 def _resolve_spacing_fraction(
@@ -42,32 +50,140 @@ def _resolve_placement(
 ) -> str:
     """Resolve how gridded stipple candidates should be positioned."""
     placement_name = _normalize_placement_name(placement)
-    if placement_name == "cells" and cell_geometry is None:
+    if placement_name in {"cells", "pattern"} and cell_geometry is None:
         raise ValueError(
-            "placement='cells' requires gridded coordinates with inferable "
+            f"placement={placement_name!r} requires gridded coordinates with inferable "
             "cell geometry"
         )
 
     return placement_name
 
 
-def _normalize_placement_name(placement: Any) -> str:
+def _normalize_placement_name(placement: Any, *, pattern: Any = None) -> str:
     """Normalize the requested candidate-placement mode."""
     if placement is None:
         placement_name = "auto"
     else:
         placement_name = str(placement).strip().lower()
 
-    if placement_name not in {"auto", "points", "cells"}:
-        raise ValueError("placement must be one of 'auto', 'points', or 'cells'")
+    if placement_name not in {"auto", "points", "cells", "pattern"}:
+        raise ValueError(
+            "placement must be one of 'auto', 'points', 'cells', or 'pattern'"
+        )
 
     if placement_name == "auto":
         # NCL polymarker/scatter primitives draw the supplied marker
-        # coordinates directly. Cell-interior stippling is a separate fill-like
-        # mode in Skyborn, so callers must request it explicitly.
-        return "points"
+        # coordinates directly unless the caller explicitly requests a pattern.
+        return "pattern" if pattern is not None else "points"
+
+    if placement_name == "points" and pattern is not None:
+        raise ValueError("pattern cannot be used with placement='points'")
+
+    if placement_name == "cells" and pattern is not None:
+        return "pattern"
 
     return placement_name
+
+
+def _normalize_pattern_name(pattern: Any, *, placement: str) -> str | None:
+    """Normalize the requested display-space pattern mode."""
+    if placement != "pattern":
+        if pattern is not None:
+            raise ValueError(
+                "pattern requires placement='pattern' or 'cells'"
+            )
+        return None
+    if pattern is None:
+        return "hex"
+    name = str(pattern).strip().lower()
+    if name in {"hex", "hexagonal"}:
+        return "hex"
+    if name in {"ncl", "sfnorm"}:
+        return "ncl"
+    if name in {"poisson", "blue_noise", "blue-noise"}:
+        return "poisson"
+    raise ValueError(
+        "pattern must be one of 'hex', 'ncl', 'poisson', or 'blue_noise'"
+    )
+
+
+def _normalize_thin_method(thin_method: Any, *, placement: str) -> str:
+    """Normalize the requested discrete point-thinning strategy."""
+    if placement == "pattern":
+        if thin_method is not None:
+            raise ValueError("thin_method cannot be used with placement='pattern'")
+        return "greedy"
+    if thin_method is None:
+        return "greedy"
+    name = str(thin_method).strip().lower()
+    if name == "greedy":
+        return "greedy"
+    if name in {"hexbin", "hex_bin", "hex-bin"}:
+        return "hexbin"
+    if name in {"poisson", "blue_noise", "blue-noise"}:
+        return "poisson"
+    raise ValueError("thin_method must be one of 'greedy', 'hexbin', or 'poisson'")
+
+
+def _validate_angle(angle: Any, *, placement: str) -> float | None:
+    """Validate optional pattern rotation angle in degrees."""
+    if angle is None:
+        return None
+    if placement != "pattern":
+        raise ValueError("angle requires placement='pattern' or an explicit pattern")
+    if isinstance(angle, bool):
+        raise ValueError("angle must be a finite real number")
+    angle_val = float(angle)
+    if not np.isfinite(angle_val):
+        raise ValueError("angle must be a finite real number")
+    return angle_val
+
+
+_MAX_U64_SEED = (1 << 64) - 1
+
+
+def _validate_seed(seed: Any) -> int | None:
+    """Validate optional non-negative 64-bit integer seed."""
+    if seed is None:
+        return None
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError("seed must be a non-negative integer")
+    seed_val = int(seed)
+    if seed_val < 0 or seed_val > _MAX_U64_SEED:
+        raise ValueError("seed must be an integer in [0, 2**64 - 1]")
+    return seed_val
+
+
+def _extract_priority_values(
+    priority: Any,
+    *,
+    candidate_shape: tuple[int, ...],
+    source_indices: np.ndarray,
+    target_dims: tuple[Any, ...] | None,
+) -> np.ndarray | None:
+    """Align an optional per-point priority field with ``source_indices``."""
+    if priority is None:
+        return None
+    if isinstance(priority, str) or np.isscalar(priority):
+        raise ValueError("priority must be an array-like matching candidate shape")
+
+    aligned = _coord_helpers._transpose_dataarray_if_possible(priority, target_dims)
+    raw = aligned.data if _coord_helpers._is_xarray_dataarray(aligned) else aligned
+
+    array = _coord_helpers._filled_float_array(raw)
+    full_count = int(np.prod(candidate_shape))
+    source_count = int(source_indices.size)
+
+    if array.shape == candidate_shape:
+        return np.ravel(array)[source_indices]
+    if array.ndim == 1 and array.size == full_count:
+        return array[source_indices]
+    if source_count != full_count and array.ndim == 1 and array.size == source_count:
+        return array
+    raise ValueError(
+        f"priority shape {array.shape} must match candidate shape {candidate_shape}, "
+        f"flattened length {full_count}, or selected count {source_count}"
+    )
 
 
 def _as_1d_axis(values: Any) -> tuple[np.ndarray, str | None] | None:
@@ -187,7 +303,7 @@ def _prepare_1d_grid_candidates(
             y_axis,
             geographic=geographic,
         )
-        if resolved_placement == "cells"
+        if resolved_placement in {"cells", "pattern"}
         else None
     )
     return {
@@ -294,28 +410,13 @@ def _subset_scatter_kwargs(
     }
 
 
-def _generate_cell_candidates(
+def _extract_selected_cell_corners(
     *,
-    ax,
-    transform: Any,
-    source_points: np.ndarray,
     source_indices: np.ndarray,
     candidate_shape: tuple[int, ...],
     cell_geometry: dict[str, np.ndarray],
-    spacing_fraction: float | None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Expand selected cells into interior stipple candidates.
-
-    NCL contour stippling behaves more like a fill pattern than a simple
-    polymarker-on-node pass. To approximate that behavior while staying inside
-    Matplotlib ``Axes.scatter(...)``, we first populate each selected cell with
-    a small regular interior lattice and then run the usual display-space
-    thinning pass on those candidates.
-    """
-    if source_indices.size == 0:
-        empty = np.empty((0, 2), dtype=float)
-        return empty, np.empty(0, dtype=int)
-
+) -> np.ndarray:
+    """Return ``(N, 4, 2)`` data-space quad corners for selected grid cells."""
     n_cells = int(source_indices.size)
     iy, ix = np.unravel_index(source_indices, candidate_shape)
     kind = str(np.asarray(cell_geometry["kind"]).item())
@@ -350,28 +451,119 @@ def _generate_cell_candidates(
         corners[:, 3, 1] = y_corners[iy1, ix]
     else:
         raise ValueError(f"Unsupported cell geometry kind {kind!r}")
+    return corners
 
+
+def _prepare_cell_display_corners(
+    *,
+    transform: Any,
+    source_points: np.ndarray,
+    source_indices: np.ndarray,
+    candidate_shape: tuple[int, ...],
+    cell_geometry: dict[str, np.ndarray],
+    spacing_fraction: float | None,
+) -> tuple[np.ndarray, np.ndarray, float] | tuple[None, np.ndarray, np.ndarray]:
+    """Return ``(corners, display_corners, spacing)`` or fallback sentinel on empty/error."""
+    if source_indices.size == 0:
+        return None, np.empty((0, 2), dtype=float), np.empty(0, dtype=int)
+
+    n_cells = int(source_indices.size)
+    corners = _extract_selected_cell_corners(
+        source_indices=source_indices,
+        candidate_shape=candidate_shape,
+        cell_geometry=cell_geometry,
+    )
     corner_points = corners.reshape(-1, 2)
     try:
         display_corners = np.asarray(transform.transform(corner_points), dtype=float)
     except Exception:
-        return source_points.copy(), np.arange(n_cells, dtype=int)
+        return None, source_points.copy(), np.arange(n_cells, dtype=int)
 
     display_corners = display_corners.reshape(n_cells, 4, 2)
-    mapped_corners = _map_ncl_display_points_to_viewport(
-        display_corners.reshape(-1, 2),
-        ax.bbox,
-    ).reshape(n_cells, 4, 2)
-
     spacing = max(
         float(spacing_fraction if spacing_fraction is not None else 0.03), 1e-6
     )
+    return corners, display_corners, spacing
+
+
+def _generate_cell_candidates(
+    *,
+    ax,
+    transform: Any,
+    source_points: np.ndarray,
+    source_indices: np.ndarray,
+    candidate_shape: tuple[int, ...],
+    cell_geometry: dict[str, np.ndarray],
+    spacing_fraction: float | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Expand selected cells into interior stipple candidates.
+
+    NCL contour stippling behaves more like a fill pattern than a simple
+    polymarker-on-node pass. To approximate that behavior while staying inside
+    Matplotlib ``Axes.scatter(...)``, we first populate each selected cell with
+    a small regular interior lattice and then run the usual display-space
+    thinning pass on those candidates.
+    """
+    corners, display_or_pts, spacing_or_pos = _prepare_cell_display_corners(
+        transform=transform,
+        source_points=source_points,
+        source_indices=source_indices,
+        candidate_shape=candidate_shape,
+        cell_geometry=cell_geometry,
+        spacing_fraction=spacing_fraction,
+    )
+    if corners is None:
+        return display_or_pts, spacing_or_pos
+
+    n_cells = int(source_indices.size)
+    mapped_corners = _map_ncl_display_points_to_viewport(
+        display_or_pts.reshape(-1, 2),
+        ax.bbox,
+        isotropic=True,
+    ).reshape(n_cells, 4, 2)
     return _call_native_generate_cell_candidates(
         _generate_cell_candidates_native,
         corners,
         mapped_corners,
         source_points,
-        spacing,
+        spacing_or_pos,
+    )
+
+
+def _generate_pattern_candidates(
+    *,
+    ax,
+    transform: Any,
+    source_points: np.ndarray,
+    source_indices: np.ndarray,
+    candidate_shape: tuple[int, ...],
+    cell_geometry: dict[str, np.ndarray],
+    spacing_fraction: float | None,
+    pattern: str,
+    angle: float | None,
+    seed: int | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generate global isotropic pattern dots clipped against selected cell quads."""
+    corners, display_or_pts, spacing_or_pos = _prepare_cell_display_corners(
+        transform=transform,
+        source_points=source_points,
+        source_indices=source_indices,
+        candidate_shape=candidate_shape,
+        cell_geometry=cell_geometry,
+        spacing_fraction=spacing_fraction,
+    )
+    if corners is None:
+        return display_or_pts, spacing_or_pos
+
+    return _call_native_generate_pattern_candidates(
+        _generate_pattern_candidates_native,
+        corners,
+        display_or_pts,
+        ax.bbox,
+        spacing_or_pos,
+        pattern=pattern,
+        angle=angle,
+        seed=seed,
     )
 
 
@@ -388,6 +580,11 @@ def _scatter_impl(
     distance: float | None = None,
     min_distance: float | None = None,
     placement: Any = "auto",
+    pattern: Any = None,
+    angle: float | None = None,
+    thin_method: Any = None,
+    priority: Any = None,
+    seed: int | None = None,
     transform: Any = None,
     zorder: float | None = None,
     **kwargs: Any,
@@ -403,9 +600,18 @@ def _scatter_impl(
     if distance is None:
         distance = min_distance
 
-    resolved_placement = _normalize_placement_name(placement)
+    resolved_placement = _normalize_placement_name(placement, pattern=pattern)
+    resolved_pattern = _normalize_pattern_name(pattern, placement=resolved_placement)
+    resolved_thin_method = _normalize_thin_method(
+        thin_method, placement=resolved_placement
+    )
+    resolved_angle = _validate_angle(angle, placement=resolved_placement)
+    resolved_seed = _validate_seed(seed)
+    if resolved_placement == "pattern" and priority is not None:
+        raise ValueError("priority cannot be used with placement='pattern'")
+
     geographic = _coord_helpers._is_geographic_transform(ax, transform)
-    reference_fields = (where, mask, s, c, *tuple(kwargs.values()))
+    reference_fields = (where, mask, priority, s, c, *tuple(kwargs.values()))
     grid_state = _prepare_1d_grid_candidates(
         x,
         y,
@@ -435,7 +641,7 @@ def _scatter_impl(
                 y_values,
                 geographic=geographic,
             )
-            if resolved_placement == "cells" and grid_like
+            if resolved_placement in {"cells", "pattern"} and grid_like
             else None
         )
 
@@ -461,6 +667,12 @@ def _scatter_impl(
     resolved_placement = _resolve_placement(
         resolved_placement,
         cell_geometry=cell_geometry,
+    )
+    priority_source = _extract_priority_values(
+        priority,
+        candidate_shape=candidate_shape,
+        source_indices=source_indices,
+        target_dims=target_dims,
     )
 
     if source_indices.size == 0:
@@ -507,7 +719,7 @@ def _scatter_impl(
         grid_like=grid_like,
     )
     if transform is ax.transData:
-        if resolved_placement == "cells" and cell_geometry is not None:
+        if resolved_placement in {"cells", "pattern"} and cell_geometry is not None:
             kind = str(np.asarray(cell_geometry["kind"]).item())
             if kind == "rectilinear":
                 x_edges = np.asarray(cell_geometry["x_edges"], dtype=float)
@@ -541,8 +753,14 @@ def _scatter_impl(
             )
             ax.autoscale_view()
 
-    if resolved_placement == "cells" and cell_geometry is not None:
-        candidate_points, candidate_source_positions = _generate_cell_candidates(
+    # Resolve equal-aspect and Cartopy GeoAxes box shrinkage before reading ax.bbox
+    # or transforming coordinates so pre-draw calls match post-draw aspect ratios.
+    apply_aspect = getattr(ax, "apply_aspect", None)
+    if callable(apply_aspect):
+        apply_aspect()
+
+    if resolved_placement == "pattern" and cell_geometry is not None:
+        candidate_points, candidate_source_positions = _generate_pattern_candidates(
             ax=ax,
             transform=transform,
             source_points=source_points,
@@ -550,31 +768,65 @@ def _scatter_impl(
             candidate_shape=candidate_shape,
             cell_geometry=cell_geometry,
             spacing_fraction=spacing_fraction,
+            pattern=resolved_pattern or "hex",
+            angle=resolved_angle,
+            seed=resolved_seed,
         )
-    else:
-        candidate_points = source_points
-        candidate_source_positions = np.arange(source_indices.size, dtype=int)
-
-    display_points = np.asarray(transform.transform(candidate_points), dtype=float)
-    display_valid = np.isfinite(display_points).all(axis=1)
-
-    if not np.all(display_valid):
-        candidate_points = candidate_points[display_valid]
-        candidate_source_positions = candidate_source_positions[display_valid]
-        display_points = display_points[display_valid]
-
-    if spacing_fraction is None or candidate_points.shape[0] <= 1:
         retained_indices = np.arange(candidate_points.shape[0], dtype=int)
     else:
-        retained_indices = np.asarray(
-            _call_native_thin_ncl_display_candidates(
-                _thin_display_candidates,
-                display_points,
-                ax.bbox,
-                spacing_fraction,
-            ),
-            dtype=int,
-        )
+        if resolved_placement == "cells" and cell_geometry is not None:
+            candidate_points, candidate_source_positions = _generate_cell_candidates(
+                ax=ax,
+                transform=transform,
+                source_points=source_points,
+                source_indices=source_indices,
+                candidate_shape=candidate_shape,
+                cell_geometry=cell_geometry,
+                spacing_fraction=spacing_fraction,
+            )
+        else:
+            candidate_points = source_points
+            candidate_source_positions = np.arange(source_indices.size, dtype=int)
+
+        display_points = np.asarray(transform.transform(candidate_points), dtype=float)
+        display_valid = np.isfinite(display_points).all(axis=1)
+
+        if not np.all(display_valid):
+            candidate_points = candidate_points[display_valid]
+            candidate_source_positions = candidate_source_positions[display_valid]
+            display_points = display_points[display_valid]
+
+        if spacing_fraction is None or candidate_points.shape[0] <= 1:
+            retained_indices = np.arange(candidate_points.shape[0], dtype=int)
+        elif resolved_thin_method == "greedy" and priority_source is None:
+            retained_indices = np.asarray(
+                _call_native_thin_ncl_display_candidates(
+                    _thin_display_candidates,
+                    display_points,
+                    ax.bbox,
+                    spacing_fraction,
+                ),
+                dtype=int,
+            )
+        else:
+            candidate_priority = (
+                None
+                if priority_source is None
+                else priority_source[candidate_source_positions]
+            )
+            retained_indices = np.asarray(
+                _call_native_thin_display_candidates_ordered(
+                    _thin_display_candidates_ordered,
+                    display_points,
+                    ax.bbox,
+                    spacing_fraction,
+                    method=resolved_thin_method,
+                    priority=candidate_priority,
+                    seed=resolved_seed,
+                    isotropic=True,
+                ),
+                dtype=int,
+            )
 
     s_selected = _subset_scatter_value(
         s,

@@ -248,8 +248,8 @@ def _is_geographic_crs(crs: Any) -> bool:
     if crs is None:
         return False
     is_geo = getattr(crs, "is_geographic", None)
-    if isinstance(is_geo, bool):
-        return is_geo
+    if is_geo is True:
+        return True
     is_geodetic = getattr(crs, "is_geodetic", None)
     if callable(is_geodetic):
         try:
@@ -263,6 +263,15 @@ def _is_geographic_crs(crs: Any) -> bool:
         proj = str(proj4.get("proj", "")).lower()
         if proj in {"latlong", "longlat", "lonlat", "latlon"}:
             return True
+        if proj == "eqc":
+            to_meter = proj4.get("to_meter")
+            if to_meter is not None:
+                try:
+                    to_meter_val = float(to_meter)
+                except (TypeError, ValueError):
+                    to_meter_val = 0.0
+                if to_meter_val > 1.0:
+                    return True
         if proj == "ob_tran" and str(proj4.get("o_proj", "")).lower() in {
             "latlong",
             "longlat",

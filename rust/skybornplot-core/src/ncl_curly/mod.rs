@@ -34,8 +34,11 @@ pub use collision::filter_non_overlapping_curves;
 pub use grid::{
     compute_display_cell_valid, sample_display_grid, sample_grid_field, sample_grid_field_array,
 };
-pub use stipple::generate_cell_candidates;
-pub use thinning::{thin_display_candidates, thin_mapped_candidates};
+pub use stipple::{generate_cell_candidates, generate_pattern_candidates, PatternConfig, PatternMode};
+pub use thinning::{
+    thin_display_candidates, thin_display_candidates_ordered, thin_display_candidates_with_aspect,
+    thin_mapped_candidates, HexBinConfig, ThinMethod, DEFAULT_THIN_SEED,
+};
 pub use trace::{
     trace_ncl_direction, trace_ncl_direction_with_config, trace_ncl_glyphs_batch,
     trace_ncl_glyphs_batch_with_config, validate_display_curve,

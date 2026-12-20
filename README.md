@@ -100,7 +100,7 @@ splt.curly_vector_key(ax_narrow, cv_narrow, U=10.0, label="10 m s⁻¹")
 
 - `arrow_contour` &amp; `arrow_contour_clabel`: Streamline-aligned directional contour arrows with swept heads and automatic label avoidance.
 - `shadow_contourf`: Shaded and hatched significance or terrain overlays.
-- `scatter`: Display-space-thinned stippling that adapts to map projections and panel aspect ratios.
+- `scatter`: Isotropic display-space-thinned stippling with global `placement="pattern"` modes (`"hex"` default, NCL `SFNORM` 45° `"ncl"`, deterministic `"poisson"`/`"blue_noise"`), permutation-invariant `thin_method="hexbin"`, and `priority=` station thinning.
 - `gradient_fill_between` / `GradientFillBetween`, `createFigure`, `add_equal_axes`, `add_centered_axes`.
 
 Note: `skyborn.plot` in the `skyborn` package seamlessly re-exports `skybornplot`.

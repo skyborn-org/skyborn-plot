@@ -101,19 +101,54 @@ def scatter(*args: Any, **kwargs: Any):
         omitted, gridded inputs use the default NCL-style spacing rule and
         paired 1D points keep all points.
     distance : float, optional
-        Explicit display-space thinning distance in normalized viewport units.
-        Use this when an exact spacing threshold is preferred over the relative
-        ``density`` control.
+        Explicit isotropic display-space thinning distance normalized by
+        ``max(axes_width_px, axes_height_px)``. Use this when an exact spacing
+        threshold is preferred over the relative ``density`` control.
     min_distance : float, optional
         Backward-compatible alias for ``distance``.
-    placement : {"auto", "points", "cells"}, optional
+    placement : {"auto", "points", "cells", "pattern"}, optional
         Controls where gridded stipple candidates are generated before
-        thinning. ``"points"`` keeps the original node-based behavior.
-        ``"cells"`` fills the selected grid cells with interior candidates so
-        dots can appear between coordinate centers. The default ``"auto"``
-        follows the NCL polymarker/scatter convention and uses ``"points"``;
-        request ``"cells"`` explicitly when you want fill-like stippling inside
-        selected grid cells.
+        rendering. ``"points"`` keeps the original node-based behavior using
+        isotropic display-space thinning. ``"cells"`` fills selected grid cells
+        with interior candidates before thinning (or delegates to global
+        pattern clipping when ``pattern=`` is supplied). ``"pattern"`` generates
+        a phase-locked isotropic global lattice (or Poisson-disk distribution)
+        in display pixels and clips it directly against selected grid-cell
+        quads, ensuring seamless density across mixed-resolution masks and map
+        projections. The default ``"auto"`` uses ``"pattern"`` when ``pattern=``
+        is specified and ``"points"`` otherwise.
+    pattern : {"hex", "ncl", "poisson", "blue_noise"}, optional
+        Global display-space pattern used when ``placement="pattern"`` (default
+        ``"hex"``):
+
+        - ``"hex"``: 60-degree close-packed hexagonal lattice (default), giving
+          equidistant 6-neighbor clearance and minimal Moire interference.
+        - ``"ncl"``: rotated integer lattice matching ``NCAR/ncl`` ``SFNORM``
+          (default ``angle=45.0``).
+        - ``"poisson"`` / ``"blue_noise"``: deterministic Bridson Poisson-disk
+          distribution with no directional lattice spikes.
+    angle : float, optional
+        Rotation angle in degrees for ``placement="pattern"``. Defaults to
+        ``0.0`` for ``pattern="hex"`` and ``45.0`` for ``pattern="ncl"``.
+    thin_method : {"greedy", "hexbin", "poisson"}, optional
+        Thinning strategy for ``placement="points"`` or non-pattern
+        ``placement="cells"`` (default ``"greedy"``):
+
+        - ``"greedy"``: scan-order (or priority-order) isotropic
+          minimum-distance culling.
+        - ``"hexbin"``: permutation-invariant isotropic hexagonal-bin center
+          selection that strictly preserves original input coordinates.
+        - ``"poisson"``: deterministic hash-shuffled maximal Poisson-disk
+          thinning.
+    priority : array-like, optional
+        Optional importance field aligned with the input points or grid (using
+        the same shape/subsetting rules as ``s`` and ``c``). Higher finite
+        values are retained first whenever candidates compete within the
+        minimum isotropic distance threshold; ``NaN`` entries have lowest
+        priority.
+    seed : int, optional
+        Deterministic integer seed in ``[0, 2**64 - 1]`` used by
+        ``pattern="poisson"`` and ``thin_method="poisson"``.
     transform : optional
         Source coordinate transform. Standard Matplotlib transforms are passed
         through directly. Cartopy CRS-like objects are converted to the

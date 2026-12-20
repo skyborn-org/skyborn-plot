@@ -127,11 +127,11 @@ def test_nclcurly_11_functions_parity_against_c_oracle():
     r_thin = rs_nclcurly.thin_mapped_candidates(mapped_pts, 0.05)
     np.testing.assert_array_equal(r_thin, c_thin)
 
-    # 6. thin_display_candidates
+    # 6. thin_display_candidates (v0.1.0 C oracle used anisotropic independent scaling)
     disp_pts = rng.uniform(40.0, 620.0, size=(500, 2))
     c_dthin = c_mod.thin_display_candidates(disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04)
     r_dthin = rs_nclcurly.thin_display_candidates(
-        disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04
+        disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04, isotropic=False
     )
     np.testing.assert_array_equal(r_dthin, c_dthin)
 

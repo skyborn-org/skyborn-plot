@@ -223,14 +223,24 @@ fn test_thin_candidates_exact_scan_order_parity() {
     }
     assert_eq!(selected, oracle);
 
-    // Verify thin_display_candidates viewport normalization matches thin_mapped_candidates
-    let disp: Vec<f64> = pts
+    // Verify thin_display_candidates uses isotropic max(width, height) scaling by default
+    let disp_iso: Vec<f64> = pts
+        .chunks_exact(2)
+        .flat_map(|p| [10.0 + p[0] * 200.0, 20.0 + p[1] * 200.0])
+        .collect();
+    let selected_iso =
+        thin_display_candidates(&disp_iso, 10.0, 20.0, 200.0, 100.0, spacing).unwrap();
+    assert_eq!(selected_iso, oracle);
+
+    // Verify legacy anisotropic mode stays available via explicit isotropic=false
+    let disp_legacy: Vec<f64> = pts
         .chunks_exact(2)
         .flat_map(|p| [10.0 + p[0] * 200.0, 20.0 + p[1] * 100.0])
         .collect();
-    let selected_disp =
-        thin_display_candidates(&disp, 10.0, 20.0, 200.0, 100.0, spacing).unwrap();
-    assert_eq!(selected_disp, oracle);
+    let selected_legacy =
+        thin_display_candidates_with_aspect(&disp_legacy, 10.0, 20.0, 200.0, 100.0, spacing, false)
+            .unwrap();
+    assert_eq!(selected_legacy, oracle);
 }
 
 #[test]
@@ -1709,4 +1719,631 @@ fn test_rotational_cyclone_smooth_curvature_preserved() {
         max_turn_seen > 20.0,
         "smooth cyclone curvature should remain >= 20 deg, got {max_turn_seen}"
     );
+}
+
+#[test]
+fn test_thin_display_candidates_isotropic_symmetry() {
+    let spacing = 0.05;
+    let mut pts_wide = Vec::new();
+    let mut pts_tall = Vec::new();
+    for iy in 0..30 {
+        for ix in 0..30 {
+            let x = ix as f64 * 10.0 + 5.0;
+            let y = iy as f64 * 10.0 + 5.0;
+            pts_wide.push(x);
+            pts_wide.push(y);
+            // Transpose coordinates for the 1:3 tall viewport.
+            pts_tall.push(y);
+            pts_tall.push(x);
+        }
+    }
+    let kept_wide = thin_display_candidates(&pts_wide, 0.0, 0.0, 300.0, 100.0, spacing).unwrap();
+    let kept_tall = thin_display_candidates(&pts_tall, 0.0, 0.0, 100.0, 300.0, spacing).unwrap();
+    assert_eq!(kept_wide, kept_tall);
+
+    // Nearest horizontal and vertical spacing in pixels must both be >= 0.05 * 300 = 15 px.
+    let min_dist_px = spacing * 300.0 - 1e-9;
+    for i in 0..kept_wide.len() {
+        let ax = pts_wide[kept_wide[i] * 2];
+        let ay = pts_wide[kept_wide[i] * 2 + 1];
+        for j in (i + 1)..kept_wide.len() {
+            let bx = pts_wide[kept_wide[j] * 2];
+            let by = pts_wide[kept_wide[j] * 2 + 1];
+            assert!(fast_hypot(ax - bx, ay - by) >= min_dist_px);
+        }
+    }
+}
+
+fn make_single_unit_quad(x0: f64, y0: f64, x1: f64, y1: f64) -> (Vec<f64>, Vec<f64>) {
+    let c = vec![x0, y0, x1, y0, x1, y1, x0, y1];
+    (c.clone(), c)
+}
+
+#[test]
+fn test_generate_pattern_ncl_matches_sfnorm_formula() {
+    let vw = 300.0;
+    let vh = 100.0;
+    let (corners, disp) = make_single_unit_quad(0.0, 0.0, vw, vh);
+    let spacing = 0.05;
+    let span = vw.max(vh);
+
+    for angle_deg in [45.0_f64, 30.0_f64] {
+        let res = generate_pattern_candidates(
+            &corners,
+            &disp,
+            0.0,
+            0.0,
+            vw,
+            vh,
+            spacing,
+            PatternMode::Ncl,
+            PatternConfig {
+                angle_deg: Some(angle_deg),
+                ..PatternConfig::default()
+            },
+        )
+        .unwrap();
+        assert!(!res.candidate_points.is_empty());
+        let rad = angle_deg.to_radians();
+        let xco = rad.cos();
+        let yco = rad.sin();
+        let mut expected = Vec::new();
+        for jsp in -40..=40 {
+            let spj = jsp as f64 * spacing;
+            for isp in -40..=40 {
+                let dfb = isp as f64 * spacing;
+                let u = xco * dfb + yco * spj;
+                let v = yco * dfb - xco * spj;
+                if u >= -1e-9 && u <= 1.0 + 1e-9 && v >= -1e-9 && v <= (vh / vw) + 1e-9 {
+                    expected.push((u * span, v * span));
+                }
+            }
+        }
+        assert_eq!(res.source_positions.len(), expected.len());
+        let got: Vec<(f64, f64)> = res
+            .candidate_points
+            .chunks_exact(2)
+            .map(|p| (p[0], p[1]))
+            .collect();
+        for g in &got {
+            let min_err = expected
+                .iter()
+                .map(|e| (g.0 - e.0).abs().max((g.1 - e.1).abs()))
+                .fold(f64::INFINITY, f64::min);
+            assert!(min_err < 1e-11, "max coord err {min_err} for point {g:?}");
+        }
+    }
+}
+
+#[test]
+fn test_generate_pattern_hex_geometry_and_rotation() {
+    let vw = 300.0;
+    let vh = 200.0;
+    let (corners, disp) = make_single_unit_quad(0.0, 0.0, vw, vh);
+    let spacing = 0.08;
+    let a_px = spacing * vw;
+    let dy_px = 0.866_025_403_784_438_6 * a_px;
+
+    let res = generate_pattern_candidates(
+        &corners,
+        &disp,
+        0.0,
+        0.0,
+        vw,
+        vh,
+        spacing,
+        PatternMode::Hex,
+        PatternConfig::default(),
+    )
+    .unwrap();
+    let pts: Vec<(f64, f64)> = res
+        .candidate_points
+        .chunks_exact(2)
+        .map(|p| (p[0], p[1]))
+        .collect();
+    assert!(pts.len() > 20);
+
+    // Every interior dot should have 6 equidistant neighbors at distance a_px.
+    let mut interior_checked = 0usize;
+    for &(px, py) in &pts {
+        if px > 1.5 * a_px && px < vw - 1.5 * a_px && py > 1.5 * dy_px && py < vh - 1.5 * dy_px {
+            let mut nn_count = 0usize;
+            for &(qx, qy) in &pts {
+                let d = fast_hypot(px - qx, py - qy);
+                if d > 1e-6 && (d - a_px).abs() < 1e-9 {
+                    nn_count += 1;
+                }
+            }
+            assert_eq!(nn_count, 6);
+            interior_checked += 1;
+        }
+    }
+    assert!(interior_checked > 0);
+
+    // Check exact row pitch and odd-row half shift.
+    let mut rows: Vec<f64> = pts.iter().map(|p| p.1).collect();
+    rows.sort_by(|a, b| a.total_cmp(b));
+    rows.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    assert!(rows.len() >= 3);
+    assert!((rows[1] - rows[0] - dy_px).abs() < 1e-9);
+    let r0_x0 = pts
+        .iter()
+        .filter(|p| (p.1 - rows[0]).abs() < 1e-9)
+        .map(|p| p.0)
+        .fold(f64::INFINITY, f64::min);
+    let r1_x0 = pts
+        .iter()
+        .filter(|p| (p.1 - rows[1]).abs() < 1e-9)
+        .map(|p| p.0)
+        .fold(f64::INFINITY, f64::min);
+    let phase = (r1_x0 - r0_x0).rem_euclid(a_px);
+    assert!((phase - 0.5 * a_px).abs() < 1e-9);
+
+    // Rotated hex lattice must still preserve minimum neighbor spacing a_px.
+    let res_rot = generate_pattern_candidates(
+        &corners,
+        &disp,
+        0.0,
+        0.0,
+        vw,
+        vh,
+        spacing,
+        PatternMode::Hex,
+        PatternConfig {
+            angle_deg: Some(15.0),
+            ..PatternConfig::default()
+        },
+    )
+    .unwrap();
+    let rpts: Vec<(f64, f64)> = res_rot
+        .candidate_points
+        .chunks_exact(2)
+        .map(|p| (p[0], p[1]))
+        .collect();
+    assert!(rpts.len() > 20);
+    for i in 0..rpts.len() {
+        for j in (i + 1)..rpts.len() {
+            assert!(fast_hypot(rpts[i].0 - rpts[j].0, rpts[i].1 - rpts[j].1) >= a_px - 1e-9);
+        }
+    }
+}
+
+#[test]
+fn test_generate_pattern_poisson_determinism_and_min_distance() {
+    let vw = 300.0;
+    let vh = 100.0;
+    let (corners, disp) = make_single_unit_quad(0.0, 0.0, vw, vh);
+    let spacing = 0.05;
+    let min_px = spacing * vw.max(vh) - 1e-9;
+
+    let run1 = generate_pattern_candidates(
+        &corners,
+        &disp,
+        0.0,
+        0.0,
+        vw,
+        vh,
+        spacing,
+        PatternMode::Poisson,
+        PatternConfig {
+            seed: 123,
+            ..PatternConfig::default()
+        },
+    )
+    .unwrap();
+    let run2 = generate_pattern_candidates(
+        &corners,
+        &disp,
+        0.0,
+        0.0,
+        vw,
+        vh,
+        spacing,
+        PatternMode::Poisson,
+        PatternConfig {
+            seed: 123,
+            ..PatternConfig::default()
+        },
+    )
+    .unwrap();
+    let run3 = generate_pattern_candidates(
+        &corners,
+        &disp,
+        0.0,
+        0.0,
+        vw,
+        vh,
+        spacing,
+        PatternMode::Poisson,
+        PatternConfig {
+            seed: 456,
+            ..PatternConfig::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(run1, run2);
+    assert_ne!(run1.candidate_points, run3.candidate_points);
+
+    let pts: Vec<(f64, f64)> = run1
+        .candidate_points
+        .chunks_exact(2)
+        .map(|p| (p[0], p[1]))
+        .collect();
+    assert!(pts.len() > 20);
+    for i in 0..pts.len() {
+        for j in (i + 1)..pts.len() {
+            assert!(fast_hypot(pts[i].0 - pts[j].0, pts[i].1 - pts[j].1) >= min_px);
+        }
+    }
+}
+
+#[test]
+fn test_thin_hexbin_permutation_invariant_and_parallel_parity() {
+    let mut seed: u64 = 0xCAFE_BABE_1234_5678;
+    let mut next_u01 = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+    };
+    let n = 400;
+    let mut pts = Vec::with_capacity(n * 2);
+    let mut prio = Vec::with_capacity(n);
+    for _ in 0..n {
+        pts.push(next_u01() * 300.0);
+        pts.push(next_u01() * 100.0);
+        prio.push(next_u01());
+    }
+
+    let base_idx = thin_display_candidates_ordered(
+        &pts,
+        0.0,
+        0.0,
+        300.0,
+        100.0,
+        0.06,
+        ThinMethod::Hexbin,
+        Some(&prio),
+        DEFAULT_THIN_SEED,
+        true,
+        HexBinConfig::default(),
+    )
+    .unwrap();
+    let base_coords: Vec<(f64, f64)> = base_idx
+        .iter()
+        .map(|&i| (pts[i * 2], pts[i * 2 + 1]))
+        .collect();
+
+    // Verify 3 random permutations produce the exact same retained coordinate sequence.
+    let mut perm: Vec<usize> = (0..n).collect();
+    let mut perm_seed: u64 = 0x1357_9BDF_2468_ACE0;
+    for round in 0..3 {
+        for i in (1..n).rev() {
+            perm_seed = perm_seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407 ^ round);
+            let j = (perm_seed as usize) % (i + 1);
+            perm.swap(i, j);
+        }
+        let shuf_pts: Vec<f64> = perm
+            .iter()
+            .flat_map(|&i| [pts[i * 2], pts[i * 2 + 1]])
+            .collect();
+        let shuf_prio: Vec<f64> = perm.iter().map(|&i| prio[i]).collect();
+        let shuf_idx = thin_display_candidates_ordered(
+            &shuf_pts,
+            0.0,
+            0.0,
+            300.0,
+            100.0,
+            0.06,
+            ThinMethod::Hexbin,
+            Some(&shuf_prio),
+            DEFAULT_THIN_SEED,
+            true,
+            HexBinConfig::default(),
+        )
+        .unwrap();
+        let shuf_coords: Vec<(f64, f64)> = shuf_idx
+            .iter()
+            .map(|&i| (shuf_pts[i * 2], shuf_pts[i * 2 + 1]))
+            .collect();
+        assert_eq!(shuf_coords, base_coords);
+    }
+
+    // Parallel path (>= 16,384 points) must be permutation-invariant too.
+    let big_n = 18_000;
+    let mut big_pts = Vec::with_capacity(big_n * 2);
+    for _ in 0..big_n {
+        big_pts.push(next_u01() * 600.0);
+        big_pts.push(next_u01() * 200.0);
+    }
+    let big_a = thin_display_candidates_ordered(
+        &big_pts,
+        0.0,
+        0.0,
+        600.0,
+        200.0,
+        0.05,
+        ThinMethod::Hexbin,
+        None,
+        DEFAULT_THIN_SEED,
+        true,
+        HexBinConfig::default(),
+    )
+    .unwrap();
+    let rev_pts: Vec<f64> = (0..big_n)
+        .rev()
+        .flat_map(|i| [big_pts[i * 2], big_pts[i * 2 + 1]])
+        .collect();
+    let big_b = thin_display_candidates_ordered(
+        &rev_pts,
+        0.0,
+        0.0,
+        600.0,
+        200.0,
+        0.05,
+        ThinMethod::Hexbin,
+        None,
+        DEFAULT_THIN_SEED,
+        true,
+        HexBinConfig::default(),
+    )
+    .unwrap();
+    let coords_a: Vec<(f64, f64)> = big_a
+        .iter()
+        .map(|&i| (big_pts[i * 2], big_pts[i * 2 + 1]))
+        .collect();
+    let coords_b: Vec<(f64, f64)> = big_b
+        .iter()
+        .map(|&i| (rev_pts[i * 2], rev_pts[i * 2 + 1]))
+        .collect();
+    assert_eq!(coords_a, coords_b);
+}
+
+#[test]
+fn test_thin_priority_and_poisson_ordering() {
+    let pts = vec![
+        10.0, 10.0, // low priority (0)
+        11.0, 10.0, // NaN priority (1)
+        12.0, 10.0, // highest priority (2)
+        100.0, 10.0, // tie pair A (3)
+        101.0, 10.0, // tie pair B (4)
+    ];
+    let prio = vec![1.0, f64::NAN, 5.0, 2.0, 2.0];
+    let kept = thin_display_candidates_ordered(
+        &pts,
+        0.0,
+        0.0,
+        200.0,
+        100.0,
+        0.1,
+        ThinMethod::Greedy,
+        Some(&prio),
+        DEFAULT_THIN_SEED,
+        true,
+        HexBinConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(kept, vec![2, 3]);
+
+    // Poisson hash-shuffled ordering is deterministic for a fixed seed and changes with seed.
+    let mut grid = Vec::new();
+    for y in 0..20 {
+        for x in 0..20 {
+            grid.push(x as f64 * 10.0);
+            grid.push(y as f64 * 10.0);
+        }
+    }
+    let p1 = thin_display_candidates_ordered(
+        &grid,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        0.12,
+        ThinMethod::Poisson,
+        None,
+        42,
+        true,
+        HexBinConfig::default(),
+    )
+    .unwrap();
+    let p2 = thin_display_candidates_ordered(
+        &grid,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        0.12,
+        ThinMethod::Poisson,
+        None,
+        42,
+        true,
+        HexBinConfig::default(),
+    )
+    .unwrap();
+    let p3 = thin_display_candidates_ordered(
+        &grid,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        0.12,
+        ThinMethod::Poisson,
+        None,
+        99,
+        true,
+        HexBinConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(p1, p2);
+    assert_ne!(p1, p3);
+}
+
+#[test]
+fn test_pattern_bilinear_inversion_seam_guard_and_budget_error() {
+    // Non-affine trapezoid (CCW) mapped to data [0..10] x [0..5]
+    let data_ccw = vec![0.0, 0.0, 10.0, 0.0, 10.0, 5.0, 0.0, 5.0];
+    let disp_ccw = vec![0.0, 0.0, 200.0, 0.0, 160.0, 100.0, 40.0, 100.0];
+    let res_ccw = generate_pattern_candidates(
+        &data_ccw,
+        &disp_ccw,
+        0.0,
+        0.0,
+        200.0,
+        100.0,
+        0.1,
+        PatternMode::Hex,
+        PatternConfig::default(),
+    )
+    .unwrap();
+    assert!(!res_ccw.candidate_points.is_empty());
+    for pair in res_ccw.candidate_points.chunks_exact(2) {
+        assert!((0.0..=10.0).contains(&pair[0]) && (0.0..=5.0).contains(&pair[1]));
+    }
+
+    // Reversed (CW) winding produces identical clipped coverage bounds.
+    let data_cw = vec![0.0, 0.0, 0.0, 5.0, 10.0, 5.0, 10.0, 0.0];
+    let disp_cw = vec![0.0, 0.0, 40.0, 100.0, 160.0, 100.0, 200.0, 0.0];
+    let res_cw = generate_pattern_candidates(
+        &data_cw,
+        &disp_cw,
+        0.0,
+        0.0,
+        200.0,
+        100.0,
+        0.1,
+        PatternMode::Hex,
+        PatternConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(res_cw.source_positions.len(), res_ccw.source_positions.len());
+
+    // Seam-torn quad among 4 small quads must be dropped.
+    let mut corners = Vec::new();
+    let mut disp = Vec::new();
+    for i in 0..4 {
+        let x0 = i as f64 * 10.0;
+        corners.extend_from_slice(&[x0, 0.0, x0 + 10.0, 0.0, x0 + 10.0, 10.0, x0, 10.0]);
+        disp.extend_from_slice(&[x0, 0.0, x0 + 10.0, 0.0, x0 + 10.0, 10.0, x0, 10.0]);
+    }
+    // Seam-torn cell 4 spanning full width of a 400 px viewport.
+    corners.extend_from_slice(&[350.0, 0.0, 10.0, 0.0, 10.0, 10.0, 350.0, 10.0]);
+    disp.extend_from_slice(&[0.0, 0.0, 390.0, 0.0, 390.0, 10.0, 0.0, 10.0]);
+    let seam_res = generate_pattern_candidates(
+        &corners,
+        &disp,
+        0.0,
+        0.0,
+        400.0,
+        100.0,
+        0.02,
+        PatternMode::Hex,
+        PatternConfig::default(),
+    )
+    .unwrap();
+    assert!(!seam_res.source_positions.is_empty());
+    assert!(seam_res.source_positions.iter().all(|&idx| idx != 4));
+
+    // Tiny spacing violating max_candidates must return an error instead of OOMing.
+    let err = generate_pattern_candidates(
+        &data_ccw,
+        &disp_ccw,
+        0.0,
+        0.0,
+        200.0,
+        100.0,
+        0.01,
+        PatternMode::Hex,
+        PatternConfig {
+            max_candidates: 10,
+            ..PatternConfig::default()
+        },
+    );
+    assert!(err.is_err());
+
+    // Vertical trapezoid (e3 // e2, a_coef == 0, e3 != 0) must solve the linear term in v.
+    let vtrap_data = vec![0.0, 0.0, 10.0, 0.0, 10.0, 5.0, 0.0, 5.0];
+    let vtrap_disp = vec![0.0, 0.0, 200.0, 20.0, 200.0, 80.0, 0.0, 100.0];
+    let vtrap_res = generate_pattern_candidates(
+        &vtrap_data,
+        &vtrap_disp,
+        0.0,
+        0.0,
+        200.0,
+        100.0,
+        0.05,
+        PatternMode::Hex,
+        PatternConfig::default(),
+    )
+    .unwrap();
+    assert!(!vtrap_res.candidate_points.is_empty());
+    // Verify exact bilinear round-trip: data -> (u, v) -> display matches hex lattice y-rows.
+    let dy_px = 0.866_025_403_784_438_6 * (0.05 * 200.0);
+    for pair in vtrap_res.candidate_points.chunks_exact(2) {
+        let u = pair[0] / 10.0;
+        let v = pair[1] / 5.0;
+        assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v));
+        let disp_y = (1.0 - u) * (1.0 - v) * vtrap_disp[1]
+            + u * (1.0 - v) * vtrap_disp[3]
+            + u * v * vtrap_disp[5]
+            + (1.0 - u) * v * vtrap_disp[7];
+        let row_rem = (disp_y / dy_px) - (disp_y / dy_px).round();
+        assert!(row_rem.abs() < 1e-10, "vertical trapezoid round-trip err {row_rem}");
+    }
+
+    // Concave quad (reflex vertex at d1) must not leak dots into the exterior cutout below d1-d2.
+    let concave_data = vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
+    let concave_disp = vec![0.0, 0.0, 20.0, 20.0, 200.0, 0.0, 0.0, 200.0];
+    let concave_res = generate_pattern_candidates(
+        &concave_data,
+        &concave_disp,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        0.025,
+        PatternMode::Hex,
+        PatternConfig::default(),
+    )
+    .unwrap();
+    for pair in concave_res.candidate_points.chunks_exact(2) {
+        let u = pair[0];
+        let v = pair[1];
+        let disp_x = (1.0 - u) * (1.0 - v) * concave_disp[0]
+            + u * (1.0 - v) * concave_disp[2]
+            + u * v * concave_disp[4]
+            + (1.0 - u) * v * concave_disp[6];
+        let disp_y = (1.0 - u) * (1.0 - v) * concave_disp[1]
+            + u * (1.0 - v) * concave_disp[3]
+            + u * v * concave_disp[5]
+            + (1.0 - u) * v * concave_disp[7];
+        // Exterior cutout sits below edge d1=(20,20) -- d2=(200,0) when disp_x > 20.
+        if disp_x > 20.0 {
+            let edge_y = 20.0 * (200.0 - disp_x) / 180.0;
+            assert!(disp_y >= edge_y - 1e-6, "leaked exterior point ({disp_x}, {disp_y})");
+        }
+    }
+
+    // Concave quad (reflex vertex at d3) and bowtie quad must likewise satisfy exact unit UV bounds.
+    let concave_d3_disp = vec![0.0, 0.0, 200.0, 0.0, 0.0, 200.0, 20.0, 20.0];
+    let bowtie_disp = vec![0.0, 0.0, 200.0, 200.0, 200.0, 0.0, 0.0, 200.0];
+    for disp_quad in [concave_d3_disp, bowtie_disp] {
+        let qres = generate_pattern_candidates(
+            &concave_data,
+            &disp_quad,
+            0.0,
+            0.0,
+            200.0,
+            200.0,
+            0.04,
+            PatternMode::Hex,
+            PatternConfig::default(),
+        )
+        .unwrap();
+        for pair in qres.candidate_points.chunks_exact(2) {
+            let (u, v) = (pair[0], pair[1]);
+            assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v));
+        }
+    }
 }

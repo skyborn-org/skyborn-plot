@@ -90,6 +90,22 @@ class nclcurly:
         viewport_width: float,
         viewport_height: float,
         spacing_frac: float,
+        isotropic: bool = True,
+    ) -> NDArray[np.intp]: ...
+
+    @staticmethod
+    def thin_display_candidates_ordered(
+        display_points: ArrayLike,
+        viewport_x0: float,
+        viewport_y0: float,
+        viewport_width: float,
+        viewport_height: float,
+        spacing_frac: float,
+        method: str = "greedy",
+        priority: ArrayLike | None = None,
+        seed: int | None = None,
+        isotropic: bool = True,
+        hexbin_cleanup_frac: float = 0.5,
     ) -> NDArray[np.intp]: ...
 
     @staticmethod
@@ -109,6 +125,24 @@ class nclcurly:
         mapped_corners: ArrayLike,
         source_points: ArrayLike,
         spacing_frac: float,
+    ) -> tuple[NDArray[np.float64], NDArray[np.intp]]: ...
+
+    @staticmethod
+    def generate_pattern_candidates(
+        corners: ArrayLike,
+        display_corners: ArrayLike,
+        viewport_x0: float,
+        viewport_y0: float,
+        viewport_width: float,
+        viewport_height: float,
+        spacing_frac: float,
+        pattern: str = "hex",
+        angle: float | None = None,
+        seed: int | None = None,
+        poisson_attempts: int | None = None,
+        max_candidates: int | None = None,
+        seam_viewport_frac: float | None = None,
+        seam_diag_ratio: float | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.intp]]: ...
 
     @staticmethod
