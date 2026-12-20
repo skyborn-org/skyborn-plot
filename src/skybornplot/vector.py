@@ -722,6 +722,7 @@ def _curly_vector_ncl(
     thin_display_candidates = partial(
         _native_helpers._call_native_thin_ncl_display_candidates,
         _thin_ncl_display_candidates_native,
+        isotropic=False,
     )
     select_ncl_centers_fn = partial(
         _vector_engine._select_ncl_centers,

@@ -19,12 +19,18 @@ from .._plot_rs.nclcurly import (
 from .._plot_rs.nclcurly import (
     generate_cell_candidates as _rs_generate_cell_candidates,
 )
+from .._plot_rs.nclcurly import (
+    generate_pattern_candidates as _rs_generate_pattern_candidates,
+)
 from .._plot_rs.nclcurly import sample_grid_field as _rs_sample_grid_field
 from .._plot_rs.nclcurly import (
     sample_grid_field_array as _rs_sample_grid_field_array,
 )
 from .._plot_rs.nclcurly import (
     thin_display_candidates as _rs_thin_display_candidates,
+)
+from .._plot_rs.nclcurly import (
+    thin_display_candidates_ordered as _rs_thin_display_candidates_ordered,
 )
 from .._plot_rs.nclcurly import (
     thin_mapped_candidates as _rs_thin_mapped_candidates,
@@ -210,6 +216,8 @@ def _call_native_thin_ncl_display_candidates(
     display_points,
     viewport,
     spacing_frac,
+    *,
+    isotropic: bool = True,
 ):
     if native_thinner is _rs_thin_display_candidates:
         return _as_intp(
@@ -220,6 +228,55 @@ def _call_native_thin_ncl_display_candidates(
                 float(viewport.width),
                 float(viewport.height),
                 float(spacing_frac),
+                bool(isotropic),
+            )
+        )
+
+    kwargs = {
+        "display_points": np.asarray(display_points, dtype=float),
+        "viewport_x0": float(viewport.x0),
+        "viewport_y0": float(viewport.y0),
+        "viewport_width": float(viewport.width),
+        "viewport_height": float(viewport.height),
+        "spacing_frac": float(spacing_frac),
+    }
+    if not isotropic:
+        kwargs["isotropic"] = False
+    selected = native_thinner(**kwargs)
+    if selected is None:
+        return None
+    return np.asarray(selected, dtype=int).tolist()
+
+
+def _call_native_thin_display_candidates_ordered(
+    native_thinner,
+    display_points,
+    viewport,
+    spacing_frac,
+    *,
+    method: str = "greedy",
+    priority=None,
+    seed: int | None = None,
+    isotropic: bool = True,
+    hexbin_cleanup_frac: float = 0.5,
+):
+    """Thin display-space candidates with priority, hex-bin, or Poisson ordering."""
+    prio_arr = None if priority is None else _as_f64(priority)
+    seed_val = None if seed is None else int(seed)
+    if native_thinner is _rs_thin_display_candidates_ordered:
+        return _as_intp(
+            _rs_thin_display_candidates_ordered(
+                _as_f64(display_points),
+                float(viewport.x0),
+                float(viewport.y0),
+                float(viewport.width),
+                float(viewport.height),
+                float(spacing_frac),
+                str(method),
+                prio_arr,
+                seed_val,
+                bool(isotropic),
+                float(hexbin_cleanup_frac),
             )
         )
 
@@ -230,10 +287,15 @@ def _call_native_thin_ncl_display_candidates(
         viewport_width=float(viewport.width),
         viewport_height=float(viewport.height),
         spacing_frac=float(spacing_frac),
+        method=str(method),
+        priority=prio_arr,
+        seed=seed_val,
+        isotropic=bool(isotropic),
+        hexbin_cleanup_frac=float(hexbin_cleanup_frac),
     )
     if selected is None:
         return None
-    return np.asarray(selected, dtype=int).tolist()
+    return _as_intp(selected)
 
 
 def _call_native_generate_cell_candidates(
@@ -256,6 +318,69 @@ def _call_native_generate_cell_candidates(
         mapped_corners=np.asarray(mapped_corners, dtype=float),
         source_points=np.asarray(source_points, dtype=float),
         spacing_frac=float(spacing_fraction),
+    )
+    candidate_points, source_positions = generated
+    return (
+        np.asarray(candidate_points, dtype=float),
+        np.asarray(source_positions, dtype=int),
+    )
+
+
+def _call_native_generate_pattern_candidates(
+    native_generator,
+    corners,
+    display_corners,
+    viewport,
+    spacing_fraction,
+    *,
+    pattern: str = "hex",
+    angle: float | None = None,
+    seed: int | None = None,
+    poisson_attempts: int | None = None,
+    max_candidates: int | None = None,
+    seam_viewport_frac: float | None = None,
+    seam_diag_ratio: float | None = None,
+):
+    """Generate global isotropic pattern dots clipped against display-space cell quads."""
+    angle_val = None if angle is None else float(angle)
+    seed_val = None if seed is None else int(seed)
+    attempts_val = None if poisson_attempts is None else int(poisson_attempts)
+    max_cand_val = None if max_candidates is None else int(max_candidates)
+    seam_vp_val = None if seam_viewport_frac is None else float(seam_viewport_frac)
+    seam_diag_val = None if seam_diag_ratio is None else float(seam_diag_ratio)
+    if native_generator is _rs_generate_pattern_candidates:
+        return _rs_generate_pattern_candidates(
+            _as_f64(corners),
+            _as_f64(display_corners),
+            float(viewport.x0),
+            float(viewport.y0),
+            float(viewport.width),
+            float(viewport.height),
+            float(spacing_fraction),
+            str(pattern),
+            angle_val,
+            seed_val,
+            attempts_val,
+            max_cand_val,
+            seam_vp_val,
+            seam_diag_val,
+        )
+
+    generated = native_generator(
+        corners=np.asarray(corners, dtype=float),
+        display_corners=np.asarray(display_corners, dtype=float),
+        viewport_x0=float(viewport.x0),
+        viewport_y0=float(viewport.y0),
+        viewport_width=float(viewport.width),
+        viewport_height=float(viewport.height),
+        spacing_frac=float(spacing_fraction),
+        pattern=str(pattern),
+        angle=angle_val,
+        seed=seed_val,
+        poisson_attempts=attempts_val,
+        max_candidates=max_cand_val,
+        seam_viewport_frac=seam_vp_val,
+        seam_diag_ratio=seam_diag_val,
     )
     candidate_points, source_positions = generated
     return (

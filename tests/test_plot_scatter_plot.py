@@ -30,15 +30,16 @@ class TestScatterPlot:
             ],
             dtype=float,
         )
-        mapped_points = display_points.copy()
-        mapped_points[:, 0] = (mapped_points[:, 0] - 10.0) / 100.0
-        mapped_points[:, 1] = (mapped_points[:, 1] - 20.0) / 200.0
+        mapped_iso = display_points.copy()
+        span = 200.0
+        mapped_iso[:, 0] = (mapped_iso[:, 0] - 10.0) / span
+        mapped_iso[:, 1] = (mapped_iso[:, 1] - 20.0) / span
 
-        expected = thin_mapped_candidates(
-            mapped_points=mapped_points,
+        expected_iso = thin_mapped_candidates(
+            mapped_points=mapped_iso,
             spacing_frac=0.05,
         )
-        actual = thin_display_candidates(
+        actual_iso = thin_display_candidates(
             display_points=display_points,
             viewport_x0=10.0,
             viewport_y0=20.0,
@@ -46,8 +47,26 @@ class TestScatterPlot:
             viewport_height=200.0,
             spacing_frac=0.05,
         )
+        np.testing.assert_array_equal(actual_iso, expected_iso)
 
-        np.testing.assert_array_equal(actual, expected)
+        # Legacy anisotropic scaling remains accessible with isotropic=False
+        mapped_legacy = display_points.copy()
+        mapped_legacy[:, 0] = (mapped_legacy[:, 0] - 10.0) / 100.0
+        mapped_legacy[:, 1] = (mapped_legacy[:, 1] - 20.0) / 200.0
+        expected_legacy = thin_mapped_candidates(
+            mapped_points=mapped_legacy,
+            spacing_frac=0.05,
+        )
+        actual_legacy = thin_display_candidates(
+            display_points=display_points,
+            viewport_x0=10.0,
+            viewport_y0=20.0,
+            viewport_width=100.0,
+            viewport_height=200.0,
+            spacing_frac=0.05,
+            isotropic=False,
+        )
+        np.testing.assert_array_equal(actual_legacy, expected_legacy)
 
     def test_array_scatter_grid_mask_uses_default_display_thinning(self):
         x = np.linspace(0.0, 359.0, 72)
@@ -517,7 +536,7 @@ class TestScatterPlot:
         np.testing.assert_array_equal(coarse_pos, np.array([0, 1]))
         np.testing.assert_allclose(coarse_pts, source_points)
 
-        # Finer spacing subdivides each cell strictly inside its own [1,2]x[1,2] / [9,10]x[9,10] bounds.
+        # Finer isotropic spacing subdivides each 6x4 cell into 3x2 strictly inside its own bounds.
         fine_pts, fine_pos = _generate_cell_candidates(
             ax=ax,
             transform=ax.transData,
@@ -527,10 +546,10 @@ class TestScatterPlot:
             cell_geometry=geom,
             spacing_fraction=0.04,
         )
-        assert len(fine_pts) == 18
+        assert len(fine_pts) == 12
         cell0 = fine_pts[fine_pos == 0]
         cell1 = fine_pts[fine_pos == 1]
-        assert len(cell0) == 9 and len(cell1) == 9
+        assert len(cell0) == 6 and len(cell1) == 6
         assert np.all((cell0[:, 0] > 1.0) & (cell0[:, 0] < 2.0))
         assert np.all((cell0[:, 1] > 1.0) & (cell0[:, 1] < 2.0))
         assert np.all((cell1[:, 0] > 9.0) & (cell1[:, 0] < 10.0))

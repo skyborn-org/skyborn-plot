@@ -10,12 +10,19 @@ from ..nclcurly_core import (
 from ..nclcurly_core import sample_display_grid as _sample_display_grid_native
 
 
-def _map_ncl_display_points_to_viewport(display_points, viewport):
+def _map_ncl_display_points_to_viewport(display_points, viewport, *, isotropic=False):
     width = max(float(viewport.width), 1.0)
     height = max(float(viewport.height), 1.0)
+    if isotropic:
+        span = max(width, height)
+        scale_x = span
+        scale_y = span
+    else:
+        scale_x = width
+        scale_y = height
     mapped = np.empty_like(display_points, dtype=float)
-    mapped[:, 0] = (display_points[:, 0] - float(viewport.x0)) / width
-    mapped[:, 1] = (display_points[:, 1] - float(viewport.y0)) / height
+    mapped[:, 0] = (display_points[:, 0] - float(viewport.x0)) / scale_x
+    mapped[:, 1] = (display_points[:, 1] - float(viewport.y0)) / scale_y
     return mapped
 
 

@@ -9,15 +9,18 @@ use skybornplot_core::ncl_curly::{
     compute_display_cell_valid as rs_compute_display_cell_valid,
     filter_non_overlapping_curves as rs_filter_non_overlapping_curves,
     generate_cell_candidates as rs_generate_cell_candidates,
+    generate_pattern_candidates as rs_generate_pattern_candidates,
     sample_display_grid as rs_sample_display_grid,
     sample_grid_field as rs_sample_grid_field,
     sample_grid_field_array as rs_sample_grid_field_array,
-    thin_display_candidates as rs_thin_display_candidates,
+    thin_display_candidates_ordered as rs_thin_display_candidates_ordered,
+    thin_display_candidates_with_aspect as rs_thin_display_candidates_with_aspect,
     thin_mapped_candidates as rs_thin_mapped_candidates,
     trace_ncl_direction_with_config as rs_trace_ncl_direction_with_config,
     trace_ncl_glyphs_batch_with_config as rs_trace_ncl_glyphs_batch_with_config,
     validate_display_curve_with_config as rs_validate_display_curve_with_config,
-    CurveValidationConfig, NclCurlyError, TraceAnchor, TraceControlConfig,
+    CurveValidationConfig, HexBinConfig, NclCurlyError, PatternConfig, PatternMode, ThinMethod,
+    TraceAnchor, TraceControlConfig, DEFAULT_THIN_SEED,
 };
 
 use crate::{extract_1d_usize_offsets, maybe_detach, usize_vec_to_intp, BoolBuffer, F64Buffer};
@@ -442,7 +445,8 @@ fn thin_mapped_candidates<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (display_points, viewport_x0, viewport_y0, viewport_width, viewport_height, spacing_frac))]
+#[pyo3(signature = (display_points, viewport_x0, viewport_y0, viewport_width, viewport_height, spacing_frac, isotropic=true))]
+#[allow(clippy::too_many_arguments)]
 fn thin_display_candidates<'py>(
     py: Python<'py>,
     display_points: &Bound<'py, PyAny>,
@@ -451,6 +455,7 @@ fn thin_display_candidates<'py>(
     viewport_width: f64,
     viewport_height: f64,
     spacing_frac: f64,
+    isotropic: bool,
 ) -> PyResult<Py<PyArray1<isize>>> {
     let pts_buf = F64Buffer::extract(py, display_points)?;
     let shape = pts_buf.shape();
@@ -461,17 +466,180 @@ fn thin_display_candidates<'py>(
     }
     let pts_slice = pts_buf.as_slice();
     let selected = maybe_detach(py, pts_slice.len(), || {
-        rs_thin_display_candidates(
+        rs_thin_display_candidates_with_aspect(
             pts_slice,
             viewport_x0,
             viewport_y0,
             viewport_width,
             viewport_height,
             spacing_frac,
+            isotropic,
         )
     })
     .map_err(to_py_err)?;
     Ok(usize_vec_to_intp(py, selected))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    display_points,
+    viewport_x0,
+    viewport_y0,
+    viewport_width,
+    viewport_height,
+    spacing_frac,
+    method="greedy",
+    priority=None,
+    seed=None,
+    isotropic=true,
+    hexbin_cleanup_frac=0.5
+))]
+#[allow(clippy::too_many_arguments)]
+fn thin_display_candidates_ordered<'py>(
+    py: Python<'py>,
+    display_points: &Bound<'py, PyAny>,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    spacing_frac: f64,
+    method: &str,
+    priority: Option<&Bound<'py, PyAny>>,
+    seed: Option<u64>,
+    isotropic: bool,
+    hexbin_cleanup_frac: f64,
+) -> PyResult<Py<PyArray1<isize>>> {
+    let parsed_method = ThinMethod::parse(method).map_err(to_py_err)?;
+    let hexbin_config = HexBinConfig {
+        cleanup_min_frac: hexbin_cleanup_frac,
+    };
+    hexbin_config.validate().map_err(to_py_err)?;
+
+    let pts_buf = F64Buffer::extract(py, display_points)?;
+    let shape = pts_buf.shape();
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(PyValueError::new_err(
+            "display_points must have shape (N, 2)",
+        ));
+    }
+    let prio_buf = match priority {
+        Some(obj) if !obj.is_none() => {
+            let buf = F64Buffer::extract(py, obj)?;
+            if buf.shape().len() != 1 || buf.shape()[0] != shape[0] {
+                return Err(PyValueError::new_err(
+                    "priority must be a 1D array matching display_points length",
+                ));
+            }
+            Some(buf)
+        }
+        _ => None,
+    };
+
+    let pts_slice = pts_buf.as_slice();
+    let prio_slice = prio_buf.as_ref().map(F64Buffer::as_slice);
+    let resolved_seed = seed.unwrap_or(DEFAULT_THIN_SEED);
+    let selected = maybe_detach(py, pts_slice.len(), || {
+        rs_thin_display_candidates_ordered(
+            pts_slice,
+            viewport_x0,
+            viewport_y0,
+            viewport_width,
+            viewport_height,
+            spacing_frac,
+            parsed_method,
+            prio_slice,
+            resolved_seed,
+            isotropic,
+            hexbin_config,
+        )
+    })
+    .map_err(to_py_err)?;
+    Ok(usize_vec_to_intp(py, selected))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    corners,
+    display_corners,
+    viewport_x0,
+    viewport_y0,
+    viewport_width,
+    viewport_height,
+    spacing_frac,
+    pattern="hex",
+    angle=None,
+    seed=None,
+    poisson_attempts=None,
+    max_candidates=None,
+    seam_viewport_frac=None,
+    seam_diag_ratio=None
+))]
+#[allow(clippy::too_many_arguments)]
+fn generate_pattern_candidates<'py>(
+    py: Python<'py>,
+    corners: &Bound<'py, PyAny>,
+    display_corners: &Bound<'py, PyAny>,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    spacing_frac: f64,
+    pattern: &str,
+    angle: Option<f64>,
+    seed: Option<u64>,
+    poisson_attempts: Option<u32>,
+    max_candidates: Option<usize>,
+    seam_viewport_frac: Option<f64>,
+    seam_diag_ratio: Option<f64>,
+) -> PyResult<(Py<PyArray2<f64>>, Py<PyArray1<isize>>)> {
+    let parsed_mode = PatternMode::parse(pattern).map_err(to_py_err)?;
+    let defaults = PatternConfig::default();
+    let config = PatternConfig {
+        angle_deg: angle,
+        seed: seed.unwrap_or(DEFAULT_THIN_SEED),
+        poisson_attempts: poisson_attempts.unwrap_or(defaults.poisson_attempts),
+        max_candidates: max_candidates.unwrap_or(defaults.max_candidates),
+        seam_viewport_frac: seam_viewport_frac.unwrap_or(defaults.seam_viewport_frac),
+        seam_diag_ratio: seam_diag_ratio.unwrap_or(defaults.seam_diag_ratio),
+    };
+    config.validate().map_err(to_py_err)?;
+
+    let corners_buf = F64Buffer::extract(py, corners)?;
+    let disp_buf = F64Buffer::extract(py, display_corners)?;
+    let c_shape = corners_buf.shape();
+    let d_shape = disp_buf.shape();
+    if c_shape.len() != 3 || c_shape[1] != 4 || c_shape[2] != 2 {
+        return Err(PyValueError::new_err("corners must have shape (N, 4, 2)"));
+    }
+    if d_shape.len() != 3 || d_shape[1] != 4 || d_shape[2] != 2 || d_shape[0] != c_shape[0] {
+        return Err(PyValueError::new_err(
+            "display_corners must have shape (N, 4, 2) matching corners",
+        ));
+    }
+
+    let c_slice = corners_buf.as_slice();
+    let d_slice = disp_buf.as_slice();
+    let res = maybe_detach(py, c_shape[0].saturating_mul(8), || {
+        rs_generate_pattern_candidates(
+            c_slice,
+            d_slice,
+            viewport_x0,
+            viewport_y0,
+            viewport_width,
+            viewport_height,
+            spacing_frac,
+            parsed_mode,
+            config,
+        )
+    })
+    .map_err(to_py_err)?;
+
+    let out_count = res.source_positions.len();
+    let out_pts = PyArray1::from_vec(py, res.candidate_points)
+        .reshape([out_count, 2])?
+        .unbind();
+    let out_pos = usize_vec_to_intp(py, res.source_positions);
+    Ok((out_pts, out_pos))
 }
 
 #[pyfunction]
@@ -892,8 +1060,10 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     sub.add_function(wrap_pyfunction!(sample_display_grid, &sub)?)?;
     sub.add_function(wrap_pyfunction!(thin_mapped_candidates, &sub)?)?;
     sub.add_function(wrap_pyfunction!(thin_display_candidates, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(thin_display_candidates_ordered, &sub)?)?;
     sub.add_function(wrap_pyfunction!(filter_non_overlapping_curves, &sub)?)?;
     sub.add_function(wrap_pyfunction!(generate_cell_candidates, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(generate_pattern_candidates, &sub)?)?;
     sub.add_function(wrap_pyfunction!(validate_display_curve, &sub)?)?;
     sub.add_function(wrap_pyfunction!(build_open_arrow_segments, &sub)?)?;
     sub.add_function(wrap_pyfunction!(build_filled_arrow_polygons, &sub)?)?;
