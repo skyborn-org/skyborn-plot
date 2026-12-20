@@ -13,8 +13,7 @@ license = "BSD-3-Clause"
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 16
-incremental = true
+codegen-units = 4
 strip = "symbols"
 
 [profile.dist]
