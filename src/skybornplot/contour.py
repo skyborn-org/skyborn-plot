@@ -25,6 +25,7 @@ from ._core.contour_arrows import (
     _install_arrow_remove_hook,
     _uses_projected_paths,
     _validate_contour_direction,
+    _validate_non_negative_float,
     _validate_positive_float,
     _validate_positive_int,
 )
@@ -880,6 +881,12 @@ def arrow_contour(*args: Any, **kwargs: Any):
         skipping arrows that would be too close to existing ones. Similar to NCL's
         ``vcMinDistanceF``. If not specified, uses an automatic spacing based on
         arrow length (typically 2.5× arrow length).
+    arrow_min_path_length : float, optional
+        Minimum contour path length in display points required to draw an
+        arrowhead. The contour line itself is always drawn regardless of this
+        setting. When ``None`` (default), arrowheads are automatically skipped
+        on paths shorter than ``6.0 * local_arrow_length`` while keeping the
+        contour line visible. Set to ``0.0`` to disable length-based skipping.
 
     Returns
     -------
@@ -922,6 +929,11 @@ def arrow_contour(*args: Any, **kwargs: Any):
         arrow_min_spacing = _validate_positive_float(
             arrow_min_spacing, "arrow_min_spacing"
         )
+    arrow_min_path_length = kwargs.pop("arrow_min_path_length", None)
+    if arrow_min_path_length is not None:
+        arrow_min_path_length = _validate_non_negative_float(
+            arrow_min_path_length, "arrow_min_path_length"
+        )
 
     remaining_args = list(args)
     if remaining_args and _looks_like_axes(remaining_args[0]):
@@ -955,6 +967,7 @@ def arrow_contour(*args: Any, **kwargs: Any):
             arrow_style=arrow_style,
             arrow_angle=arrow_angle,
             arrow_min_spacing=arrow_min_spacing,
+            arrow_min_path_length=arrow_min_path_length,
             grid_orientation_sign=grid_orientation_sign,
         )
         _install_arrow_remove_hook(contour_set, arrow_artists)

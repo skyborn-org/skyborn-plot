@@ -10,6 +10,9 @@ use rayon::prelude::*;
 const PARALLEL_CONTOUR_BATCH_SEGS: usize = 16;
 const PARALLEL_CONTOUR_BATCH_VERTS: usize = 2048;
 const CONTOUR_BATCH_CHUNK_SIZE: usize = 16;
+const STRAIGHTNESS_TURN_WEIGHT: f64 = 0.65;
+const TIP_LOOKAHEAD_FRACTION: f64 = 0.25;
+pub(crate) const INCOMING_TANGENT_PROBE_FRACTION: f64 = 0.25;
 
 /// Overflow- and underflow-guarded fast 2D Euclidean norm matching `sqrt(x * x + y * y)`.
 #[inline(always)]
@@ -214,6 +217,30 @@ impl PathProfile {
         Some([tx * inv_length, ty * inv_length])
     }
 
+    /// Estimate the unit incoming forward tangent ending at `end_distance` using a backward `probe`.
+    #[inline]
+    pub(crate) fn incoming_tangent_at_distance(
+        &self,
+        vertices: &[f64],
+        nverts: usize,
+        end_distance: f64,
+        end_point: [f64; 2],
+        probe: f64,
+    ) -> Option<[f64; 2]> {
+        if !end_distance.is_finite() || !probe.is_finite() || probe <= 0.0 {
+            return None;
+        }
+        let before = self.point_at_distance(vertices, nverts, 0.0_f64.max(end_distance - probe))?;
+        let tx = end_point[0] - before[0];
+        let ty = end_point[1] - before[1];
+        let len = hypot2(tx, ty);
+        if len > 0.0 && len.is_finite() {
+            Some([tx / len, ty / len])
+        } else {
+            None
+        }
+    }
+
     /// Score local straightness at `distance` over an arrow span of `arrow_length`.
     #[inline]
     pub(crate) fn local_straightness_score(
@@ -247,10 +274,19 @@ impl PathProfile {
             None => return f64::NEG_INFINITY,
         };
 
-        score_three_points(start, middle, end, arrow_length)
+        let mut score = score_three_points(start, middle, end, arrow_length);
+        if score.is_finite() && distance < self.total {
+            let lookahead = arrow_length * TIP_LOOKAHEAD_FRACTION;
+            if let Some(ahead) =
+                self.point_at_distance(vertices, nverts, self.total.min(distance + lookahead))
+            {
+                score -= tip_lookahead_penalty(middle, end, ahead);
+            }
+        }
+        score
     }
 
-    /// Score local straightness at monotonically non-decreasing `distance` using 3 linear cursors.
+    /// Score local straightness at monotonically non-decreasing `distance` using 4 linear cursors.
     #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn local_straightness_score_cursors(
@@ -262,6 +298,7 @@ impl PathProfile {
         start_cursor: &mut usize,
         mid_cursor: &mut usize,
         end_cursor: &mut usize,
+        ahead_cursor: &mut usize,
     ) -> f64 {
         if !distance.is_finite() || !arrow_length.is_finite() || arrow_length <= 0.0 {
             return f64::NEG_INFINITY;
@@ -289,8 +326,42 @@ impl PathProfile {
             None => return f64::NEG_INFINITY,
         };
 
-        score_three_points(start, middle, end, arrow_length)
+        let mut score = score_three_points(start, middle, end, arrow_length);
+        if score.is_finite() && distance < self.total {
+            let lookahead = arrow_length * TIP_LOOKAHEAD_FRACTION;
+            if let Some(ahead) = self.point_at_distance_cursor(
+                vertices,
+                nverts,
+                self.total.min(distance + lookahead),
+                ahead_cursor,
+            ) {
+                score -= tip_lookahead_penalty(middle, end, ahead);
+            }
+        }
+        score
     }
+}
+
+#[inline]
+fn tip_lookahead_penalty(middle: [f64; 2], end: [f64; 2], ahead: [f64; 2]) -> f64 {
+    let second_x = end[0] - middle[0];
+    let second_y = end[1] - middle[1];
+    let out_x = ahead[0] - end[0];
+    let out_y = ahead[1] - end[1];
+    let second_length = hypot2(second_x, second_y);
+    let out_length = hypot2(out_x, out_y);
+    if second_length > 1e-12 && out_length > 1e-12 {
+        let tip_cos = clip_double(
+            (second_x * out_x + second_y * out_y) / (second_length * out_length),
+            -1.0,
+            1.0,
+        );
+        let tip_turn = tip_cos.acos();
+        if tip_turn.is_finite() {
+            return STRAIGHTNESS_TURN_WEIGHT * (tip_turn / std::f64::consts::PI);
+        }
+    }
+    0.0
 }
 
 #[inline]
@@ -324,7 +395,7 @@ fn score_three_points(
     }
 
     let straight_ratio = (chord_length / arrow_length.max(1e-12)).min(1.0);
-    straight_ratio - 0.65 * (turn_angle / std::f64::consts::PI)
+    straight_ratio - STRAIGHTNESS_TURN_WEIGHT * (turn_angle / std::f64::consts::PI)
 }
 
 /// Find the `[x, y]` point at arc-length `distance` along a 2D polyline.
@@ -468,7 +539,7 @@ pub fn select_arrow_end_distances(
             .collect()
     };
 
-    let lower = total_length.min(arrow_length * 1.1);
+    let lower = total_length.min(arrow_length);
     let upper = lower.max(total_length - arrow_length * 0.5);
     if upper <= lower {
         return uniform_fallback();
@@ -523,7 +594,7 @@ fn select_arrow_end_distances_into(
         }
     };
 
-    let lower = total_length.min(arrow_length * 1.1);
+    let lower = total_length.min(arrow_length);
     let upper = lower.max(total_length - arrow_length * 0.5);
     if upper <= lower {
         fill_uniform_fallback(selected);
@@ -539,6 +610,7 @@ fn select_arrow_end_distances_into(
     let mut start_cursor = 0usize;
     let mut mid_cursor = 0usize;
     let mut end_cursor = 0usize;
+    let mut ahead_cursor = 0usize;
     for i in 0..sample_count {
         let distance = lower + span * (i as f64) / denom;
         let score = profile.local_straightness_score_cursors(
@@ -549,6 +621,7 @@ fn select_arrow_end_distances_into(
             &mut start_cursor,
             &mut mid_cursor,
             &mut end_cursor,
+            &mut ahead_cursor,
         );
         if score.is_finite() {
             scored.push(ScoredCandidate { score, distance });
@@ -806,12 +879,12 @@ fn emit_segment_arrows_into(
 
         let tangent = scratch
             .profile
-            .local_tangent_at_distance(
+            .incoming_tangent_at_distance(
                 vertices,
                 nverts,
                 end_distance,
-                total_length,
-                arrow_length * 0.25,
+                end,
+                arrow_length * INCOMING_TANGENT_PROBE_FRACTION,
             )
             .unwrap_or([vx / vector_length, vy / vector_length]);
         let normal = [-tangent[1], tangent[0]];
@@ -857,15 +930,17 @@ fn emit_segment_arrows_into(
     written
 }
 
-fn build_arrow_heads_impl(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_single_path_arrows(
     vertices: &[f64],
     nverts: usize,
     total_length: f64,
     arrow_count: usize,
     arrow_length: f64,
     arrow_size: f64,
+    style: ContourArrowStyle,
+    arrow_angle: f64,
     min_spacing_override: Option<f64>,
-    filled: bool,
 ) -> ArrowHeadBatch {
     if nverts < 2
         || vertices.len() < nverts * 2
@@ -876,6 +951,7 @@ fn build_arrow_heads_impl(
         || arrow_length <= 0.0
         || !arrow_size.is_finite()
         || arrow_size <= 0.0
+        || (matches!(style, ContourArrowStyle::Swept) && !arrow_angle.is_finite())
         || !min_spacing_override_is_valid(min_spacing_override)
     {
         return ArrowHeadBatch::default();
@@ -886,10 +962,11 @@ fn build_arrow_heads_impl(
         return ArrowHeadBatch::default();
     }
 
-    let style = if filled {
-        ContourArrowStyle::Filled
+    let (cos_t, sin_t) = if matches!(style, ContourArrowStyle::Swept) {
+        let theta = arrow_angle.to_radians();
+        (theta.cos(), theta.sin())
     } else {
-        ContourArrowStyle::Line
+        (1.0, 0.0)
     };
     let mut heads = Vec::with_capacity(arrow_count * style.head_floats_per_arrow());
     let mut meta = Vec::with_capacity(arrow_count * 4);
@@ -901,8 +978,8 @@ fn build_arrow_heads_impl(
         arrow_length,
         arrow_size,
         style,
-        1.0,
-        0.0,
+        cos_t,
+        sin_t,
         min_spacing_override,
         &mut scratch,
         &mut heads,
@@ -914,6 +991,34 @@ fn build_arrow_heads_impl(
         meta,
         count: written,
     }
+}
+
+fn build_arrow_heads_impl(
+    vertices: &[f64],
+    nverts: usize,
+    total_length: f64,
+    arrow_count: usize,
+    arrow_length: f64,
+    arrow_size: f64,
+    min_spacing_override: Option<f64>,
+    filled: bool,
+) -> ArrowHeadBatch {
+    let style = if filled {
+        ContourArrowStyle::Filled
+    } else {
+        ContourArrowStyle::Line
+    };
+    build_single_path_arrows(
+        vertices,
+        nverts,
+        total_length,
+        arrow_count,
+        arrow_length,
+        arrow_size,
+        style,
+        0.0,
+        min_spacing_override,
+    )
 }
 
 /// Build filled triangle arrowheads (`"filled"` style) in a single batched pass.
@@ -2196,5 +2301,150 @@ mod tests {
             assert!((res.anchors[p * 2] - 50.0).abs() < 1e-12);
             assert!((res.anchors[p * 2 + 1] - p as f64).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn diamond_mre_swept_barbs_lie_on_opposite_sides_with_symmetric_angles() {
+        let disp_verts = [
+            225.95, 332.40, 226.66, 331.89, 228.71, 327.28, 225.95, 323.05, 223.67, 327.28, 225.31,
+            331.89, 225.95, 332.40,
+        ];
+        let nverts = disp_verts.len() / 2;
+        let profile = PathProfile::from_vertices(&disp_verts, nverts).unwrap();
+        let total = profile.total_length();
+        let arrow_length = 5.371;
+        let arrow_size = 0.50;
+        let arrow_angle = 22.5;
+
+        let dists = select_arrow_end_distances(&disp_verts, nverts, total, 1, arrow_length, None);
+        assert_eq!(dists.len(), 1);
+        let batch = build_single_path_arrows(
+            &disp_verts,
+            nverts,
+            total,
+            1,
+            arrow_length,
+            arrow_size,
+            ContourArrowStyle::Swept,
+            arrow_angle,
+            None,
+        );
+        assert_eq!(batch.count, 1);
+        assert_eq!(batch.heads.len(), 8);
+
+        let end = [batch.heads[0], batch.heads[1]];
+        let left_barb = [batch.heads[2] - end[0], batch.heads[3] - end[1]];
+        let right_barb = [batch.heads[6] - end[0], batch.heads[7] - end[1]];
+        let left_len = hypot2(left_barb[0], left_barb[1]);
+        let right_len = hypot2(right_barb[0], right_barb[1]);
+        assert!(left_len > 0.0 && right_len > 0.0);
+
+        let edge_dir = profile
+            .incoming_tangent_at_distance(
+                &disp_verts,
+                nverts,
+                dists[0],
+                end,
+                arrow_length * INCOMING_TANGENT_PROBE_FRACTION,
+            )
+            .unwrap();
+        let cross_left = edge_dir[0] * left_barb[1] - edge_dir[1] * left_barb[0];
+        let cross_right = edge_dir[0] * right_barb[1] - edge_dir[1] * right_barb[0];
+        assert!(
+            cross_left * cross_right < 0.0,
+            "barbs must lie on opposite sides of incoming contour edge: cross_left={cross_left}, cross_right={cross_right}"
+        );
+
+        let back = [-edge_dir[0], -edge_dir[1]];
+        let angle_left = clip_double(
+            (back[0] * left_barb[0] + back[1] * left_barb[1]) / left_len,
+            -1.0,
+            1.0,
+        )
+        .acos()
+        .to_degrees();
+        let angle_right = clip_double(
+            (back[0] * right_barb[0] + back[1] * right_barb[1]) / right_len,
+            -1.0,
+            1.0,
+        )
+        .acos()
+        .to_degrees();
+        assert!((angle_left - arrow_angle).abs() < 1e-6);
+        assert!((angle_right - arrow_angle).abs() < 1e-6);
+    }
+
+    #[test]
+    fn polygonal_loop_avoids_corners_and_cursor_matches_random_access() {
+        let square = [0.0, 0.0, 40.0, 0.0, 40.0, 40.0, 0.0, 40.0, 0.0, 0.0];
+        let nverts = square.len() / 2;
+        let profile = PathProfile::from_vertices(&square, nverts).unwrap();
+        let total = profile.total_length();
+        let arrow_length = 4.0;
+
+        let dists = select_arrow_end_distances(&square, nverts, total, 4, arrow_length, None);
+        assert_eq!(dists.len(), 4);
+        for &d in &dists {
+            let score = profile.local_straightness_score(&square, nverts, d, arrow_length);
+            assert!(
+                score > 0.99,
+                "expected straight-edge placement (> 0.99), got d={d}, score={score}"
+            );
+            for corner in [0.0_f64, 40.0, 80.0, 120.0, 160.0] {
+                assert!(
+                    (d - corner).abs() >= arrow_length * 0.5,
+                    "arrow tip d={d} placed too close to corner {corner}"
+                );
+            }
+        }
+
+        // Verify cursor-based scoring matches random-access scoring bit-for-bit.
+        let mut sc = 0usize;
+        let mut mc = 0usize;
+        let mut ec = 0usize;
+        let mut ac = 0usize;
+        for step in 0..=160 {
+            let d = step as f64;
+            let s_rand = profile.local_straightness_score(&square, nverts, d, arrow_length);
+            let s_curs = profile.local_straightness_score_cursors(
+                &square,
+                nverts,
+                d,
+                arrow_length,
+                &mut sc,
+                &mut mc,
+                &mut ec,
+                &mut ac,
+            );
+            assert_eq!(s_rand.to_bits(), s_curs.to_bits());
+        }
+    }
+
+    #[test]
+    fn batch_zero_arrow_length_skips_only_that_path() {
+        let verts = [
+            0.0, 0.0, 100.0, 0.0, // path 0
+            0.0, 20.0, 100.0, 20.0, // path 1 (arrow_length == 0.0)
+            0.0, 40.0, 100.0, 40.0, // path 2
+        ];
+        let seg_offsets = [0, 2, 4, 6];
+        let lengths = [10.0, 0.0, 10.0];
+
+        let batch = build_contour_arrows_batch(
+            &verts,
+            &seg_offsets,
+            2,
+            0.5,
+            ContourArrowStyle::Swept,
+            22.5,
+            ContourArrowLengthSpec::Explicit(&lengths),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(batch.meta_offsets[1] - batch.meta_offsets[0], 2);
+        assert_eq!(batch.meta_offsets[2] - batch.meta_offsets[1], 0);
+        assert_eq!(batch.meta_offsets[3] - batch.meta_offsets[2], 2);
+        assert_eq!(batch.total_arrows, 4);
     }
 }
