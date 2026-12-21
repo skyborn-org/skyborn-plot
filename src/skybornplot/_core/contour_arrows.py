@@ -25,9 +25,6 @@ from .contour_arrows_core import (
     build_line_arrow_segments as _native_build_line_arrow_segments,
 )
 from .contour_arrows_core import local_straightness_score as _local_straightness_score_c
-from .contour_arrows_core import (
-    local_tangent_at_distance as _local_tangent_at_distance_c,
-)
 from .contour_arrows_core import point_at_distance as _point_at_distance_c
 from .contour_arrows_core import (
     select_arrow_end_distances as _select_arrow_end_distances_c,
@@ -49,6 +46,8 @@ _PROJECTED_SUBPATH_STITCH_TOL_PX = 1e-2
 _MIN_PROJECTED_SUBPATH_LENGTH_PX = 0.5
 _LABEL_CANDIDATE_UNIT = np.linspace(0.0, 1.0, 200)
 _MONOTONIC_AXES_SCALES = frozenset({"linear", "log", "symlog", "logit", "asinh"})
+_INCOMING_TANGENT_PROBE_FRACTION = 0.25
+_DEFAULT_MIN_PATH_ARROW_RATIO = 6.0
 
 
 def _validate_positive_int(value: Any, name: str) -> int:
@@ -62,6 +61,13 @@ def _validate_positive_float(value: Any, name: str) -> float:
     scalar = float(value)
     if not np.isfinite(scalar) or scalar <= 0.0:
         raise ValueError(f"{name} must be positive")
+    return scalar
+
+
+def _validate_non_negative_float(value: Any, name: str) -> float:
+    scalar = float(value)
+    if not np.isfinite(scalar) or scalar < 0.0:
+        raise ValueError(f"{name} must be non-negative")
     return scalar
 
 
@@ -689,6 +695,27 @@ def _segment_total_length(vertices: np.ndarray) -> float:
     return float(np.sum(np.hypot(deltas[:, 0], deltas[:, 1])))
 
 
+def _incoming_arrow_tangent(
+    display_vertices: np.ndarray,
+    end_distance: float,
+    end_point: np.ndarray,
+    probe: float,
+) -> np.ndarray | None:
+    """Return the unit incoming tangent ending at ``end_point`` over ``probe``."""
+    if not np.isfinite(probe) or probe <= 0.0:
+        return None
+    before = _point_at_distance(
+        display_vertices, max(0.0, float(end_distance) - float(probe))
+    )
+    if before is None:
+        return None
+    tx, ty = float(end_point[0] - before[0]), float(end_point[1] - before[1])
+    length = float(np.hypot(tx, ty))
+    if not np.isfinite(length) or length <= 0.0:
+        return None
+    return np.array([tx / length, ty / length], dtype=float)
+
+
 def _build_arrow_triangles_python(
     display_vertices: np.ndarray,
     total_length: float,
@@ -719,11 +746,11 @@ def _build_arrow_triangles_python(
         vector_length = float(np.hypot(vector[0], vector[1]))
         if not np.isfinite(vector_length) or vector_length <= 0.0:
             continue
-        tangent = _local_tangent_at_distance_c(
+        tangent = _incoming_arrow_tangent(
             display_vertices,
             float(end_distance),
-            total_length,
-            arrow_length * 0.25,
+            end,
+            arrow_length * _INCOMING_TANGENT_PROBE_FRACTION,
         )
         if tangent is None:
             tangent = vector / vector_length
@@ -774,11 +801,11 @@ def _build_arrow_segments_python(
         vector_length = float(np.hypot(vector[0], vector[1]))
         if not np.isfinite(vector_length) or vector_length <= 0.0:
             continue
-        tangent = _local_tangent_at_distance_c(
+        tangent = _incoming_arrow_tangent(
             display_vertices,
             float(end_distance),
-            total_length,
-            arrow_length * 0.25,
+            end,
+            arrow_length * _INCOMING_TANGENT_PROBE_FRACTION,
         )
         if tangent is None:
             tangent = vector / vector_length
@@ -840,11 +867,11 @@ def _build_arrow_segments_swept_python(
         vector_length = float(np.hypot(vector[0], vector[1]))
         if not np.isfinite(vector_length) or vector_length <= 0.0:
             continue
-        tangent = _local_tangent_at_distance_c(
+        tangent = _incoming_arrow_tangent(
             display_vertices,
             float(end_distance),
-            total_length,
-            arrow_length * 0.25,
+            end,
+            arrow_length * _INCOMING_TANGENT_PROBE_FRACTION,
         )
         if tangent is None:
             tangent = vector / vector_length
@@ -965,6 +992,7 @@ def _add_contour_arrows(
     arrow_style: str = "swept",
     arrow_angle: float = 22.5,
     arrow_min_spacing: float | None = None,
+    arrow_min_path_length: float | None = None,
     grid_orientation_sign: float | None = None,
 ) -> list[Any]:
     arrows: list[Any] = []
@@ -1249,6 +1277,11 @@ def _add_contour_arrows(
     local_lengths = np.maximum(
         local_lengths, np.minimum(min_vis_pixels, lengths_arr * 0.25)
     )
+    if arrow_min_path_length is None:
+        min_path_lengths_px = local_lengths * _DEFAULT_MIN_PATH_ARROW_RATIO
+    else:
+        min_path_lengths_px = float(arrow_min_path_length) * dpi_scale
+    effective_lengths = np.where(lengths_arr >= min_path_lengths_px, local_lengths, 0.0)
 
     # Stage 3: Build arrowhead geometry (single batched Rust FFI call when available
     # and Python builders are not monkeypatched; otherwise per-path fallback).
@@ -1319,7 +1352,7 @@ def _add_contour_arrows(
                 path_offsets,
                 str(arrow_style),
                 int(arrow_count),
-                local_lengths,
+                effective_lengths,
                 float(arrow_size),
                 float(arrow_angle),
                 None if arrow_min_spacing is None else float(arrow_min_spacing),
@@ -1371,20 +1404,24 @@ def _add_contour_arrows(
                 batch["path_arrow_counts"].append(0)
     else:
         for idx in range(n_paths):
+            batch = _get_or_create_batch(
+                path_level_indices[idx], path_levels[idx], path_directions[idx]
+            )
+            batch["main_paths"].append(path_data_verts[idx])
+            eff_length = float(effective_lengths[idx])
+            if eff_length <= 0.0:
+                batch["meta_counts"].append(0)
+                continue
             display_heads, display_meta = _build_display_arrows(
                 path_display_verts[idx],
                 path_lengths[idx],
                 arrow_count,
-                float(local_lengths[idx]),
+                eff_length,
                 arrow_size,
                 arrow_style,
                 arrow_angle,
                 arrow_min_spacing,
             )
-            batch = _get_or_create_batch(
-                path_level_indices[idx], path_levels[idx], path_directions[idx]
-            )
-            batch["main_paths"].append(path_data_verts[idx])
             if display_heads.size:
                 batch["display_heads"].append(display_heads)
             if display_meta.size:

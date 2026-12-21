@@ -402,9 +402,7 @@ def test_arrow_builders_skip_invalid_and_use_tangent_fallback(monkeypatch, build
             ]
         ),
     )
-    monkeypatch.setattr(
-        arrow_module, "_local_tangent_at_distance_c", lambda *args: None
-    )
+    monkeypatch.setattr(arrow_module, "_incoming_arrow_tangent", lambda *args: None)
     result, metadata = builder(
         np.array([[0.0, 0.0], [2.0, 0.0]]),
         2.0,
