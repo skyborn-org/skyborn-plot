@@ -158,7 +158,7 @@ impl CyclicAxisSpec {
 }
 
 /// Return the expected horizontal cell count (`nx` for open periodic axes, `nx - 1` otherwise)
-/// derived from [`CyclicAxisSpec::from_coords`].
+/// derived from `CyclicAxisSpec::from_coords`.
 pub fn expected_cell_nx(x_coords: &[f64], cyclic_x: bool, period_x: f64) -> usize {
     let nx = x_coords.len();
     if nx < 2 || !cyclic_x {
