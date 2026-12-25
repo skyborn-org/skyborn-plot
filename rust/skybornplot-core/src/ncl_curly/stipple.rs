@@ -299,6 +299,7 @@ pub fn generate_cell_candidates(
                         chunk_total * 2,
                     )
                 };
+                // Safety: each chunk owns a strictly disjoint [chunk_start, chunk_end) range.
                 let pos_chunk = unsafe {
                     std::slice::from_raw_parts_mut(
                         (pos_ptr as *mut usize).add(chunk_start),

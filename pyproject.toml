@@ -81,3 +81,47 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "UP", "TID251"]
+ignore = ["E501"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"xarray".msg = "Keep heavy optional dependencies lazy inside functions."
+"cartopy".msg = "Keep heavy optional dependencies lazy inside functions."
+"scipy".msg = "Keep heavy optional dependencies lazy inside functions."
+"dask".msg = "Keep heavy optional dependencies lazy inside functions."
+"pandas".msg = "Keep heavy optional dependencies lazy inside functions."
+
+[tool.ruff.lint.per-file-ignores]
+"src/skybornplot/_adapters/cartopy_vector.py" = ["TID251"]
+"src/skybornplot/_adapters/dataset_vector.py" = ["TID251"]
+"src/skybornplot/_shared/coords.py" = ["TID251"]
+"src/skybornplot/contour.py" = ["TID251"]
+"src/skybornplot/streamline.py" = ["TID251"]
+"src/skybornplot/vector.py" = ["E402", "TID251"]
+"tests/**" = ["TID251", "E402"]
+"tools/**" = ["TID251"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["tools"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+show_error_codes = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "cartopy",
+    "cartopy.*",
+    "contourpy",
+    "contourpy.*",
+    "scipy",
+    "scipy.*",
+]
+ignore_missing_imports = true

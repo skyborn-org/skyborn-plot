@@ -4,7 +4,6 @@ import warnings
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pytest
 
 
 def test_arrow_contour_clabel_with_valid_contours():

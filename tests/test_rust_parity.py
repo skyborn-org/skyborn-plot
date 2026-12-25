@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sysconfig
 from pathlib import Path
 
@@ -25,14 +26,12 @@ from skybornplot._core.vector_engine import Grid, _build_ncl_curve
 from skybornplot.contour_core import _contour_core as rs_contour
 from skybornplot.nclcurly_core import _ncl_curly_core as rs_nclcurly
 
-ORACLE_ROOT = Path(
-    "/Users/suqianye/Python/envs/skyborn/lib/python3.14/site-packages/skybornplot"
-)
-
-
 def _load_c_oracle(rel_dir: str, module_name: str):
+    oracle_dir = os.environ.get("SKYBORN_PLOT_C_ORACLE_DIR", "").strip()
+    if not oracle_dir:
+        pytest.skip("v0.1.0 C oracle not configured; set SKYBORN_PLOT_C_ORACLE_DIR")
     ext_suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
-    candidate = ORACLE_ROOT / rel_dir / f"{module_name}{ext_suffix}"
+    candidate = Path(oracle_dir) / rel_dir / f"{module_name}{ext_suffix}"
     if not candidate.exists():
         pytest.skip(f"v0.1.0 C oracle not present at {candidate}")
     spec = importlib.util.spec_from_file_location(module_name, str(candidate))

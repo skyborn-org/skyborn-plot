@@ -253,14 +253,11 @@ impl PathProfile {
         if !distance.is_finite() || !arrow_length.is_finite() || arrow_length <= 0.0 {
             return f64::NEG_INFINITY;
         }
-        let start = match self.point_at_distance(
-            vertices,
-            nverts,
-            0.0_f64.max(distance - arrow_length),
-        ) {
-            Some(p) => p,
-            None => return f64::NEG_INFINITY,
-        };
+        let start =
+            match self.point_at_distance(vertices, nverts, 0.0_f64.max(distance - arrow_length)) {
+                Some(p) => p,
+                None => return f64::NEG_INFINITY,
+            };
         let middle = match self.point_at_distance(
             vertices,
             nverts,
@@ -365,12 +362,7 @@ fn tip_lookahead_penalty(middle: [f64; 2], end: [f64; 2], ahead: [f64; 2]) -> f6
 }
 
 #[inline]
-fn score_three_points(
-    start: [f64; 2],
-    middle: [f64; 2],
-    end: [f64; 2],
-    arrow_length: f64,
-) -> f64 {
+fn score_three_points(start: [f64; 2], middle: [f64; 2], end: [f64; 2], arrow_length: f64) -> f64 {
     let first_x = middle[0] - start[0];
     let first_y = middle[1] - start[1];
     let second_x = end[0] - middle[0];
@@ -1450,7 +1442,10 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
             if start_matches != 1 {
                 continue;
             }
-            let idx_b = open_indices[match_pos_b.unwrap()];
+            let Some(matched_pos_b) = match_pos_b else {
+                continue;
+            };
+            let idx_b = open_indices[matched_pos_b];
 
             let mut end_matches = 0usize;
             for &idx_other in &open_indices {
@@ -1596,9 +1591,8 @@ pub fn stitch_display_contour_subpaths(
             // Stage A: split into finite runs of length >= 2.
             let mut run_start: Option<usize> = None;
             for v in v0..=v1 {
-                let is_fin = v < v1
-                    && vertices[v * 2].is_finite()
-                    && vertices[v * 2 + 1].is_finite();
+                let is_fin =
+                    v < v1 && vertices[v * 2].is_finite() && vertices[v * 2 + 1].is_finite();
                 match (run_start, is_fin) {
                     (None, true) => run_start = Some(v),
                     (Some(rs), false) => {
@@ -1629,19 +1623,22 @@ pub fn stitch_display_contour_subpaths(
         }
 
         if stitched.len() >= 2 {
-            let (last_pts, _) = stitched.last().unwrap();
-            let (first_pts, _) = &stitched[0];
-            let wrap_gap = hypot2(
-                last_pts[last_pts.len() - 2] - first_pts[0],
-                last_pts[last_pts.len() - 1] - first_pts[1],
-            );
+            let wrap_gap = match (stitched.last(), stitched.first()) {
+                (Some((last_pts, _)), Some((first_pts, _))) => hypot2(
+                    last_pts[last_pts.len() - 2] - first_pts[0],
+                    last_pts[last_pts.len() - 1] - first_pts[1],
+                ),
+                _ => f64::INFINITY,
+            };
             if wrap_gap <= tol {
-                let (mut merged_pts, last_rc) = stitched.pop().unwrap();
-                let (first_pts, first_rc) = &stitched[0];
-                if first_pts.len() > 2 {
-                    merged_pts.extend_from_slice(&first_pts[2..]);
+                if let Some((mut merged_pts, last_rc)) = stitched.pop() {
+                    if let Some((first_pts, first_rc)) = stitched.first() {
+                        if first_pts.len() > 2 {
+                            merged_pts.extend_from_slice(&first_pts[2..]);
+                        }
+                        stitched[0] = (merged_pts, last_rc || *first_rc);
+                    }
                 }
-                stitched[0] = (merged_pts, last_rc || *first_rc);
             }
         }
 
@@ -2157,7 +2154,8 @@ mod tests {
                 let total = PathProfile::from_vertices(seg, n).unwrap().total_length();
                 let (ref_heads, ref_meta, ref_count) = match style {
                     ContourArrowStyle::Filled => {
-                        let b = build_filled_arrow_triangles(seg, n, total, 3, lengths[p], 0.45, None);
+                        let b =
+                            build_filled_arrow_triangles(seg, n, total, 3, lengths[p], 0.45, None);
                         (b.heads, b.meta, b.count)
                     }
                     ContourArrowStyle::Line => {
@@ -2198,15 +2196,38 @@ mod tests {
         // Poly 2 & 3 (seg 1 & 2, group 1, orient=0): open line split across cyclic seam with smooth tangent
         let verts = vec![
             // poly 0: finite run 1 + NaN + finite run 2 (contiguous with poly 1)
-            0.0, 0.0, 10.0, 0.0, f64::NAN, f64::NAN, 10.0, 0.0, 10.0, 10.0,
+            0.0,
+            0.0,
+            10.0,
+            0.0,
+            f64::NAN,
+            f64::NAN,
+            10.0,
+            0.0,
+            10.0,
+            10.0,
             // poly 1: continues to close the CCW square back at (0, 0)
-            10.0, 10.0, 0.0, 10.0, 0.0, 0.0,
+            10.0,
+            10.0,
+            0.0,
+            10.0,
+            0.0,
+            0.0,
             // poly 2 (seg 1, group 1): open horizontal left half
-            0.0, 50.0, 20.0, 50.0,
+            0.0,
+            50.0,
+            20.0,
+            50.0,
             // poly 3 (seg 2, group 1): open horizontal right half matching (20, 50) smoothly
-            20.005, 50.0, 40.0, 50.0,
+            20.005,
+            50.0,
+            40.0,
+            50.0,
             // poly 4 (seg 3, group 1): degenerate stub < min_length_px
-            100.0, 100.0, 100.1, 100.0,
+            100.0,
+            100.0,
+            100.1,
+            100.0,
         ];
         let poly_offsets = vec![0, 5, 8, 10, 12, 14];
         let seg_ids = vec![0, 0, 1, 2, 3];
@@ -2286,9 +2307,8 @@ mod tests {
             closed.push(false);
         }
 
-        let res =
-            select_contour_label_anchors_batch(&verts, &p_offs, &mids, &m_offs, &closed, 200)
-                .unwrap();
+        let res = select_contour_label_anchors_batch(&verts, &p_offs, &mids, &m_offs, &closed, 200)
+            .unwrap();
         assert_eq!(res.valid.len(), 20);
         assert!(res.valid[0]);
         assert!((res.anchors[0] - 35.0).abs() < 1e-9);

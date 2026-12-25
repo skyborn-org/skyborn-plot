@@ -63,7 +63,7 @@ impl<'py> StrictVertices<'py> {
     #[inline]
     fn as_slice(&self) -> &[f64] {
         match self {
-            Self::Borrowed(arr, _) => arr.as_slice().expect("validated contiguous f64 array"),
+            Self::Borrowed(arr, _) => arr.as_slice().unwrap_or(&[]),
             Self::Owned(vec, _) => vec.as_slice(),
         }
     }

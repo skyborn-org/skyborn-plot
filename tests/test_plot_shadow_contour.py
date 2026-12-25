@@ -4,7 +4,6 @@ import matplotlib
 
 matplotlib.use("Agg")
 
-import matplotlib.patheffects as mpatheffects
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np

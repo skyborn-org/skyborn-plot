@@ -83,6 +83,8 @@ rust/target/
 # Temporary scripts and tools
 /tools/*
 !/tools/with_ramdisk.sh
+!/tools/fast_verify.py
+!/tools/check_ci_guardrails.py
 /analyze_coverage.py
 /check_lanczos_coverage.py
 /compile_and_test.bat
