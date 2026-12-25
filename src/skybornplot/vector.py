@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from functools import partial
-import sys
 from typing import TYPE_CHECKING, Any
 
 import matplotlib.pyplot as plt
@@ -26,43 +25,28 @@ from ._core import native as _native_helpers
 from ._core import thinning as _thinning
 from ._core import vector_engine as _vector_engine
 from ._core.result import CurlyVectorPlotSet
-from ._shared.axes import _is_cartopy_crs_like, _looks_like_axes
+from ._shared.axes import _looks_like_axes
 from ._shared.coords import (
     _axis_coordinate_1d,
     _axis_is_uniform,
     _coerce_matching_plot_field,
     _extract_meshgrid_axes,
+    _filled_array_preserving_float32,
     _filled_float_array,
     _normalize_regular_grid_orientation,
 )
 from ._shared.style import (
     _collect_named_kwargs,
     _normalize_artist_alpha,
+    _normalize_ncl_preset,
     _normalize_supported_arrowstyle,
     _resolve_curly_anchor_alias,
     _resolve_curly_style_aliases,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
-    from matplotlib.axes import Axes  # pragma: no cover
     import xarray as xr  # pragma: no cover
-
-
-def _get_loaded_xarray() -> Any:
-    return sys.modules.get("xarray")
-
-
-def _filled_array_preserving_float32(values: Any) -> np.ndarray:
-    """Return a plain float ndarray (preserving float32) with masks filled to NaN."""
-    if np.ma.isMaskedArray(values):
-        dtype = np.float32 if values.dtype == np.float32 else float
-        return np.asarray(
-            np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype
-        )
-    arr = np.asarray(values)
-    if arr.dtype == np.float32 or arr.dtype == np.float64:
-        return arr
-    return np.asarray(arr, dtype=float)
+    from matplotlib.axes import Axes  # pragma: no cover
 
 
 __all__ = [
@@ -190,18 +174,6 @@ from .nclcurly_core import thin_mapped_candidates as _thin_ncl_mapped_candidates
 from .nclcurly_core import trace_ncl_direction as _trace_ncl_direction_native
 from .nclcurly_core import trace_ncl_glyphs_batch as _trace_ncl_glyphs_batch_native
 from .nclcurly_core import validate_display_curve as _validate_display_curve_native
-
-
-def _normalize_ncl_preset(ncl_preset):
-    """Normalize supported NCL-like preset names."""
-    if ncl_preset is None:
-        return None
-
-    preset = str(ncl_preset).strip().lower()
-    if preset in {"profile", "vertical_profile", "vertical-profile", "lat_pressure"}:
-        return "profile"
-
-    raise ValueError(f"Unsupported ncl_preset {ncl_preset!r}")
 
 
 def _resolve_default_ncl_preset(x, y, allow_non_uniform_grid, ncl_preset):
@@ -943,7 +915,7 @@ def _prepare_curly_vector_dataset_inputs(
     linewidth,
     density,
 ):
-    return _entry_adapter._prepare_curly_vector_dataset_inputs_impl(
+    return _entry_adapter._prepare_vector_inputs(
         ax,
         x,
         y,
@@ -956,15 +928,8 @@ def _prepare_curly_vector_dataset_inputs(
         color,
         linewidth,
         density,
-        is_cartopy_crs_like_fn=_is_cartopy_crs_like,
-        maybe_as_scalar_field_fn=_maybe_as_scalar_field,
-        is_curvilinear_grid_fn=_is_curvilinear_grid,
-        normalize_regrid_shape_fn=_normalize_regrid_shape,
-        default_curvilinear_regrid_shape_fn=_default_curvilinear_regrid_shape,
         regrid_curvilinear_vectors_fn=_regrid_curvilinear_vectors,
         regrid_cartopy_vectors_fn=_regrid_cartopy_vectors,
-        default_cartopy_target_extent_fn=_default_cartopy_target_extent,
-        extract_regular_grid_from_regridded_vectors_fn=_extract_regular_grid_from_regridded_vectors,
     )
 
 
@@ -1368,30 +1333,12 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     - ``curly_vector(x, y, u, v, ...)``
     - ``curly_vector(ds, x="lon", y="lat", u="u", v="v", ax=ax, ...)``
     """
-    if not args:
-        raise TypeError(
-            "curly_vector() expects either (ax, x, y, u, v, ...) or "
-            "(ds, x='...', y='...', u='...', v='...', ...)"
-        )
-
-    first = args[0]
-    if _looks_like_axes(first):
-        return _curly_vector_from_arrays(*args, **kwargs)
-
-    xr = _get_loaded_xarray()
-    if xr is not None and isinstance(first, xr.Dataset):
-        return _curly_vector_from_dataset(*args, **kwargs)
-
-    if len(args) >= 4:
-        ax = kwargs.pop("ax", None)
-        if ax is None:
-            ax = plt.gca()
-        return _curly_vector_from_arrays(ax, *args, **kwargs)
-
-    raise TypeError(
-        "Unsupported arguments for curly_vector(). Expected either "
-        "(ax, x, y, u, v, ...), (x, y, u, v, ...), or "
-        "(ds, x='...', y='...', u='...', v='...', ...)."
+    return _entry_adapter._dispatch_grid_plot(
+        args,
+        kwargs,
+        api_name="curly_vector",
+        from_arrays_fn=_curly_vector_from_arrays,
+        from_dataset_fn=_curly_vector_from_dataset,
     )
 
 

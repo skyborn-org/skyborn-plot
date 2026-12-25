@@ -3,10 +3,9 @@
 mod contour_arrows_py;
 mod contour_py;
 mod nclcurly_py;
+mod nclstream_py;
 
-use numpy::{
-    PyArray1, PyReadonlyArrayDyn, PyUntypedArray, PyUntypedArrayMethods,
-};
+use numpy::{PyArray1, PyReadonlyArrayDyn, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -278,6 +277,22 @@ impl<'py> I81DBuffer<'py> {
     }
 }
 
+/// Validate `(N, 2)` or `(2,)` point array shapes and return the point count `N`.
+pub(crate) fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {
+    if shape.len() == 1 {
+        if shape[0] != 2 {
+            return Err(PyValueError::new_err("1D points must have length 2"));
+        }
+        Ok(1)
+    } else if shape.len() == 2 && shape[1] == 2 {
+        Ok(shape[0])
+    } else {
+        Err(PyValueError::new_err(
+            "points must have shape (N, 2) or (2,)",
+        ))
+    }
+}
+
 /// Extract a 1D `usize` offset buffer coerced via NumPy `intp`, rejecting negative values.
 pub(crate) fn extract_1d_usize_offsets<'py>(
     py: Python<'py>,
@@ -301,12 +316,13 @@ pub(crate) fn extract_1d_usize_offsets<'py>(
 fn _plot_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     nclcurly_py::register(m)?;
+    nclstream_py::register(m)?;
     contour_arrows_py::register(m)?;
     contour_py::register(m)?;
 
     // Register submodules in `sys.modules` so `from skybornplot._plot_rs.<sub> import ...` works.
     let modules = m.py().import("sys")?.getattr("modules")?;
-    for name in ["nclcurly", "contour_arrows", "contour"] {
+    for name in ["nclcurly", "nclstream", "contour_arrows", "contour"] {
         let sub = m.getattr(name)?;
         modules.set_item(format!("skybornplot._plot_rs.{name}"), sub)?;
     }

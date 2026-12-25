@@ -5,7 +5,7 @@ use std::fmt;
 mod arrows;
 mod collision;
 mod grid;
-mod spatial_hash;
+pub(crate) mod spatial_hash;
 mod stipple;
 mod thinning;
 mod trace;
@@ -20,7 +20,7 @@ mod tests;
 /// IEEE-754 range, falling back to `f64::hypot` only for overflow, subnormal
 /// underflow, or non-finite inputs.
 #[inline(always)]
-pub(super) fn fast_hypot(x: f64, y: f64) -> f64 {
+pub(crate) fn fast_hypot(x: f64, y: f64) -> f64 {
     let sq = x * x + y * y;
     if sq.is_finite() && (sq > 1e-300 || (x == 0.0 && y == 0.0)) {
         sq.sqrt()
@@ -29,23 +29,108 @@ pub(super) fn fast_hypot(x: f64, y: f64) -> f64 {
     }
 }
 
+/// Return whether `(x, y)` is finite and inside `[x0, x1] x [y0, y1]`.
+#[inline]
+pub(crate) fn viewport_contains(x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64) -> bool {
+    x.is_finite() && y.is_finite() && x0 <= x && x <= x1 && y0 <= y && y <= y1
+}
+
+/// Clip segment `(start_x, start_y) -> (*end_x, *end_y)` to `[vx0, vx1] x [vy0, vy1]`.
+/// Returns `true` if clipping occurred (or start is outside viewport).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn clip_display_step_to_viewport(
+    start_x: f64,
+    start_y: f64,
+    end_x: &mut f64,
+    end_y: &mut f64,
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_x1: f64,
+    viewport_y1: f64,
+) -> bool {
+    if !viewport_contains(
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        start_x,
+        start_y,
+    ) {
+        *end_x = start_x;
+        *end_y = start_y;
+        return true;
+    }
+
+    if viewport_contains(
+        viewport_x0,
+        viewport_y0,
+        viewport_x1,
+        viewport_y1,
+        *end_x,
+        *end_y,
+    ) {
+        return false;
+    }
+
+    let delta_x = *end_x - start_x;
+    let delta_y = *end_y - start_y;
+    if !delta_x.is_finite() || !delta_y.is_finite() {
+        *end_x = start_x;
+        *end_y = start_y;
+        return true;
+    }
+
+    let mut factor = 1.0_f64;
+    if delta_x < -1e-12 {
+        let candidate = (viewport_x0 - start_x) / delta_x;
+        if candidate < factor {
+            factor = candidate;
+        }
+    } else if delta_x > 1e-12 {
+        let candidate = (viewport_x1 - start_x) / delta_x;
+        if candidate < factor {
+            factor = candidate;
+        }
+    }
+
+    if delta_y < -1e-12 {
+        let candidate = (viewport_y0 - start_y) / delta_y;
+        if candidate < factor {
+            factor = candidate;
+        }
+    } else if delta_y > 1e-12 {
+        let candidate = (viewport_y1 - start_y) / delta_y;
+        if candidate < factor {
+            factor = candidate;
+        }
+    }
+
+    factor = factor.clamp(0.0, 1.0);
+    *end_x = start_x + delta_x * factor;
+    *end_y = start_y + delta_y * factor;
+    true
+}
+
 pub use arrows::{build_filled_arrow_polygons, build_open_arrow_segments};
 pub use collision::filter_non_overlapping_curves;
 pub use grid::{
     compute_display_cell_valid, sample_display_grid, sample_grid_field, sample_grid_field_array,
 };
-pub use stipple::{generate_cell_candidates, generate_pattern_candidates, PatternConfig, PatternMode};
+pub use stipple::{
+    generate_cell_candidates, generate_pattern_candidates, PatternConfig, PatternMode,
+};
 pub use thinning::{
     thin_display_candidates, thin_display_candidates_ordered, thin_display_candidates_with_aspect,
     thin_mapped_candidates, HexBinConfig, ThinMethod, DEFAULT_THIN_SEED,
 };
 pub use trace::{
     trace_ncl_direction, trace_ncl_direction_with_config, trace_ncl_glyphs_batch,
-    trace_ncl_glyphs_batch_with_config, validate_display_curve,
-    validate_display_curve_with_config, CurveValidationConfig, TraceControlConfig,
-    DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG, DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG,
-    DEFAULT_MAX_STEP_FIELD_TURN_DEG, DEFAULT_MAX_STEP_TURN_DEG, DEFAULT_MAX_TORTUOSITY,
-    DEFAULT_MAX_TOTAL_TURN_DEG, DEFAULT_MIN_SPEED_RATIO,
+    trace_ncl_glyphs_batch_with_config, validate_display_curve, validate_display_curve_with_config,
+    CurveValidationConfig, TraceControlConfig, DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG,
+    DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG, DEFAULT_MAX_STEP_FIELD_TURN_DEG,
+    DEFAULT_MAX_STEP_TURN_DEG, DEFAULT_MAX_TORTUOSITY, DEFAULT_MAX_TOTAL_TURN_DEG,
+    DEFAULT_MIN_SPEED_RATIO,
 };
 
 /// Error returned when an `ncl_curly` kernel receives invalid array dimensions or parameters.

@@ -15,8 +15,8 @@ use skybornplot_core::contour_arrows::{
     point_at_distance as rs_point_at_distance,
     select_arrow_end_distances as rs_select_arrow_end_distances,
     select_contour_label_anchors_batch as rs_select_contour_label_anchors_batch,
-    stitch_display_contour_subpaths as rs_stitch_display_contour_subpaths,
-    ArrowHeadBatch, ContourArrowLengthSpec, ContourArrowStyle,
+    stitch_display_contour_subpaths as rs_stitch_display_contour_subpaths, ArrowHeadBatch,
+    ContourArrowLengthSpec, ContourArrowStyle,
 };
 
 use crate::{
@@ -79,7 +79,9 @@ fn point_at_distance<'py>(
     let verts = StrictVertices::extract(py, vertices)?;
     let nverts = verts.nverts();
     let slice = verts.as_slice();
-    let out = maybe_detach(py, nverts * 2, || rs_point_at_distance(slice, nverts, distance));
+    let out = maybe_detach(py, nverts * 2, || {
+        rs_point_at_distance(slice, nverts, distance)
+    });
     match out {
         Some(pt) => Ok(PyArray1::from_slice(py, &pt).into_any().unbind()),
         None => Ok(py.None()),
@@ -556,12 +558,7 @@ fn select_contour_label_anchors_batch<'py>(
 
     let res = maybe_detach(py, work, || {
         rs_select_contour_label_anchors_batch(
-            v_slice,
-            &p_offsets,
-            m_slice,
-            &m_offsets,
-            c_slice,
-            n_cand,
+            v_slice, &p_offsets, m_slice, &m_offsets, c_slice, n_cand,
         )
     })
     .map_err(PyValueError::new_err)?;

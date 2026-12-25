@@ -1,0 +1,791 @@
+//! Native irregular rectilinear grid transforms (`compc <-> data`, `compc <-> display`),
+//! damped 2D Newton inverse stepping, and `<= 24`-step binary-search boundary clipping.
+
+use rayon::prelude::*;
+
+use crate::ncl_curly::{clip_display_step_to_viewport, fast_hypot, viewport_contains};
+
+use super::NclStreamError;
+
+const PARALLEL_SAMPLE_THRESHOLD: usize = 2048;
+const BOUNDARY_EPS: f64 = 1e-11;
+const NEWTON_RESIDUAL_SQ_TIGHT: f64 = 1e-12;
+const JACOBIAN_DET_EPS: f64 = 1e-18;
+
+/// Periodic x-axis descriptor shared between grid mapping and rectilinear scalar sampling.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CyclicAxisSpec {
+    pub(crate) cyclic_x: bool,
+    pub(crate) period_x: f64,
+    pub(crate) wrap_dx: f64,
+    pub(crate) has_open_wrap_cell: bool,
+    pub(crate) cx_period: f64,
+}
+
+impl CyclicAxisSpec {
+    /// Validate periodicity against strictly increasing `x_coords` and compute wrap geometry.
+    pub(crate) fn from_coords(
+        x_coords: &[f64],
+        cyclic_x: bool,
+        period_x: f64,
+    ) -> Result<Self, NclStreamError> {
+        let nx = x_coords.len();
+        if !cyclic_x {
+            return Ok(Self {
+                cyclic_x: false,
+                period_x,
+                wrap_dx: 0.0,
+                has_open_wrap_cell: false,
+                cx_period: (nx - 1) as f64,
+            });
+        }
+        if !period_x.is_finite() || period_x <= 0.0 {
+            return Err(NclStreamError::new(
+                "period_x must be finite and positive when cyclic_x is true",
+            ));
+        }
+        let x_span = x_coords[nx - 1] - x_coords[0];
+        if x_span > period_x + 1e-6 * period_x {
+            return Err(NclStreamError::new(
+                "x_coords span exceeds period_x for cyclic_x=true",
+            ));
+        }
+        let raw_wrap = (x_coords[0] + period_x) - x_coords[nx - 1];
+        let has_open_wrap_cell = raw_wrap > 1e-9 * period_x;
+        let cx_period = if has_open_wrap_cell {
+            nx as f64
+        } else {
+            (nx - 1) as f64
+        };
+        Ok(Self {
+            cyclic_x: true,
+            period_x,
+            wrap_dx: raw_wrap.max(0.0),
+            has_open_wrap_cell,
+            cx_period,
+        })
+    }
+
+    /// Map data `x` into continuous computational index `cx`.
+    #[inline]
+    pub(crate) fn data_to_compc(&self, x_coords: &[f64], x: f64) -> Option<f64> {
+        if !x.is_finite() {
+            return None;
+        }
+        if !self.cyclic_x {
+            return data_1d_to_compc(x_coords, x);
+        }
+        let x0 = x_coords[0];
+        let xw = wrap_periodic_x(x, x0, self.period_x);
+        let nx = x_coords.len();
+        let x_last = x_coords[nx - 1];
+        if xw <= x_last {
+            data_1d_to_compc(x_coords, xw)
+        } else if self.has_open_wrap_cell {
+            let frac = ((xw - x_last) / self.wrap_dx).clamp(0.0, 1.0);
+            Some((nx - 1) as f64 + frac)
+        } else {
+            Some(0.0)
+        }
+    }
+
+    /// Resolve data `x` into `(ix, ix_next, sx)` cell indices and normalized offset.
+    #[inline]
+    pub(crate) fn resolve_data_x(&self, x_coords: &[f64], x: f64) -> Option<(usize, usize, f64)> {
+        let nx = x_coords.len();
+        let cx = self.data_to_compc(x_coords, x)?;
+        if self.cyclic_x && cx >= (nx - 1) as f64 && self.has_open_wrap_cell {
+            return Some((nx - 1, 0, (cx - (nx - 1) as f64).clamp(0.0, 1.0)));
+        }
+        let ix = (cx.floor() as usize).min(nx - 2);
+        Some((ix, ix + 1, cx - ix as f64))
+    }
+}
+
+/// Strictly increasing 1D rectilinear coordinate grid paired with a mapped `(ny, nx, 2)`
+/// display-space coordinate mesh and `(ny - 1, cell_nx)` seam-validity mask.
+#[derive(Clone, Copy)]
+pub struct RectilinearDisplayGrid<'a> {
+    pub(crate) x_coords: &'a [f64],
+    pub(crate) y_coords: &'a [f64],
+    pub(crate) display_grid: &'a [f64],
+    pub(crate) cell_valid: &'a [bool],
+    pub(crate) nx: usize,
+    pub(crate) ny: usize,
+    pub(crate) cell_nx: usize,
+    pub(crate) cell_ny: usize,
+    pub(crate) cyclic: CyclicAxisSpec,
+}
+
+/// Bilinear display coordinates and `compc`-space Jacobian at a computational point `(cx, cy)`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DisplayEval {
+    pub(crate) disp_x: f64,
+    pub(crate) disp_y: f64,
+    /// `d(disp_x)/d(cx)`
+    pub(crate) j00_c: f64,
+    /// `d(disp_x)/d(cy)`
+    pub(crate) j01_c: f64,
+    /// `d(disp_y)/d(cx)`
+    pub(crate) j10_c: f64,
+    /// `d(disp_y)/d(cy)`
+    pub(crate) j11_c: f64,
+    pub(crate) dx_cell: f64,
+    pub(crate) dy_cell: f64,
+}
+
+/// Validate strictly increasing finite 1D coordinates of length `>= 2`.
+fn validate_strictly_increasing(coords: &[f64], name: &str) -> Result<(), NclStreamError> {
+    if coords.len() < 2 {
+        return Err(NclStreamError::new(format!(
+            "{name} must contain at least 2 coordinates"
+        )));
+    }
+    for (idx, &val) in coords.iter().enumerate() {
+        if !val.is_finite() {
+            return Err(NclStreamError::new(format!(
+                "{name} contains non-finite value at index {idx}"
+            )));
+        }
+        if idx > 0 && val <= coords[idx - 1] {
+            return Err(NclStreamError::new(format!(
+                "{name} must be strictly increasing"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Wrap a coordinate `x` into `[x0, x0 + period_x)` using Euclidean remainder.
+#[inline]
+pub(crate) fn wrap_periodic_x(x: f64, x0: f64, period_x: f64) -> f64 {
+    let mut wrapped = x0 + (x - x0).rem_euclid(period_x);
+    if wrapped >= x0 + period_x {
+        wrapped = x0;
+    }
+    wrapped
+}
+
+/// Convert a strictly increasing 1D coordinate value to continuous computational index `c in [0, n-1]`.
+#[inline]
+fn data_1d_to_compc(coords: &[f64], val: f64) -> Option<f64> {
+    let n = coords.len();
+    if n < 2 || !val.is_finite() {
+        return None;
+    }
+    let first = coords[0];
+    let last = coords[n - 1];
+    if val < first || val > last {
+        return None;
+    }
+    if val == first {
+        return Some(0.0);
+    }
+    if val == last {
+        return Some((n - 1) as f64);
+    }
+    let pos = coords.partition_point(|&c| c <= val);
+    let idx = pos.saturating_sub(1).min(n - 2);
+    let span = coords[idx + 1] - coords[idx];
+    let frac = (val - coords[idx]) / span;
+    Some(idx as f64 + frac.clamp(0.0, 1.0))
+}
+
+impl<'a> RectilinearDisplayGrid<'a> {
+    /// Construct and validate a rectilinear display grid wrapper.
+    pub fn new(
+        x_coords: &'a [f64],
+        y_coords: &'a [f64],
+        display_grid: &'a [f64],
+        cell_valid: &'a [bool],
+        cyclic_x: bool,
+        period_x: f64,
+    ) -> Result<Self, NclStreamError> {
+        validate_strictly_increasing(x_coords, "x_coords")?;
+        validate_strictly_increasing(y_coords, "y_coords")?;
+        let nx = x_coords.len();
+        let ny = y_coords.len();
+        let expected_disp = ny
+            .checked_mul(nx)
+            .and_then(|n| n.checked_mul(2))
+            .ok_or_else(|| NclStreamError::new("display_grid dimensions overflow"))?;
+        if display_grid.len() != expected_disp {
+            return Err(NclStreamError::new(
+                "display_grid must have shape (ny, nx, 2)",
+            ));
+        }
+
+        let cell_nx = if cyclic_x { nx } else { nx - 1 };
+        let cell_ny = ny - 1;
+        let expected_valid = cell_ny
+            .checked_mul(cell_nx)
+            .ok_or_else(|| NclStreamError::new("cell_valid dimensions overflow"))?;
+        if cell_valid.len() != expected_valid {
+            return Err(NclStreamError::new(if cyclic_x {
+                "cell_valid must have shape (ny - 1, nx)"
+            } else {
+                "cell_valid must have shape (ny - 1, nx - 1)"
+            }));
+        }
+
+        let cyclic = CyclicAxisSpec::from_coords(x_coords, cyclic_x, period_x)?;
+
+        Ok(Self {
+            x_coords,
+            y_coords,
+            display_grid,
+            cell_valid,
+            nx,
+            ny,
+            cell_nx,
+            cell_ny,
+            cyclic,
+        })
+    }
+
+    /// Wrap computational x-coordinate when `cyclic_x` is enabled, or check `[0, nx - 1]` bounds.
+    #[inline]
+    pub(crate) fn normalize_cx(&self, cx: f64) -> Option<f64> {
+        if !cx.is_finite() {
+            return None;
+        }
+        if self.cyclic.cyclic_x {
+            let mut w = cx.rem_euclid(self.cyclic.cx_period);
+            if w >= self.cyclic.cx_period {
+                w = 0.0;
+            }
+            Some(w)
+        } else {
+            let max_cx = (self.nx - 1) as f64;
+            if cx < -BOUNDARY_EPS || cx > max_cx + BOUNDARY_EPS {
+                None
+            } else {
+                Some(cx.clamp(0.0, max_cx))
+            }
+        }
+    }
+
+    /// Clamp computational y-coordinate within `[0, ny - 1]` within boundary tolerance.
+    #[inline]
+    pub(crate) fn normalize_cy(&self, cy: f64) -> Option<f64> {
+        if !cy.is_finite() {
+            return None;
+        }
+        let max_cy = (self.ny - 1) as f64;
+        if cy < -BOUNDARY_EPS || cy > max_cy + BOUNDARY_EPS {
+            None
+        } else {
+            Some(cy.clamp(0.0, max_cy))
+        }
+    }
+
+    /// Resolve computational `(cx, cy)` to cell indices `(ix, ix_next, sx, iy, sy)`.
+    #[inline]
+    pub(crate) fn resolve_cell(&self, cx: f64, cy: f64) -> Option<(usize, usize, f64, usize, f64)> {
+        let cx_norm = self.normalize_cx(cx)?;
+        let cy_norm = self.normalize_cy(cy)?;
+
+        let iy = (cy_norm.floor() as usize).min(self.ny - 2);
+        let sy = cy_norm - iy as f64;
+
+        let (ix, ix_next, sx) = if self.cyclic.cyclic_x {
+            let ix = if self.cyclic.has_open_wrap_cell {
+                (cx_norm.floor() as usize).min(self.nx - 1)
+            } else {
+                (cx_norm.floor() as usize).min(self.nx - 2)
+            };
+            let ix_next = if ix + 1 >= self.nx { 0 } else { ix + 1 };
+            (ix, ix_next, cx_norm - ix as f64)
+        } else {
+            let ix = (cx_norm.floor() as usize).min(self.nx - 2);
+            (ix, ix + 1, cx_norm - ix as f64)
+        };
+
+        Some((ix, ix_next, sx, iy, sy))
+    }
+
+    /// Return whether cell `(ix, iy)` is marked valid in `cell_valid`.
+    #[inline]
+    pub(crate) fn is_cell_valid(&self, ix: usize, iy: usize) -> bool {
+        iy < self.cell_ny && ix < self.cell_nx && self.cell_valid[iy * self.cell_nx + ix]
+    }
+
+    /// Convert data `(x, y)` coordinates to computational `(cx, cy)` coordinates via binary search.
+    #[inline]
+    pub fn data_to_compc(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let cy = data_1d_to_compc(self.y_coords, y)?;
+        let cx = self.cyclic.data_to_compc(self.x_coords, x)?;
+        Some((cx, cy))
+    }
+
+    /// Convert computational `(cx, cy)` coordinates back to data `(x, y)` coordinates.
+    #[inline]
+    pub fn compc_to_data(&self, cx: f64, cy: f64) -> Option<(f64, f64)> {
+        let (ix, _ix_next, sx, iy, sy) = self.resolve_cell(cx, cy)?;
+        let dy_cell = self.y_coords[iy + 1] - self.y_coords[iy];
+        let y = self.y_coords[iy] + sy * dy_cell;
+        let x = if ix + 1 < self.nx {
+            let dx_cell = self.x_coords[ix + 1] - self.x_coords[ix];
+            self.x_coords[ix] + sx * dx_cell
+        } else {
+            self.x_coords[self.nx - 1] + sx * self.cyclic.wrap_dx
+        };
+        if x.is_finite() && y.is_finite() {
+            Some((x, y))
+        } else {
+            None
+        }
+    }
+
+    /// Evaluate bilinear display coordinates `(disp_x, disp_y)` at computational `(cx, cy)`,
+    /// gated by `cell_valid`.
+    #[inline]
+    pub fn compc_to_display(&self, cx: f64, cy: f64) -> Option<(f64, f64)> {
+        self.eval_display(cx, cy).map(|e| (e.disp_x, e.disp_y))
+    }
+
+    /// Evaluate display coordinates and `compc`-space Jacobian at `(cx, cy)` gated by `cell_valid`.
+    #[inline]
+    pub(crate) fn eval_display(&self, cx: f64, cy: f64) -> Option<DisplayEval> {
+        let (ix, ix_next, sx, iy, sy) = self.resolve_cell(cx, cy)?;
+        if !self.is_cell_valid(ix, iy) {
+            return None;
+        }
+        let one_minus_sx = 1.0 - sx;
+        let one_minus_sy = 1.0 - sy;
+
+        let row0 = iy * self.nx;
+        let row1 = row0 + self.nx;
+        let d00 = (row0 + ix) * 2;
+        let d01 = (row0 + ix_next) * 2;
+        let d10 = (row1 + ix) * 2;
+        let d11 = (row1 + ix_next) * 2;
+
+        let p00x = self.display_grid[d00];
+        let p00y = self.display_grid[d00 + 1];
+        let p01x = self.display_grid[d01];
+        let p01y = self.display_grid[d01 + 1];
+        let p10x = self.display_grid[d10];
+        let p10y = self.display_grid[d10 + 1];
+        let p11x = self.display_grid[d11];
+        let p11y = self.display_grid[d11 + 1];
+
+        let disp_x = (p00x * one_minus_sx + p01x * sx) * one_minus_sy
+            + (p10x * one_minus_sx + p11x * sx) * sy;
+        let disp_y = (p00y * one_minus_sx + p01y * sx) * one_minus_sy
+            + (p10y * one_minus_sx + p11y * sx) * sy;
+        if !disp_x.is_finite() || !disp_y.is_finite() {
+            return None;
+        }
+
+        let j00_c = (p01x - p00x) * one_minus_sy + (p11x - p10x) * sy;
+        let j10_c = (p01y - p00y) * one_minus_sy + (p11y - p10y) * sy;
+        let j01_c = (p10x - p00x) * one_minus_sx + (p11x - p01x) * sx;
+        let j11_c = (p10y - p00y) * one_minus_sx + (p11y - p01y) * sx;
+
+        let dx_cell = if ix + 1 < self.nx {
+            self.x_coords[ix + 1] - self.x_coords[ix]
+        } else {
+            self.cyclic.wrap_dx
+        };
+        let dy_cell = self.y_coords[iy + 1] - self.y_coords[iy];
+
+        Some(DisplayEval {
+            disp_x,
+            disp_y,
+            j00_c,
+            j01_c,
+            j10_c,
+            j11_c,
+            dx_cell,
+            dy_cell,
+        })
+    }
+
+    /// Run damped 2D Newton stepping starting from `(start_cx, start_cy)` to invert
+    /// `(target_dx, target_dy)` into computational coordinates.
+    #[allow(clippy::too_many_arguments)]
+    fn newton_from_seed(
+        &self,
+        target_dx: f64,
+        target_dy: f64,
+        start_cx: f64,
+        start_cy: f64,
+        max_iters: usize,
+        newton_max_cell_step: f64,
+        newton_residual_sq_loose: f64,
+    ) -> Option<(f64, f64, f64)> {
+        let mut cx = self.normalize_cx(start_cx)?;
+        let mut cy = self.normalize_cy(start_cy)?;
+        let mut eval = self.eval_display(cx, cy)?;
+        let mut rx = target_dx - eval.disp_x;
+        let mut ry = target_dy - eval.disp_y;
+        let mut r_sq = rx * rx + ry * ry;
+        if !r_sq.is_finite() {
+            return None;
+        }
+        if r_sq <= NEWTON_RESIDUAL_SQ_TIGHT {
+            return Some((cx, cy, r_sq));
+        }
+
+        for _ in 0..max_iters {
+            let det = eval.j00_c * eval.j11_c - eval.j01_c * eval.j10_c;
+            if !det.is_finite() || det.abs() <= JACOBIAN_DET_EPS {
+                break;
+            }
+            let inv_det = 1.0 / det;
+            let mut dcx = (eval.j11_c * rx - eval.j01_c * ry) * inv_det;
+            let mut dcy = (-eval.j10_c * rx + eval.j00_c * ry) * inv_det;
+            if !dcx.is_finite() || !dcy.is_finite() {
+                break;
+            }
+            let max_comp = dcx.abs().max(dcy.abs());
+            if max_comp > newton_max_cell_step {
+                let scale = newton_max_cell_step / max_comp;
+                dcx *= scale;
+                dcy *= scale;
+            }
+
+            let mut accepted = false;
+            let mut alpha = 1.0;
+            for _ in 0..4 {
+                let cand_cx_raw = cx + alpha * dcx;
+                let cand_cy_raw = cy + alpha * dcy;
+                if let (Some(cand_cx), Some(cand_cy)) = (
+                    self.normalize_cx(cand_cx_raw),
+                    self.normalize_cy(cand_cy_raw),
+                ) {
+                    if let Some(cand_eval) = self.eval_display(cand_cx, cand_cy) {
+                        let cand_rx = target_dx - cand_eval.disp_x;
+                        let cand_ry = target_dy - cand_eval.disp_y;
+                        let cand_r_sq = cand_rx * cand_rx + cand_ry * cand_ry;
+                        if cand_r_sq.is_finite()
+                            && (cand_r_sq < r_sq || cand_r_sq <= NEWTON_RESIDUAL_SQ_TIGHT)
+                        {
+                            cx = cand_cx;
+                            cy = cand_cy;
+                            eval = cand_eval;
+                            rx = cand_rx;
+                            ry = cand_ry;
+                            r_sq = cand_r_sq;
+                            accepted = true;
+                            break;
+                        }
+                    }
+                }
+                alpha *= 0.5;
+            }
+            if !accepted {
+                break;
+            }
+            if r_sq <= NEWTON_RESIDUAL_SQ_TIGHT {
+                return Some((cx, cy, r_sq));
+            }
+        }
+
+        if r_sq <= newton_residual_sq_loose {
+            Some((cx, cy, r_sq))
+        } else {
+            None
+        }
+    }
+
+    /// Invert `(target_dx, target_dy)` via local damped 2D Newton across adjacent cells,
+    /// without global cross-map jumping (safe during streamline integration near seams).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn display_to_compc_local(
+        &self,
+        target_dx: f64,
+        target_dy: f64,
+        hint_cx: f64,
+        hint_cy: f64,
+        max_iters: usize,
+        newton_max_cell_step: f64,
+        newton_residual_sq_loose: f64,
+    ) -> Option<(f64, f64)> {
+        if !target_dx.is_finite() || !target_dy.is_finite() {
+            return None;
+        }
+        if let Some((cx, cy, _)) = self.newton_from_seed(
+            target_dx,
+            target_dy,
+            hint_cx,
+            hint_cy,
+            max_iters,
+            newton_max_cell_step,
+            newton_residual_sq_loose,
+        ) {
+            return Some((cx, cy));
+        }
+        let hint_ix = (hint_cx.floor() as isize).clamp(0, (self.cell_nx - 1) as isize);
+        let hint_iy = (hint_cy.floor() as isize).clamp(0, (self.cell_ny - 1) as isize);
+        for dy_off in -1_isize..=1 {
+            let iy = hint_iy + dy_off;
+            if iy < 0 || iy >= self.cell_ny as isize {
+                continue;
+            }
+            for dx_off in -1_isize..=1 {
+                if dx_off == 0 && dy_off == 0 {
+                    continue;
+                }
+                let mut ix = hint_ix + dx_off;
+                if self.cyclic.cyclic_x {
+                    ix = ix.rem_euclid(self.cell_nx as isize);
+                } else if ix < 0 || ix >= self.cell_nx as isize {
+                    continue;
+                }
+                let ix_u = ix as usize;
+                let iy_u = iy as usize;
+                if !self.is_cell_valid(ix_u, iy_u) {
+                    continue;
+                }
+                if let Some((cx, cy, _)) = self.newton_from_seed(
+                    target_dx,
+                    target_dy,
+                    ix_u as f64 + 0.5,
+                    iy_u as f64 + 0.5,
+                    max_iters,
+                    newton_max_cell_step,
+                    newton_residual_sq_loose,
+                ) {
+                    return Some((cx, cy));
+                }
+            }
+        }
+        None
+    }
+
+    /// Invert display coordinates `(dx, dy)` to computational `(cx, cy)` using local damped
+    /// 2D Newton stepping across adjacent cells with a coarse valid-cell AABB fallback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn display_to_compc(
+        &self,
+        dx: f64,
+        dy: f64,
+        hint_ix: usize,
+        hint_iy: usize,
+        max_iters: usize,
+        newton_max_cell_step: f64,
+        newton_residual_sq_loose: f64,
+    ) -> Option<(f64, f64)> {
+        let hcx = (hint_ix.min(self.cell_nx - 1)) as f64 + 0.5;
+        let hcy = (hint_iy.min(self.cell_ny - 1)) as f64 + 0.5;
+        if let Some(res) = self.display_to_compc_local(
+            dx,
+            dy,
+            hcx,
+            hcy,
+            max_iters,
+            newton_max_cell_step,
+            newton_residual_sq_loose,
+        ) {
+            return Some(res);
+        }
+
+        let mut best: Option<(f64, f64, f64)> = None;
+        for iy in 0..self.cell_ny {
+            let row0 = iy * self.nx;
+            let row1 = row0 + self.nx;
+            for ix in 0..self.cell_nx {
+                if !self.is_cell_valid(ix, iy) {
+                    continue;
+                }
+                let ix_next = if ix + 1 >= self.nx { 0 } else { ix + 1 };
+                let d00 = (row0 + ix) * 2;
+                let d01 = (row0 + ix_next) * 2;
+                let d10 = (row1 + ix) * 2;
+                let d11 = (row1 + ix_next) * 2;
+
+                let x00 = self.display_grid[d00];
+                let y00 = self.display_grid[d00 + 1];
+                let x01 = self.display_grid[d01];
+                let y01 = self.display_grid[d01 + 1];
+                let x10 = self.display_grid[d10];
+                let y10 = self.display_grid[d10 + 1];
+                let x11 = self.display_grid[d11];
+                let y11 = self.display_grid[d11 + 1];
+
+                let min_x = x00.min(x01).min(x10).min(x11);
+                let max_x = x00.max(x01).max(x10).max(x11);
+                let min_y = y00.min(y01).min(y10).min(y11);
+                let max_y = y00.max(y01).max(y10).max(y11);
+                let pad_x = (max_x - min_x) * 0.25 + 1.0;
+                let pad_y = (max_y - min_y) * 0.25 + 1.0;
+                if dx < min_x - pad_x
+                    || dx > max_x + pad_x
+                    || dy < min_y - pad_y
+                    || dy > max_y + pad_y
+                {
+                    continue;
+                }
+                if let Some((cx, cy, r_sq)) = self.newton_from_seed(
+                    dx,
+                    dy,
+                    ix as f64 + 0.5,
+                    iy as f64 + 0.5,
+                    max_iters,
+                    newton_max_cell_step,
+                    newton_residual_sq_loose,
+                ) {
+                    if r_sq <= NEWTON_RESIDUAL_SQ_TIGHT {
+                        return Some((cx, cy));
+                    }
+                    if best.is_none_or(|(_, _, prev_r)| r_sq < prev_r) {
+                        best = Some((cx, cy, r_sq));
+                    }
+                }
+            }
+        }
+        best.map(|(cx, cy, _)| (cx, cy))
+    }
+
+    /// Clip a segment `(x0, y0) -> (x1, y1)` analytically against viewport bounds `[vx0, vy0, vx1, vy1]`
+    /// using the shared `ncl_curly` viewport clipper.
+    #[inline]
+    pub(crate) fn clip_to_viewport(
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        bounds: [f64; 4],
+    ) -> Option<(f64, f64, bool)> {
+        let [vx0, vy0, vx1, vy1] = bounds;
+        if !viewport_contains(vx0, vy0, vx1, vy1, x0, y0) || !x1.is_finite() || !y1.is_finite() {
+            return None;
+        }
+        let mut ex = x1;
+        let mut ey = y1;
+        let clipped = clip_display_step_to_viewport(x0, y0, &mut ex, &mut ey, vx0, vy0, vx1, vy1);
+        Some((ex, ey, clipped))
+    }
+
+    /// Binary-search boundary clipping in up to `max_bisect_iters` (`<= 24`) steps between
+    /// known-valid `(start_dx, start_dy, start_cx, start_cy)` and candidate `(end_dx, end_dy)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bisect_boundary<F>(
+        &self,
+        start_dx: f64,
+        start_dy: f64,
+        start_cx: f64,
+        start_cy: f64,
+        end_dx: f64,
+        end_dy: f64,
+        max_bisect_iters: usize,
+        max_newton_iters: usize,
+        newton_max_cell_step: f64,
+        newton_residual_sq_loose: f64,
+        max_jump_px: f64,
+        mut extra_valid: F,
+    ) -> Option<(f64, f64, f64, f64)>
+    where
+        F: FnMut(f64, f64) -> bool,
+    {
+        let iters = max_bisect_iters.min(24);
+        let mut lo = 0.0_f64;
+        let mut hi = 1.0_f64;
+        let mut best: Option<(f64, f64, f64, f64)> = None;
+        let mut hint_cx = start_cx;
+        let mut hint_cy = start_cy;
+
+        for _ in 0..iters {
+            let mid = 0.5 * (lo + hi);
+            let mx = start_dx + mid * (end_dx - start_dx);
+            let my = start_dy + mid * (end_dy - start_dy);
+            let mut ok = false;
+            if let Some((mcx, mcy)) = self.display_to_compc_local(
+                mx,
+                my,
+                hint_cx,
+                hint_cy,
+                max_newton_iters,
+                newton_max_cell_step,
+                newton_residual_sq_loose,
+            ) {
+                if let Some(eval) = self.eval_display(mcx, mcy) {
+                    let step_dist = fast_hypot(eval.disp_x - start_dx, eval.disp_y - start_dy);
+                    if step_dist.is_finite() && step_dist <= max_jump_px && extra_valid(mcx, mcy) {
+                        ok = true;
+                        hint_cx = mcx;
+                        hint_cy = mcy;
+                        best = Some((eval.disp_x, eval.disp_y, mcx, mcy));
+                    }
+                }
+            }
+            if ok {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        best
+    }
+}
+
+/// Bilinearly sample a 2D scalar field `(ny, nx)` on a rectilinear `(x_coords, y_coords)` grid
+/// at a flat `(P, 2)` array of data coordinates. Out-of-bounds or non-finite samples yield `f64::NAN`.
+pub fn sample_rectilinear_field_array(
+    field: &[f64],
+    x_coords: &[f64],
+    y_coords: &[f64],
+    points: &[f64],
+    cyclic_x: bool,
+    period_x: f64,
+) -> Result<Vec<f64>, NclStreamError> {
+    validate_strictly_increasing(x_coords, "x_coords")?;
+    validate_strictly_increasing(y_coords, "y_coords")?;
+    let nx = x_coords.len();
+    let ny = y_coords.len();
+    let expected = ny
+        .checked_mul(nx)
+        .ok_or_else(|| NclStreamError::new("field dimensions overflow"))?;
+    if field.len() != expected {
+        return Err(NclStreamError::new("field shape does not match (ny, nx)"));
+    }
+    if !points.len().is_multiple_of(2) {
+        return Err(NclStreamError::new("points must have shape (P, 2) or (2,)"));
+    }
+
+    let cyclic = CyclicAxisSpec::from_coords(x_coords, cyclic_x, period_x)?;
+
+    let sample_one = |px: f64, py: f64| -> f64 {
+        let Some(cy) = data_1d_to_compc(y_coords, py) else {
+            return f64::NAN;
+        };
+        let Some((ix, ix_next, sx)) = cyclic.resolve_data_x(x_coords, px) else {
+            return f64::NAN;
+        };
+
+        let iy = (cy.floor() as usize).min(ny - 2);
+        let sy = cy - iy as f64;
+        let a00 = field[iy * nx + ix];
+        let a01 = field[iy * nx + ix_next];
+        let a10 = field[(iy + 1) * nx + ix];
+        let a11 = field[(iy + 1) * nx + ix_next];
+        let val = (a00 * (1.0 - sx) + a01 * sx) * (1.0 - sy) + (a10 * (1.0 - sx) + a11 * sx) * sy;
+        if val.is_finite() {
+            val
+        } else {
+            f64::NAN
+        }
+    };
+
+    let point_count = points.len() / 2;
+    let mut output = vec![f64::NAN; point_count];
+    if point_count >= PARALLEL_SAMPLE_THRESHOLD {
+        output
+            .par_chunks_mut(512)
+            .enumerate()
+            .for_each(|(chunk_idx, out_chunk)| {
+                let start = chunk_idx * 512;
+                for (offset, out_val) in out_chunk.iter_mut().enumerate() {
+                    let idx = start + offset;
+                    *out_val = sample_one(points[idx * 2], points[idx * 2 + 1]);
+                }
+            });
+    } else {
+        for (idx, out_val) in output.iter_mut().enumerate() {
+            *out_val = sample_one(points[idx * 2], points[idx * 2 + 1]);
+        }
+    }
+    Ok(output)
+}

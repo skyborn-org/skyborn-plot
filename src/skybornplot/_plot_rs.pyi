@@ -1,7 +1,5 @@
 """Type stubs for the Pure-Rust ``skybornplot._plot_rs`` extension module."""
 
-from __future__ import annotations
-
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
@@ -323,3 +321,80 @@ class contour:
         arrow_angle: float = 22.5,
         min_spacing_override: float | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+class nclstream:
+    @staticmethod
+    def trace_ncl_streamlines(
+        u: ArrayLike,
+        v: ArrayLike,
+        x_coords: ArrayLike,
+        y_coords: ArrayLike,
+        display_grid: ArrayLike,
+        cell_valid: ArrayLike,
+        viewport_x0: float,
+        viewport_y0: float,
+        viewport_x1: float,
+        viewport_y1: float,
+        step_px: float,
+        min_line_spacing_px: float,
+        min_distance_px: float = 0.0,
+        min_arrow_spacing_px: float = 0.0,
+        arrow_length_px: float = 8.0,
+        line_start_stride: int = 2,
+        arrow_stride: int = 2,
+        min_step_factor: float = 2.0,
+        length_check_count: int = 35,
+        crossover_check_count: int = -99,
+        interpolation: str = "bessel",
+        map_direction: bool = True,
+        geographic_cos_lat: bool = False,
+        cyclic_x: bool = False,
+        period_x: float = 360.0,
+        min_magnitude: float | None = None,
+        max_magnitude: float | None = None,
+        integration_direction: str = "both",
+        start_points: ArrayLike | None = None,
+        arrow_half_angle_rad: float = 0.5,
+        self_exclusion_boxes: int | None = None,
+        self_exclusion_arc_factor: float | None = None,
+        polar_lat_limit_deg: float | None = None,
+        seed_spacing_factor: float | None = None,
+        min_curve_length_factor: float | None = None,
+        arrow_cross_sep_factor: float | None = None,
+        min_arrow_sep_factor: float | None = None,
+        min_duv_cutoff: float | None = None,
+        max_steps_per_direction: int | None = None,
+        inverse_max_iters: int | None = None,
+        boundary_bisect_iters: int | None = None,
+        max_step_jump_mult: float | None = None,
+        subsample_ratio: float | None = None,
+        newton_residual_sq_loose: float | None = None,
+        newton_max_cell_step: float | None = None,
+        swept_notch_ratio: float | None = None,
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.intp],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.intp],
+    ]: ...
+
+    @staticmethod
+    def sample_rectilinear_field_array(
+        field: ArrayLike,
+        x_coords: ArrayLike,
+        y_coords: ArrayLike,
+        points: ArrayLike,
+        cyclic_x: bool = False,
+        period_x: float = 360.0,
+    ) -> NDArray[np.float64]: ...
+
+    @staticmethod
+    def build_streamline_arrow_geometry(
+        arrow_disp: ArrayLike,
+        head_lengths_px: ArrayLike | float,
+        arrowstyle: str = "->",
+        arrow_half_angle_rad: float = 0.5,
+        swept_notch_ratio: float | None = None,
+    ) -> NDArray[np.float64]: ...

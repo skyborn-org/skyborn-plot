@@ -6,11 +6,8 @@ import warnings
 from functools import partial
 
 import matplotlib as mpl
-import matplotlib.collections as mcollections
-import matplotlib.colors as mcolors
 import matplotlib.lines as mlines
 import numpy as np
-from matplotlib.artist import allow_rasterization
 
 from .._adapters.grid_prepare import _has_cyclic_longitude_endpoint
 from .._artists import vector_artists as _artist_helpers
@@ -141,33 +138,7 @@ def _resolve_zero_field_label(zero_field_label):
     )
 
 
-def _sync_zero_field_text(axes, existing_text, label_text, *, has_vectors, zorder):
-    """Create, update, or remove the centered zero-field axes label artist."""
-    if has_vectors or label_text is None:
-        if existing_text is not None:
-            if hasattr(existing_text, "set_visible"):
-                existing_text.set_visible(False)
-            if hasattr(existing_text, "remove"):
-                try:
-                    existing_text.remove()
-                except (ValueError, NotImplementedError):
-                    pass
-        return None
-
-    if existing_text is not None:
-        existing_text.set_text(label_text)
-        existing_text.set_visible(True)
-        return existing_text
-
-    return axes.text(
-        0.5,
-        0.5,
-        label_text,
-        transform=axes.transAxes,
-        ha="center",
-        va="center",
-        zorder=zorder,
-    )
+_sync_zero_field_text = _artist_helpers._sync_zero_field_text
 
 
 def _strip_closed_cyclic_column(x, y, u, v, color=None, linewidth=None):
@@ -352,23 +323,8 @@ def _bake_packed_display_curves(
     return out_baked, out_display, out_offsets, keep
 
 
-def _resolve_cmap(cmap, *, allow_none=False):
-    if cmap is None:
-        return None if allow_none else mpl.colormaps.get_cmap(None)
-    if isinstance(cmap, mcolors.Colormap):
-        return cmap
-    return mpl.colormaps.get_cmap(cmap)
-
-
-def _finite_plot_field_values(field, field_name):
-    """Return finite values from a style field or fail fast with a clear error."""
-    finite_values = np.asarray(field, dtype=float)
-    finite_values = finite_values[np.isfinite(finite_values)]
-    if finite_values.size == 0:
-        raise ValueError(
-            f"{field_name} field must contain at least one finite value after masking"
-        )
-    return finite_values
+_resolve_cmap = _artist_helpers._resolve_cmap
+_finite_plot_field_values = _artist_helpers._finite_plot_field_values
 
 
 def _warn_legacy_streamline_controls(grains, broken_streamlines):
@@ -391,24 +347,41 @@ def _warn_legacy_streamline_controls(grains, broken_streamlines):
     )
 
 
+def _transform_is_nonlinear(axes, transform):
+    """Return whether the axes scales or coordinate transform distort data linearly."""
+    for getter_name in ("get_xscale", "get_yscale"):
+        getter = getattr(axes, getter_name, None)
+        if callable(getter):
+            try:
+                if getter() != "linear":
+                    return True
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+    if transform is not None and getattr(transform, "is_affine", True) is False:
+        return True
+    return False
+
+
 def _resolve_artist_coordinate_context(axes, transform):
-    """Choose the final artist transform for the rendered curly-vector geometry."""
-    artist_transform = transform
-    artist_inverse_transform = None
-    bake_display_geometry = bool(
+    """Choose the final artist transform for rendered vector/streamline geometry."""
+    is_projected_transform = bool(
         hasattr(axes, "projection")
         and transform is not None
         and transform is not axes.transData
     )
-    if not bake_display_geometry:
-        return artist_transform, artist_inverse_transform, False
-
-    try:
-        artist_inverse_transform = axes.transData.inverted()
-    except Exception:
+    is_nonlinear = _transform_is_nonlinear(axes, transform)
+    if not (is_projected_transform or is_nonlinear):
         return transform, None, False
 
-    return axes.transData, artist_inverse_transform, True
+    target_transform = (
+        axes.transData if (is_projected_transform or transform is None) else transform
+    )
+    try:
+        artist_inverse_transform = target_transform.inverted()
+    except (AttributeError, NotImplementedError, RuntimeError, ValueError):
+        return transform, None, False
+
+    return target_transform, artist_inverse_transform, True
 
 
 def _default_ncl_max_length_px(axes_bbox, grid):
@@ -1161,48 +1134,10 @@ def _build_ncl_curve(
     return None
 
 
-class _VectorGeometry:
-    """Rebuild the existing artists when a draw changes their display transform."""
-
-    def __init__(self, result, transform, rebuild):
-        self.result = result
-        self.transform = transform
-        self.rebuild = rebuild
-        self.view = self._view()
-
-    def _view(self):
-        axes = self.result.axes
-        return (
-            tuple(axes.bbox.bounds),
-            tuple(axes.viewLim.bounds),
-            tuple(self.transform.get_affine().get_matrix().flat),
-            axes.get_xscale(),
-            axes.get_yscale(),
-        )
-
-    def refresh(self):
-        view = self._view()
-        if view != self.view:
-            self.view = view
-            self.rebuild(existing_result=self.result)
-
-
-class _VectorGeometryOnDraw:
-    geometry = None
-
-    @allow_rasterization
-    def draw(self, renderer):
-        if self.geometry is not None:
-            self.geometry.refresh()
-        super().draw(renderer)
-
-
-class _VectorLines(_VectorGeometryOnDraw, mcollections.LineCollection):
-    pass
-
-
-class _VectorHeads(_VectorGeometryOnDraw, mcollections.PolyCollection):
-    pass
+_VectorGeometry = _artist_helpers._DynamicGeometry
+_VectorGeometryOnDraw = _artist_helpers._DynamicGeometryOnDraw
+_VectorLines = _artist_helpers._DynamicLineCollection
+_VectorHeads = _artist_helpers._DynamicPolyCollection
 
 
 def _curly_vector_ncl_impl(
@@ -1312,24 +1247,20 @@ def _curly_vector_ncl_impl(
     if linewidth is None:
         linewidth = mpl.rcParams["lines.linewidth"]
 
-    if existing_result is None and transform is axes.transData:
-        x_extent_max = (
-            grid.x_origin + float(grid.nx) * float(grid.dx)
-            if getattr(grid, "cyclic_x", False)
-            else grid.x_origin + grid.width
-        )
-        axes.update_datalim(
-            np.array(
-                [
-                    [grid.x_origin, grid.y_origin],
-                    [x_extent_max, grid.y_origin + grid.height],
-                ]
-            )
-        )
-        axes.autoscale_view()
-
-    if existing_result is None:
-        axes.apply_aspect()
+    x_extent_max = (
+        grid.x_origin + float(grid.nx) * float(grid.dx)
+        if getattr(grid, "cyclic_x", False)
+        else grid.x_origin + grid.width
+    )
+    _artist_helpers._update_axes_datalim_for_grid(
+        axes,
+        grid.x_origin,
+        grid.y_origin,
+        x_extent_max,
+        grid.y_origin + grid.height,
+        transform,
+        existing_result=existing_result,
+    )
     artist_transform, artist_inverse_transform, bake_display_geometry = (
         _resolve_artist_coordinate_context(axes, transform)
     )
@@ -1348,95 +1279,62 @@ def _curly_vector_ncl_impl(
     resolved_anchor = _resolve_curly_anchor(anchor, integration_direction)
 
     if valid_magnitude.size == 0:
-        if existing_result is not None:
-            existing_result.lines.set_segments([])
-            if existing_result.arrows:
-                existing_result.arrows[0].set_verts([])
-            existing_result.zero_field_text = _sync_zero_field_text(
-                axes,
-                getattr(existing_result, "zero_field_text", None),
-                resolved_zero_label,
-                has_vectors=False,
-                zorder=zorder,
-            )
-            return existing_result
-        lc = _VectorLines(
-            [],
-            transform=artist_transform,
+        return _artist_helpers._handle_empty_magnitude_result(
+            axes,
+            existing_result=existing_result,
+            artist_transform=artist_transform,
             zorder=zorder,
             alpha=alpha,
-            capstyle="butt",
-            joinstyle="round",
-        )
-        if rasterized is not None:
-            lc.set_rasterized(bool(rasterized))
-        axes.add_collection(lc, autolim=False)
-        zero_field_text = _sync_zero_field_text(
-            axes,
-            None,
-            resolved_zero_label,
-            has_vectors=False,
-            zorder=zorder,
-        )
-        return result_cls(
-            lc,
-            (),
-            0.0,
-            magnitude,
-            zorder,
-            artist_transform,
-            axes,
-            linewidth,
-            color,
-            _resolve_cmap(cmap, allow_none=True),
-            arrowsize,
-            arrowstyle,
-            start_points,
-            integration_direction,
-            grains,
-            broken_streamlines,
-            allow_non_uniform_grid,
-            density=density,
-            anchor=resolved_anchor,
-            ncl_preset=ncl_preset,
-            length_scale=None,
             rasterized=rasterized,
-            max_magnitude=None,
-            min_magnitude=min_mag_bound,
-            zero_field_text=zero_field_text,
+            resolved_zero_label=resolved_zero_label,
+            build_result_fn=lambda lc, zero_field_text: result_cls(
+                lc,
+                (),
+                0.0,
+                magnitude,
+                zorder,
+                artist_transform,
+                axes,
+                linewidth,
+                color,
+                _resolve_cmap(cmap, allow_none=True),
+                arrowsize,
+                arrowstyle,
+                start_points,
+                integration_direction,
+                grains,
+                broken_streamlines,
+                allow_non_uniform_grid,
+                density=density,
+                anchor=resolved_anchor,
+                ncl_preset=ncl_preset,
+                length_scale=None,
+                rasterized=rasterized,
+                max_magnitude=None,
+                min_magnitude=min_mag_bound,
+                zero_field_text=zero_field_text,
+            ),
         )
 
-    color_field, color_is_field = _coerce_matching_plot_field(color, grid.shape)
-    if color_field is None and color_is_field:
-        raise ValueError(
-            "If 'color' is given, it must match the shape of the (x, y) grid"
-        )
-    line_width_field, linewidth_is_field = _coerce_matching_plot_field(
-        linewidth, grid.shape
+    (
+        color_field,
+        line_width_field,
+        use_multicolor_lines,
+        color_default,
+        line_width_default,
+        cmap,
+        norm,
+    ) = _artist_helpers._coerce_style_fields(
+        color,
+        linewidth,
+        grid.shape,
+        existing_result=existing_result,
+        cmap=cmap,
+        norm=norm,
+        vmin=vmin,
+        vmax=vmax,
     )
-    if line_width_field is None and linewidth_is_field:
-        raise ValueError(
-            "If 'linewidth' is given, it must match the shape of the (x, y) grid"
-        )
-
-    use_multicolor_lines = color_field is not None
     use_segment_colors = bool(color_along_curve) and use_multicolor_lines
-    color_default = None
-    line_width_default = linewidth
-    if use_multicolor_lines:
-        finite_color_values = _finite_plot_field_values(color_field, "color")
-        color_default = float(np.mean(finite_color_values))
-        if norm is None:
-            norm = mcolors.Normalize(
-                float(np.min(finite_color_values)) if vmin is None else float(vmin),
-                float(np.max(finite_color_values)) if vmax is None else float(vmax),
-            )
-        cmap = _resolve_cmap(cmap)
-    if line_width_field is not None:
-        finite_line_width_values = _finite_plot_field_values(
-            line_width_field, "linewidth"
-        )
-        line_width_default = float(np.mean(finite_line_width_values))
 
     default_max_length_px = _default_ncl_max_length_px(axes.bbox, grid)
     axes_width_px = max(float(axes.bbox.width), 1.0)
@@ -2023,24 +1921,6 @@ def _curly_vector_ncl_impl(
                     inverse_transform=artist_inverse_transform,
                 )
 
-            head_scalars = tip_scalars if use_segment_colors else glyph_scalars
-            glyph_rgba = (
-                np.asarray(cmap(norm(head_scalars)), dtype=float)
-                if use_multicolor_lines
-                else None
-            )
-            if facecolor is None:
-                filled_facecolors_arg = glyph_rgba if use_multicolor_lines else color
-            else:
-                filled_facecolors_arg = facecolor
-
-            if edgecolor is None:
-                filled_edgecolors_arg = glyph_rgba if use_multicolor_lines else color
-            elif isinstance(edgecolor, str) and edgecolor.strip().lower() == "face":
-                filled_edgecolors_arg = filled_facecolors_arg
-            else:
-                filled_edgecolors_arg = edgecolor
-
             (
                 streamlines,
                 line_scalars,
@@ -2048,7 +1928,7 @@ def _curly_vector_ncl_impl(
                 polygon_facecolors,
                 polygon_edgecolors,
                 polygon_linewidths,
-            ) = _artist_helpers._assemble_filled_head_artists(
+            ) = _artist_helpers._prepare_filled_head_artists_with_style(
                 shafts=shaft_segments if use_segment_colors else shafts,
                 shaft_colors=(
                     seg_scalars
@@ -2060,129 +1940,57 @@ def _curly_vector_ncl_impl(
                 ),
                 filled_polygons=filled_polygons,
                 polygon_sources=polygon_sources,
-                facecolors=filled_facecolors_arg,
-                edgecolors=filled_edgecolors_arg,
+                head_scalars=tip_scalars if use_segment_colors else glyph_scalars,
+                facecolor=facecolor,
+                edgecolor=edgecolor,
+                cmap=cmap,
+                norm=norm,
                 use_multicolor_lines=use_multicolor_lines,
                 use_linewidth_field=line_width_field is not None,
+                color=color,
                 head_source_count=n_valid,
                 head_linewidths=shaft_linewidths_arg,
             )
 
-    if existing_result is not None:
-        existing_result.lines.set_segments(streamlines)
-        if use_multicolor_lines:
-            existing_result.lines.set_array(
-                np.asarray(line_scalars, dtype=float)
-                if line_scalars is not None
-                else np.empty(0, dtype=float)
-            )
-            existing_result.lines.update_scalarmappable()
-        if line_width_field is not None:
-            existing_result.lines.set_linewidth(
-                line_widths if line_widths is not None else np.empty(0, dtype=float)
-            )
-        if use_batched_filled_heads:
-            heads = existing_result.arrows[0]
-            heads.set_verts(filled_polygons)
-            if use_multicolor_lines:
-                if facecolor is None:
-                    heads.set_facecolor(polygon_facecolors)
-                if edgecolor is None or edgecolor == "face":
-                    heads.set_edgecolor(polygon_edgecolors)
-            if line_width_field is not None:
-                heads.set_linewidth(polygon_linewidths)
+    synced = _artist_helpers._sync_or_create_stream_artists(
+        axes,
+        existing_result=existing_result,
+        streamlines=streamlines,
+        line_scalars=line_scalars,
+        line_widths=line_widths,
+        filled_polygons=filled_polygons,
+        polygon_facecolors=polygon_facecolors,
+        polygon_edgecolors=polygon_edgecolors,
+        polygon_linewidths=polygon_linewidths,
+        use_multicolor_lines=use_multicolor_lines,
+        use_filled_heads=use_batched_filled_heads,
+        use_linewidth_field=line_width_field is not None,
+        color=color,
+        linewidth=linewidth,
+        cmap=cmap,
+        norm=norm,
+        alpha=alpha,
+        facecolor=facecolor,
+        edgecolor=edgecolor,
+        zorder=zorder,
+        rasterized=rasterized,
+        artist_transform=artist_transform,
+        resolved_zero_label=resolved_zero_label,
+        has_vectors=(n_valid > 0),
+    )
+    if synced is None:
         existing_result.resolution = ref_length_frac
         existing_result.ref_length_fraction = ref_length_frac
         existing_result.length_scale = length_scale
         existing_result.max_magnitude = max_mag_for_result
         existing_result.min_magnitude = min_mag_bound
-        existing_result.zero_field_text = _sync_zero_field_text(
-            axes,
-            getattr(existing_result, "zero_field_text", None),
-            resolved_zero_label,
-            has_vectors=(n_valid > 0),
-            zorder=zorder,
-        )
         return existing_result
 
-    if use_batched_filled_heads:
-        # Keep the collection even when the current viewport has no glyphs.
-        # A later pan can reveal them without replacing the user's artist.
-        if len(filled_polygons) > 0:
-            head_face = polygon_facecolors
-            head_edge = polygon_edgecolors
-            head_widths = polygon_linewidths
-        else:
-            head_face = (
-                facecolor
-                if facecolor is not None
-                else ([] if use_multicolor_lines else color)
-            )
-            head_edge = (
-                edgecolor
-                if edgecolor is not None
-                else ([] if use_multicolor_lines else color)
-            )
-            head_widths = (
-                [] if line_width_field is not None else max(float(linewidth) * 0.5, 0.5)
-            )
-        arrows.append(
-            _VectorHeads(
-                filled_polygons,
-                closed=True,
-                transform=artist_transform,
-                facecolors=head_face,
-                edgecolors=head_edge,
-                linewidths=head_widths,
-                alpha=alpha,
-                zorder=zorder,
-            )
-        )
-
-    line_kw = {"zorder": zorder, "capstyle": "butt", "joinstyle": "round"}
-    if use_multicolor_lines:
-        line_kw["cmap"] = cmap
-        line_kw["norm"] = norm
-    else:
-        line_kw["color"] = color
-
-    if line_width_field is not None:
-        line_kw["linewidths"] = (
-            line_widths if line_widths is not None else np.empty(0, dtype=float)
-        )
-    else:
-        line_kw["linewidth"] = linewidth
-    if alpha is not None:
-        line_kw["alpha"] = alpha
-
-    lc = _VectorLines(streamlines, transform=artist_transform, **line_kw)
-    if use_multicolor_lines:
-        lc.set_array(
-            np.asarray(line_scalars, dtype=float)
-            if line_scalars is not None
-            else np.empty(0, dtype=float)
-        )
-        lc.update_scalarmappable()
-    if rasterized is not None:
-        lc.set_rasterized(bool(rasterized))
-    axes.add_collection(lc, autolim=False)
-
-    for artist in arrows:
-        if rasterized is not None:
-            artist.set_rasterized(bool(rasterized))
-        axes.add_collection(artist, autolim=False)
-
-    zero_field_text = _sync_zero_field_text(
-        axes,
-        None,
-        resolved_zero_label,
-        has_vectors=(n_valid > 0),
-        zorder=zorder,
-    )
+    lc, arrows, zero_field_text = synced
 
     result = result_cls(
         lc,
-        tuple(arrows),
+        arrows,
         ref_length_frac,
         magnitude,
         zorder,

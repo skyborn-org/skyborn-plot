@@ -8,9 +8,10 @@ Created: 2026-03-01 14:58:56
 from __future__ import annotations
 
 import importlib
-from importlib.metadata import PackageNotFoundError, version as _pkg_version
 import sys
 import types
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
         gradient_fill_between,
     )
     from .scatter import scatter
+    from .streamline import StreamlinePlotSet, streamline
     from .vector import curly_vector, curly_vector_key
 
 try:
@@ -34,10 +36,11 @@ except PackageNotFoundError:  # pragma: no cover
         __version__ = "0.0.0+unknown"
 
 __all__ = [
-    "__version__",
     "GradientFillBetween",
-    "add_equal_axes",
+    "StreamlinePlotSet",
+    "__version__",
     "add_centered_axes",
+    "add_equal_axes",
     "arrow_contour",
     "arrow_contour_clabel",
     "createFigure",
@@ -46,10 +49,12 @@ __all__ = [
     "gradient_fill_between",
     "scatter",
     "shadow_contourf",
+    "streamline",
 ]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "GradientFillBetween": (".plotting", "GradientFillBetween"),
+    "StreamlinePlotSet": (".streamline", "StreamlinePlotSet"),
     "add_equal_axes": (".plotting", "add_equal_axes"),
     "add_centered_axes": (".plotting", "add_centered_axes"),
     "arrow_contour": (".contour", "arrow_contour"),
@@ -60,6 +65,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "gradient_fill_between": (".plotting", "gradient_fill_between"),
     "scatter": (".scatter", "scatter"),
     "shadow_contourf": (".contour", "shadow_contourf"),
+    "streamline": (".streamline", "streamline"),
 }
 
 

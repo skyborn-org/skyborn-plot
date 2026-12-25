@@ -1,11 +1,11 @@
 //! Shared flat-grid + open-addressing overflow spatial hash primitives.
 
-pub(super) const EMPTY: u32 = u32::MAX;
+pub(crate) const EMPTY: u32 = u32::MAX;
 pub(super) const MAX_FLAT_GRID_SIDE: usize = 256;
 pub(super) const SQRT_3_OVER_2: f64 = 0.866_025_403_784_438_6;
 
 #[inline]
-pub(super) fn normalize_viewport_dims(viewport_width: f64, viewport_height: f64) -> (f64, f64) {
+pub(crate) fn normalize_viewport_dims(viewport_width: f64, viewport_height: f64) -> (f64, f64) {
     let width = if viewport_width > 1.0 {
         viewport_width
     } else {
@@ -61,14 +61,22 @@ pub(super) fn splitmix64_f64(state: &mut u64) -> f64 {
 #[inline(always)]
 pub(super) fn hash_point_seed(px: f64, py: f64, seed: u64) -> u64 {
     // Normalize -0.0 to +0.0 so numerically equal coordinates share a hash key.
-    let bx = if px == 0.0 { 0.0_f64.to_bits() } else { px.to_bits() };
-    let by = if py == 0.0 { 0.0_f64.to_bits() } else { py.to_bits() };
+    let bx = if px == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        px.to_bits()
+    };
+    let by = if py == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        py.to_bits()
+    };
     let mut state = seed ^ bx.rotate_left(17) ^ by.rotate_left(41);
     splitmix64(&mut state)
 }
 
 #[inline]
-pub(super) fn clamp_f64_to_i64(value: f64) -> i64 {
+pub(crate) fn clamp_f64_to_i64(value: f64) -> i64 {
     const MIN_VAL: f64 = -9223372036854774784.0;
     const MAX_VAL: f64 = 9223372036854774784.0;
     if !value.is_finite() {
@@ -101,7 +109,7 @@ struct OverflowSlot {
 
 /// Online open-addressing hash map storing only accepted bucket heads for
 /// coordinates outside the flat grid (or when `cell_size_frac` is very small).
-pub(super) struct OverflowBuckets {
+pub(crate) struct OverflowBuckets {
     slots: Vec<OverflowSlot>,
     mask: usize,
     len: usize,
@@ -194,15 +202,15 @@ impl OverflowBuckets {
 ///
 /// Out-of-range coordinates (or tiny bucket sizes where `grid_side == 0`) fall back to
 /// [`OverflowBuckets`] with no branching burden in the caller.
-pub(super) struct SpatialBuckets {
-    pub(super) grid_side: usize,
-    pub(super) grid_side_u64: u64,
-    pub(super) flat_grid: Vec<u32>,
-    pub(super) overflow: OverflowBuckets,
+pub(crate) struct SpatialBuckets {
+    pub(crate) grid_side: usize,
+    pub(crate) grid_side_u64: u64,
+    pub(crate) flat_grid: Vec<u32>,
+    pub(crate) overflow: OverflowBuckets,
 }
 
 impl SpatialBuckets {
-    pub(super) fn new(bucket_scale: f64) -> Self {
+    pub(crate) fn new(bucket_scale: f64) -> Self {
         let raw_cells = bucket_scale.ceil();
         let grid_side: usize =
             if raw_cells.is_finite() && raw_cells <= (MAX_FLAT_GRID_SIDE - 3) as f64 {
@@ -224,7 +232,7 @@ impl SpatialBuckets {
     }
 
     #[inline(always)]
-    pub(super) fn get(&self, bx: i64, by: i64) -> u32 {
+    pub(crate) fn get(&self, bx: i64, by: i64) -> u32 {
         let ux = bx.wrapping_add(1) as u64;
         let uy = by.wrapping_add(1) as u64;
         if ux < self.grid_side_u64 && uy < self.grid_side_u64 {
@@ -237,7 +245,7 @@ impl SpatialBuckets {
     }
 
     #[inline(always)]
-    pub(super) fn push(&mut self, bx: i64, by: i64, new_head: u32) -> u32 {
+    pub(crate) fn push(&mut self, bx: i64, by: i64, new_head: u32) -> u32 {
         let ux = bx.wrapping_add(1) as u64;
         let uy = by.wrapping_add(1) as u64;
         if ux < self.grid_side_u64 && uy < self.grid_side_u64 {

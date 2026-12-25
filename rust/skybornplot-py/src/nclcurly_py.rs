@@ -10,8 +10,7 @@ use skybornplot_core::ncl_curly::{
     filter_non_overlapping_curves as rs_filter_non_overlapping_curves,
     generate_cell_candidates as rs_generate_cell_candidates,
     generate_pattern_candidates as rs_generate_pattern_candidates,
-    sample_display_grid as rs_sample_display_grid,
-    sample_grid_field as rs_sample_grid_field,
+    sample_display_grid as rs_sample_display_grid, sample_grid_field as rs_sample_grid_field,
     sample_grid_field_array as rs_sample_grid_field_array,
     thin_display_candidates_ordered as rs_thin_display_candidates_ordered,
     thin_display_candidates_with_aspect as rs_thin_display_candidates_with_aspect,
@@ -23,7 +22,10 @@ use skybornplot_core::ncl_curly::{
     TraceAnchor, TraceControlConfig, DEFAULT_THIN_SEED,
 };
 
-use crate::{extract_1d_usize_offsets, maybe_detach, usize_vec_to_intp, BoolBuffer, F64Buffer};
+use crate::{
+    extract_1d_usize_offsets, maybe_detach, usize_vec_to_intp, validate_points_shape, BoolBuffer,
+    F64Buffer,
+};
 
 type TraceGridBuffers<'py> = (
     F64Buffer<'py>,
@@ -99,19 +101,6 @@ fn extract_trace_grid_buffers<'py>(
 #[inline]
 fn to_py_err(err: NclCurlyError) -> PyErr {
     PyValueError::new_err(err.message)
-}
-
-fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {
-    if shape.len() == 1 {
-        if shape[0] != 2 {
-            return Err(PyValueError::new_err("1D points must have length 2"));
-        }
-        Ok(1)
-    } else if shape.len() == 2 && shape[1] == 2 {
-        Ok(shape[0])
-    } else {
-        Err(PyValueError::new_err("points must have shape (N, 2) or (2,)"))
-    }
 }
 
 #[pyfunction]
@@ -434,7 +423,9 @@ fn thin_mapped_candidates<'py>(
     let pts_buf = F64Buffer::extract(py, mapped_points)?;
     let shape = pts_buf.shape();
     if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err("mapped_points must have shape (N, 2)"));
+        return Err(PyValueError::new_err(
+            "mapped_points must have shape (N, 2)",
+        ));
     }
     let pts_slice = pts_buf.as_slice();
     let selected = maybe_detach(py, pts_slice.len(), || {
@@ -718,7 +709,9 @@ fn generate_cell_candidates<'py>(
         ));
     }
     if s_shape.len() != 2 || s_shape[1] != 2 {
-        return Err(PyValueError::new_err("source_points must have shape (N, 2)"));
+        return Err(PyValueError::new_err(
+            "source_points must have shape (N, 2)",
+        ));
     }
     let n_cells = c_shape[0];
     if m_shape[0] != n_cells || s_shape[0] != n_cells {
@@ -777,7 +770,9 @@ fn validate_display_curve<'py>(
     let curve_buf = F64Buffer::extract(py, display_curve)?;
     let shape = curve_buf.shape();
     if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err("display_curve must have shape (N, 2)"));
+        return Err(PyValueError::new_err(
+            "display_curve must have shape (N, 2)",
+        ));
     }
     rs_validate_display_curve_with_config(
         curve_buf.as_slice(),
@@ -970,8 +965,7 @@ fn trace_ncl_glyphs_batch<'py>(
     config.validate().map_err(to_py_err)?;
     let parsed_anchor = TraceAnchor::parse(anchor).map_err(to_py_err)?;
 
-    let grid_bufs =
-        extract_trace_grid_buffers(py, u, v, display_grid, cell_valid, true, cyclic_x)?;
+    let grid_bufs = extract_trace_grid_buffers(py, u, v, display_grid, cell_valid, true, cyclic_x)?;
     let centers_buf = F64Buffer::extract(py, centers)?;
     let lengths_buf = F64Buffer::extract(py, target_lengths_px)?;
 
