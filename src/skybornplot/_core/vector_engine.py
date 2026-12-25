@@ -347,24 +347,41 @@ def _warn_legacy_streamline_controls(grains, broken_streamlines):
     )
 
 
+def _transform_is_nonlinear(axes, transform):
+    """Return whether the axes scales or coordinate transform distort data linearly."""
+    for getter_name in ("get_xscale", "get_yscale"):
+        getter = getattr(axes, getter_name, None)
+        if callable(getter):
+            try:
+                if getter() != "linear":
+                    return True
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+    if transform is not None and getattr(transform, "is_affine", True) is False:
+        return True
+    return False
+
+
 def _resolve_artist_coordinate_context(axes, transform):
-    """Choose the final artist transform for the rendered curly-vector geometry."""
-    artist_transform = transform
-    artist_inverse_transform = None
-    bake_display_geometry = bool(
+    """Choose the final artist transform for rendered vector/streamline geometry."""
+    is_projected_transform = bool(
         hasattr(axes, "projection")
         and transform is not None
         and transform is not axes.transData
     )
-    if not bake_display_geometry:
-        return artist_transform, artist_inverse_transform, False
-
-    try:
-        artist_inverse_transform = axes.transData.inverted()
-    except Exception:
+    is_nonlinear = _transform_is_nonlinear(axes, transform)
+    if not (is_projected_transform or is_nonlinear):
         return transform, None, False
 
-    return axes.transData, artist_inverse_transform, True
+    target_transform = (
+        axes.transData if (is_projected_transform or transform is None) else transform
+    )
+    try:
+        artist_inverse_transform = target_transform.inverted()
+    except (AttributeError, NotImplementedError, RuntimeError, ValueError):
+        return transform, None, False
+
+    return target_transform, artist_inverse_transform, True
 
 
 def _default_ncl_max_length_px(axes_bbox, grid):

@@ -2355,3 +2355,67 @@ class TestVectorAdapterAndKeyBugRegressions:
                         assert (
                             child.module != "xarray"
                         ), f"Eager xarray import found in {mod.__file__}"
+
+    def test_curly_vector_log_y_arrowheads_attach_to_shafts(self):
+        """Log-y curly_vector shafts and arrowhead tips must stay aligned (<1e-6 px)."""
+        lat = np.linspace(-60.0, 60.0, 25)
+        pres = np.array([1000.0, 700.0, 500.0, 200.0, 50.0, 20.0, 10.0])
+        lat2d, pres2d = np.meshgrid(lat, pres)
+        u = np.cos(np.deg2rad(lat2d * 2.0)) * 5.0
+        v = np.zeros_like(u)
+
+        for style in ("->", "-|>"):
+            fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+            try:
+                ax.set_yscale("log")
+                ax.invert_yaxis()
+                cv = curly_vector(
+                    ax,
+                    lat,
+                    pres,
+                    u,
+                    v,
+                    c=lat2d if style == "->" else None,
+                    color_along_curve=(style == "->"),
+                    allow_non_uniform_grid=True,
+                    arrowstyle=style,
+                )
+                fig.canvas.draw()
+                segs = cv.lines.get_segments()
+                if style == "->":
+                    shafts = [
+                        ax.transData.transform(np.asarray(s, dtype=float))
+                        for s in segs
+                        if len(s) != 3
+                    ]
+                    tips = [
+                        ax.transData.transform(np.asarray(s, dtype=float))[1]
+                        for s in segs
+                        if len(s) == 3
+                    ]
+                else:
+                    shafts = [
+                        ax.transData.transform(np.asarray(s, dtype=float))
+                        for s in segs
+                    ]
+                    tips = [
+                        ax.transData.transform(
+                            np.asarray(p.vertices[:1], dtype=float)
+                        )[0]
+                        for p in cv.arrows[0].get_paths()
+                    ]
+                assert len(shafts) > 0
+                assert len(tips) > 0
+                max_gap = max(
+                    min(
+                        float(np.hypot(*(tip - shaft[j])))
+                        for j in range(len(shaft))
+                    )
+                    for tip in tips
+                    for shaft in [
+                        min(shafts, key=lambda s: float(np.hypot(*(tip - s[-1]))))
+                    ]
+                )
+                assert max_gap < 1e-6, f"Detached curly_vector tip: {max_gap:.6g} px"
+            finally:
+                plt.close(fig)

@@ -10,10 +10,9 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+import skybornplot as plot_module
 import xarray as xr
 from matplotlib.collections import LineCollection, PolyCollection
-
-import skybornplot as plot_module
 from skybornplot import StreamlinePlotSet, streamline
 
 PRESSURE_17 = np.array(
@@ -1780,3 +1779,103 @@ class TestSizingSelfExclusionAndPyO3Parity:
                 assert np.all(np.isfinite(seg))
         finally:
             plt.close(fig)
+
+    def test_log_pressure_arrowheads_stay_attached_to_shafts(self):
+        """Every arrowhead tip on inverted log-p axes must sit on a shaft (<1e-6 px)."""
+        lat = np.linspace(-60.0, 60.0, 49)
+        lat2d, pres2d = np.meshgrid(lat, PRESSURE_17, indexing="xy")
+        ln_p = np.log(pres2d / 100.0) / np.log(10.0)
+        v_lat = (
+            6.0
+            * np.sin(np.deg2rad(3.0 * lat2d))
+            * np.sin(0.5 * np.pi * np.clip(ln_p, -1.0, 1.0))
+        )
+        omega = np.cos(np.deg2rad(3.0 * lat2d)) * np.cos(
+            0.5 * np.pi * np.clip(ln_p, -1.0, 1.0)
+        )
+
+        def _max_tip_to_shaft_distance_px(ax, st, arrowstyle):
+            segs_data = st.lines.get_segments()
+            if arrowstyle == "->":
+                # Open-V heads are appended as 3-vertex polylines; shafts have 2 or != 3 pts
+                # when unsegmented, or check against all non-head segments using full line paths
+                shaft_segs = [
+                    ax.transData.transform(np.asarray(s, dtype=float))
+                    for s in segs_data
+                    if len(s) != 3
+                ]
+                tip_pts = np.asarray(
+                    [
+                        ax.transData.transform(np.asarray(s, dtype=float))[1]
+                        for s in segs_data
+                        if len(s) == 3
+                    ],
+                    dtype=float,
+                )
+            else:
+                shaft_segs = [
+                    ax.transData.transform(np.asarray(s, dtype=float))
+                    for s in segs_data
+                ]
+                tip_pts = np.asarray(
+                    [
+                        ax.transData.transform(np.asarray(p.vertices[:1], dtype=float))[0]
+                        for p in st.arrows[0].get_paths()
+                    ],
+                    dtype=float,
+                )
+            assert len(shaft_segs) > 0
+            assert len(tip_pts) > 5
+
+            max_dist = 0.0
+            for tip in tip_pts:
+                best = float("inf")
+                for seg in shaft_segs:
+                    a = seg[:-1]
+                    b = seg[1:]
+                    ab = b - a
+                    denom = np.einsum("ij,ij->i", ab, ab)
+                    t = np.where(
+                        denom > 1e-24,
+                        np.einsum("ij,ij->i", tip - a, ab) / np.maximum(denom, 1e-24),
+                        0.0,
+                    )
+                    t = np.clip(t, 0.0, 1.0)
+                    proj = a + t[:, None] * ab
+                    best = min(
+                        best,
+                        float(
+                            np.min(np.hypot(tip[0] - proj[:, 0], tip[1] - proj[:, 1]))
+                        ),
+                    )
+                max_dist = max(max_dist, best)
+            return max_dist
+
+        for set_before in (True, False):
+            for style in ("->", "-|>"):
+                fig, ax = plt.subplots(figsize=(6, 4.5), dpi=100)
+                try:
+                    if set_before:
+                        ax.set_yscale("log")
+                        ax.invert_yaxis()
+                    st = streamline(
+                        ax,
+                        lat,
+                        PRESSURE_17,
+                        v_lat,
+                        omega,
+                        map_direction=False,
+                        arrowstyle=style,
+                        color="magnitude",
+                    )
+                    if not set_before:
+                        ax.set_yscale("log")
+                        ax.invert_yaxis()
+                    fig.canvas.draw()
+                    max_gap = _max_tip_to_shaft_distance_px(ax, st, style)
+                    assert max_gap < 1e-6, (
+                        f"Detached arrowhead on log-p axis (set_before={set_before}, "
+                        f"style={style}): max_gap={max_gap:.6g} px"
+                    )
+                finally:
+                    plt.close(fig)
