@@ -10,7 +10,6 @@ from typing import Any
 import contourpy
 import matplotlib as mpl
 import matplotlib.colors as mcolors
-import matplotlib.patheffects as mpatheffects
 import matplotlib.pyplot as plt
 import matplotlib.transforms as mtransforms
 import numpy as np

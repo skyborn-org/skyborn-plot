@@ -2333,7 +2333,7 @@ class TestIntegration:
         assert result.density == 1.5
         assert result.integration_direction == "both"
         assert result.grains == 20
-        assert result.broken_streamlines == True
+        assert result.broken_streamlines is True
 
         # Check that collections were added to axes
         assert len(ax.collections) > 0

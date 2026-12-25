@@ -298,8 +298,14 @@ mod tests {
         assert_eq!(build_arrow_segments(&line, 2, 0, 1.0, 0.4).count, 0);
         assert_eq!(build_arrow_segments(&line, 2, 1, 0.0, 0.4).count, 0);
         assert_eq!(build_arrow_segments(&line, 2, 1, 1.0, 0.0).count, 0);
-        assert_eq!(build_arrow_segments(&[0.0, 0.0, 0.0, 0.0], 2, 1, 1.0, 0.4).count, 0);
-        assert_eq!(build_arrow_segments(&[0.0, f64::NAN, 1.0, 0.0], 2, 1, 1.0, 0.4).count, 0);
+        assert_eq!(
+            build_arrow_segments(&[0.0, 0.0, 0.0, 0.0], 2, 1, 1.0, 0.4).count,
+            0
+        );
+        assert_eq!(
+            build_arrow_segments(&[0.0, f64::NAN, 1.0, 0.0], 2, 1, 1.0, 0.4).count,
+            0
+        );
     }
 
     #[test]

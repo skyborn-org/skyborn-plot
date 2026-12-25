@@ -120,7 +120,7 @@ impl<'py> F64Buffer<'py> {
     #[inline]
     pub(crate) fn as_slice(&self) -> &[f64] {
         match self {
-            Self::Borrowed(arr, _) => arr.as_slice().expect("validated contiguous f64 array"),
+            Self::Borrowed(arr, _) => arr.as_slice().unwrap_or(&[]),
             Self::Owned(vec, _) => vec.as_slice(),
         }
     }
@@ -165,7 +165,7 @@ impl<'py> BoolBuffer<'py> {
     #[inline]
     pub(crate) fn as_slice(&self) -> &[bool] {
         match self {
-            Self::Borrowed(arr, _) => arr.as_slice().expect("validated contiguous bool array"),
+            Self::Borrowed(arr, _) => arr.as_slice().unwrap_or(&[]),
             Self::Owned(vec, _) => vec.as_slice(),
         }
     }
@@ -218,7 +218,7 @@ impl<'py> Isize1DBuffer<'py> {
     #[inline]
     pub(crate) fn as_slice(&self) -> &[isize] {
         match self {
-            Self::Borrowed(arr) => arr.as_slice().expect("validated contiguous isize array"),
+            Self::Borrowed(arr) => arr.as_slice().unwrap_or(&[]),
             Self::Owned(vec) => vec.as_slice(),
         }
     }
@@ -271,7 +271,7 @@ impl<'py> I81DBuffer<'py> {
     #[inline]
     pub(crate) fn as_slice(&self) -> &[i8] {
         match self {
-            Self::Borrowed(arr) => arr.as_slice().expect("validated contiguous i8 array"),
+            Self::Borrowed(arr) => arr.as_slice().unwrap_or(&[]),
             Self::Owned(vec) => vec.as_slice(),
         }
     }
