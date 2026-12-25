@@ -75,6 +75,9 @@ fn parse_nonneg_usize(value: isize, name: &str) -> PyResult<usize> {
     self_exclusion_boxes=None,
     self_exclusion_arc_factor=None,
     polar_lat_limit_deg=None,
+    seed_spacing_factor=None,
+    min_curve_length_factor=None,
+    arrow_cross_sep_factor=None,
     min_arrow_sep_factor=None,
     min_duv_cutoff=None,
     max_steps_per_direction=None,
@@ -122,6 +125,9 @@ fn trace_ncl_streamlines<'py>(
     self_exclusion_boxes: Option<isize>,
     self_exclusion_arc_factor: Option<f64>,
     polar_lat_limit_deg: Option<f64>,
+    seed_spacing_factor: Option<f64>,
+    min_curve_length_factor: Option<f64>,
+    arrow_cross_sep_factor: Option<f64>,
     min_arrow_sep_factor: Option<f64>,
     min_duv_cutoff: Option<f64>,
     max_steps_per_direction: Option<isize>,
@@ -162,6 +168,10 @@ fn trace_ncl_streamlines<'py>(
         integration_direction: IntegrationDirection::parse(integration_direction)
             .map_err(to_py_err)?,
         polar_lat_limit_deg: polar_lat_limit_deg.unwrap_or(defaults.polar_lat_limit_deg),
+        seed_spacing_factor: seed_spacing_factor.unwrap_or(defaults.seed_spacing_factor),
+        min_curve_length_factor: min_curve_length_factor
+            .unwrap_or(defaults.min_curve_length_factor),
+        arrow_cross_sep_factor: arrow_cross_sep_factor.unwrap_or(defaults.arrow_cross_sep_factor),
         min_arrow_sep_factor: min_arrow_sep_factor.unwrap_or(defaults.min_arrow_sep_factor),
         min_duv_cutoff: min_duv_cutoff.unwrap_or(defaults.min_duv_cutoff),
         max_steps_per_direction: match max_steps_per_direction {

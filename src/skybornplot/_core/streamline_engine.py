@@ -43,6 +43,8 @@ from .result import StreamlinePlotSet
 _SUPPORTED_STREAMLINE_ARROWSTYLES = ("->", "-|>", "swept")
 _SUPPORTED_INTERPOLATIONS = ("bessel", "linear")
 _SUPPORTED_DIRECTIONS = ("both", "forward", "backward")
+_DEFAULT_NCL_STREAMLINE_LINEWIDTH = 0.65
+_DEFAULT_SEED_SPACING_FACTOR = 2.0
 _STREAMLINE_NCL_KWARG_NAMES = (
     "density",
     "linewidth",
@@ -230,7 +232,7 @@ def _compute_ncl_streamline_sizing(
     min_distance: float | None,
     min_arrow_spacing: float | None,
     arrow_length: float | None,
-) -> tuple[float, float, float, float, float, float]:
+) -> tuple[float, float, float, float, float, float, float]:
     """Compute resolution-independent NCL StreamlinePlot.c viewport pixel parameters."""
     vp_width = max(float(axes_bbox.width), 1.0)
     vp_height = max(float(axes_bbox.height), 1.0)
@@ -242,19 +244,19 @@ def _compute_ncl_streamline_sizing(
         min_line_spacing_px = float(min_line_spacing) * vp_width
     else:
         min_line_spacing_px = float(
-            np.clip(0.5 * cell_px, 0.016 * vp_width, 0.036 * vp_width)
+            np.clip(0.5 * cell_px, 0.0045 * vp_width, 0.020 * vp_width)
         ) / max(density_scalar, 0.1)
 
     if step_size is not None:
         step_px = max(float(step_size) * vp_width, 0.25)
     else:
-        base_step = float(np.clip(0.33 * cell_px, 0.004 * vp_width, 0.015 * vp_width))
+        base_step = float(np.clip(0.33 * cell_px, 0.0025 * vp_width, 0.012 * vp_width))
         capped_step = (
             min(base_step, 0.4 * min_line_spacing_px)
             if min_line_spacing_px > 0.0
             else base_step
         )
-        step_px = max(1.0, capped_step)
+        step_px = max(0.75, capped_step)
 
     min_distance_px = (
         float(min_distance) * vp_width if min_distance is not None else 0.0
@@ -269,7 +271,7 @@ def _compute_ncl_streamline_sizing(
         base_arrow_px = float(arrow_length) * vp_width * float(arrowsize)
     else:
         base_arrow_px = float(
-            np.clip(0.33 * cell_px, 0.011 * vp_width, 0.018 * vp_width)
+            np.clip(0.33 * cell_px, 0.0055 * vp_width, 0.0110 * vp_width)
         ) * float(arrowsize)
     lwd_comp = 1.0 + 0.15 * max(0.0, float(mean_lwd) - 1.0)
     arrow_length_px = max(base_arrow_px * lwd_comp, 1.0)
@@ -280,6 +282,7 @@ def _compute_ncl_streamline_sizing(
         min_arrow_spacing_px,
         arrow_length_px,
         base_arrow_px,
+        cell_px,
     )
 
 
@@ -360,7 +363,7 @@ def _streamline_ncl_impl(
     min_arrow_spacing: float | None = None,
     arrow_length: float | None = None,
     arrow_half_angle_rad: float = 0.5,
-    line_start_stride: int = 2,
+    line_start_stride: int | None = None,
     arrow_stride: int = 2,
     min_step_factor: float = 2.0,
     length_check_count: int = 35,
@@ -428,8 +431,10 @@ def _streamline_ncl_impl(
     min_step_factor_val = _vector_engine._validate_positive_finite_optional(
         min_step_factor, "min_step_factor", allow_zero=True
     )
-    line_start_stride_val = _normalize_positive_int(
-        line_start_stride, "line_start_stride"
+    explicit_line_start_stride = (
+        _normalize_positive_int(line_start_stride, "line_start_stride")
+        if line_start_stride is not None
+        else None
     )
     arrow_stride_val = _normalize_positive_int(arrow_stride, "arrow_stride")
     length_check_count_val = _normalize_positive_int(
@@ -480,9 +485,9 @@ def _streamline_ncl_impl(
     if transform is None:
         transform = axes.transData
     if color is None:
-        color = axes._get_lines.get_next_color()
+        color = mpl.rcParams["text.color"]
     if linewidth is None:
-        linewidth = mpl.rcParams["lines.linewidth"]
+        linewidth = _DEFAULT_NCL_STREAMLINE_LINEWIDTH
 
     resolved_color_input = magnitude if _is_magnitude_color_spec(color) else color
     x_extent_max = (
@@ -593,6 +598,7 @@ def _streamline_ncl_impl(
         min_arrow_spacing_px,
         arrow_length_px,
         base_arrow_px,
+        cell_px,
     ) = _compute_ncl_streamline_sizing(
         axes_bbox=axes.bbox,
         nx=grid_shape[1],
@@ -606,6 +612,13 @@ def _streamline_ncl_impl(
         min_arrow_spacing=min_arrow_spacing_val,
         arrow_length=arrow_length_val,
     )
+    if explicit_line_start_stride is not None:
+        line_start_stride_val = explicit_line_start_stride
+    elif min_line_spacing_px > 0.0:
+        seed_clearance_px = _DEFAULT_SEED_SPACING_FACTOR * min_line_spacing_px
+        line_start_stride_val = max(1, int(0.75 * seed_clearance_px / max(cell_px, 1e-6)))
+    else:
+        line_start_stride_val = 2
     axes_width_px = max(float(axes.bbox.width), 1.0)
     resolution = float(step_px) / axes_width_px
 
@@ -1040,7 +1053,7 @@ def _streamline_ncl_impl(
             min_arrow_spacing=min_arrow_spacing,
             arrow_length=arrow_length,
             arrow_half_angle_rad=arrow_half_angle_rad,
-            line_start_stride=line_start_stride_val,
+            line_start_stride=line_start_stride,
             arrow_stride=arrow_stride_val,
             min_step_factor=min_step_factor_val,
             length_check_count=length_check_count_val,

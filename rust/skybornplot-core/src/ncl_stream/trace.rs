@@ -15,7 +15,6 @@ use super::{
 const MIN_STEP_EPS: f64 = 1e-6;
 const MIN_CURVE_LEN_PX: f64 = 1e-4;
 const TANGENT_EPS: f64 = 1e-12;
-const SPATIAL_ARROW_OVERLAP_FRAC: f64 = 0.7;
 const NEIGHBOR_OFFSETS: [(i64, i64); 9] = [
     (0, 0),
     (-1, 0),
@@ -114,6 +113,49 @@ impl LineSpatialHash {
     ) -> bool {
         (signed_box_seq - pt.signed_box_seq).abs() > self_exclusion_boxes
             && (signed_arc_px - pt.signed_arc_px).abs() > self_exclusion_arc_px
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn point_collides_within(&self, px: f64, py: f64, radius_px: f64) -> bool {
+        if radius_px <= 0.0 {
+            return false;
+        }
+        let radius_sq = radius_px * radius_px;
+        let (bx, by) = self.bucket_coords(px, py);
+        for &(ox, oy) in &NEIGHBOR_OFFSETS {
+            let mut cur = self.buckets.get(bx + ox, by + oy);
+            while cur != EMPTY {
+                let pt = &self.points[cur as usize];
+                let dx = pt.x - px;
+                let dy = pt.y - py;
+                if dx * dx + dy * dy < radius_sq {
+                    return true;
+                }
+                cur = pt.next;
+            }
+        }
+        let reach = ((radius_px * self.bucket_scale).ceil() as i64).clamp(1, 16);
+        if reach <= 1 {
+            return false;
+        }
+        for oy in -reach..=reach {
+            for ox in -reach..=reach {
+                if ox.abs() <= 1 && oy.abs() <= 1 {
+                    continue;
+                }
+                let mut cur = self.buckets.get(bx + ox, by + oy);
+                while cur != EMPTY {
+                    let pt = &self.points[cur as usize];
+                    let dx = pt.x - px;
+                    let dy = pt.y - py;
+                    if dx * dx + dy * dy < radius_sq {
+                        return true;
+                    }
+                    cur = pt.next;
+                }
+            }
+        }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -830,8 +872,9 @@ fn place_polyline_arrows(
     let (arc_sep, spatial_sep) = if config.min_arrow_spacing_px > 0.0 {
         (config.min_arrow_spacing_px, config.min_arrow_spacing_px)
     } else {
-        let min_sep = config.min_arrow_sep_factor * config.arrow_length_px;
-        (min_sep, SPATIAL_ARROW_OVERLAP_FRAC * min_sep)
+        let arc_min = config.min_arrow_sep_factor * config.arrow_length_px;
+        let cross_min = config.arrow_cross_sep_factor * config.arrow_length_px;
+        (arc_min, cross_min)
     };
 
     let mut last_arrow_arc: Option<f64> = None;
@@ -859,21 +902,22 @@ fn place_polyline_arrows(
         let min_start_arc = config.arrow_length_px * 0.5;
         let mut prev_ix = poly[0].ix;
         let mut prev_iy = poly[0].iy;
-        let mut box_transitions = 0usize;
+        let mut box_transitions_since_arrow: usize = config.arrow_stride;
 
         for (k, pt) in poly.iter().enumerate().skip(1) {
             if pt.ix != prev_ix || pt.iy != prev_iy {
-                box_transitions += 1;
+                box_transitions_since_arrow += 1;
                 prev_ix = pt.ix;
                 prev_iy = pt.iy;
                 let arc = cum_len[k];
-                if box_transitions.is_multiple_of(config.arrow_stride)
+                if box_transitions_since_arrow >= config.arrow_stride
                     && arc >= min_start_arc
                     && last_arrow_arc.is_none_or(|prev_arc| arc - prev_arc >= arc_sep)
                     && !field.is_cell_arrowed(pt.ix, pt.iy)
                     && !arrow_hash.overlaps(pt.disp_x, pt.disp_y, spatial_sep)
                 {
                     emit_at(k, field, arrow_hash, &mut emitted_count);
+                    box_transitions_since_arrow = 0;
                     last_arrow_arc = Some(arc);
                 }
             }
@@ -881,7 +925,7 @@ fn place_polyline_arrows(
     }
 
     // Fallback for short/single-cell valid curves that had no eligible box transition.
-    if emitted_count == 0 && total_len >= config.arrow_length_px * 1.5 {
+    if emitted_count == 0 && total_len >= config.arrow_length_px * 1.2 {
         let mid_arc = total_len * 0.5;
         let mid_k = cum_len
             .partition_point(|&s| s < mid_arc)
@@ -1015,7 +1059,7 @@ pub fn trace_ncl_streamlines(
     let arrow_bucket_sep = if config.min_arrow_spacing_px > 0.0 {
         config.min_arrow_spacing_px
     } else {
-        SPATIAL_ARROW_OVERLAP_FRAC * config.min_arrow_sep_factor * config.arrow_length_px
+        config.arrow_cross_sep_factor * config.arrow_length_px
     };
     let mut arrow_hash = ArrowSpatialHash::new(vx0, vy0, vp_w, vp_h, arrow_bucket_sep);
 
@@ -1026,31 +1070,55 @@ pub fn trace_ncl_streamlines(
     let self_excl_arc = config.self_exclusion_arc_factor * config.min_line_spacing_px;
 
     for (cx, cy) in seeds_compc {
-        let Some(seed) = sample_point_state(&grid, &field, &config, cx, cy) else {
-            continue;
-        };
-        if seed.disp_x < vx0 || seed.disp_x > vx1 || seed.disp_y < vy0 || seed.disp_y > vy1 {
-            continue;
-        }
-        if !explicit_seeds && field.is_cell_visited(seed.ix, seed.iy) {
-            continue;
-        }
-
         let curve_id = (result.curve_offsets.len() - 1) as u32;
-        if let Some(ref lh) = line_hash {
-            if lh.point_collides(
-                seed.disp_x,
-                seed.disp_y,
-                curve_id,
-                0,
-                0.0,
-                self_excl,
-                self_excl_arc,
-                &[],
-            ) {
+        let seed = if explicit_seeds {
+            let Some(seed) = sample_point_state(&grid, &field, &config, cx, cy) else {
+                continue;
+            };
+            if seed.disp_x < vx0 || seed.disp_x > vx1 || seed.disp_y < vy0 || seed.disp_y > vy1 {
                 continue;
             }
-        }
+            if let Some(ref lh) = line_hash {
+                if lh.point_collides(
+                    seed.disp_x,
+                    seed.disp_y,
+                    curve_id,
+                    0,
+                    0.0,
+                    self_excl,
+                    self_excl_arc,
+                    &[],
+                ) {
+                    continue;
+                }
+            }
+            seed
+        } else {
+            let ix = (cx.floor() as usize).min(field.cell_nx - 1);
+            let iy = (cy.floor() as usize).min(field.cell_ny - 1);
+            if field.is_cell_visited(ix, iy) {
+                continue;
+            }
+            let Some((dx, dy)) = grid.compc_to_display(cx, cy) else {
+                continue;
+            };
+            if dx < vx0 || dx > vx1 || dy < vy0 || dy > vy1 {
+                continue;
+            }
+            if let Some(ref lh) = line_hash {
+                if lh.point_collides_within(
+                    dx,
+                    dy,
+                    config.seed_spacing_factor * config.min_line_spacing_px,
+                ) {
+                    continue;
+                }
+            }
+            let Some(seed) = sample_point_state(&grid, &field, &config, cx, cy) else {
+                continue;
+            };
+            seed
+        };
 
         pending_self.clear();
         if line_hash.is_some() {
@@ -1119,7 +1187,12 @@ pub fn trace_ncl_streamlines(
         for win in poly.windows(2) {
             arc_len += fast_hypot(win[1].disp_x - win[0].disp_x, win[1].disp_y - win[0].disp_y);
         }
-        if !arc_len.is_finite() || arc_len <= MIN_CURVE_LEN_PX {
+        let min_curve_len = if !explicit_seeds && use_crossover {
+            (config.min_curve_length_factor * config.min_line_spacing_px).max(MIN_CURVE_LEN_PX)
+        } else {
+            MIN_CURVE_LEN_PX
+        };
+        if !arc_len.is_finite() || arc_len <= min_curve_len {
             continue;
         }
 

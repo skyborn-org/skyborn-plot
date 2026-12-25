@@ -1319,7 +1319,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
                 verts_disp = ax_f.transData.transform(pth.vertices[:3])
                 base_mid = 0.5 * (verts_disp[1] + verts_disp[2])
                 edge_px.append(float(np.hypot(*(verts_disp[0] - base_mid))))
-            assert float(np.median(edge_px)) >= 0.009 * vp_w
+            assert float(np.median(edge_px)) >= 0.0045 * vp_w
         finally:
             plt.close(fig_f)
 
@@ -1656,18 +1656,34 @@ class TestSizingSelfExclusionAndPyO3Parity:
         try:
             # min_distance > 0 thins seeds
             st_md0 = streamline(
-                axes[0, 0], x, y, u, v, min_distance=0.0, line_start_stride=1
+                axes[0, 0],
+                x,
+                y,
+                u,
+                v,
+                min_distance=0.0,
+                line_start_stride=1,
+                arrowstyle="-|>",
             )
-            st_md = streamline(axes[0, 1], x, y, u, v, min_distance=0.08)
+            st_md = streamline(
+                axes[0, 1], x, y, u, v, min_distance=0.25, arrowstyle="-|>"
+            )
             assert (
                 len(st_md0.lines.get_segments())
-                >= len(st_md.lines.get_segments())
+                > len(st_md.lines.get_segments())
                 > 0
             )
 
             # line_start_stride=1 vs 4 when min_distance=0.0
             st_s4 = streamline(
-                axes[0, 2], x, y, u, v, min_distance=0.0, line_start_stride=4
+                axes[0, 2],
+                x,
+                y,
+                u,
+                v,
+                min_distance=0.0,
+                line_start_stride=4,
+                arrowstyle="-|>",
             )
             assert (
                 len(st_md0.lines.get_segments())
@@ -1879,3 +1895,118 @@ class TestSizingSelfExclusionAndPyO3Parity:
                     )
                 finally:
                     plt.close(fig)
+
+    def test_ncl_default_aesthetics_dense_platecarree_and_seamless_robinson(self):
+        """Verify NCL default foreground color, 0.85 pt linewidth, dense vortices, and stub-free Robinson."""
+        import matplotlib.colors as mcolors
+
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        # 1. Default NCL foreground color (text.color) and 0.65 pt linewidth
+        x = np.linspace(0.0, 20.0, 33)
+        y = np.linspace(0.0, 10.0, 21)
+        u = np.full((21, 33), 4.0)
+        v = np.full((21, 33), 1.5)
+        fig0, ax0 = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            with plt.rc_context({"text.color": "#112233"}):
+                st0 = streamline(ax0, x, y, u, v)
+                fig0.canvas.draw()
+                assert np.allclose(st0.lines.get_linewidth(), 0.65)
+                edge_rgba = st0.lines.get_edgecolor()
+                assert np.allclose(edge_rgba[0], mcolors.to_rgba("#112233"))
+        finally:
+            plt.close(fig0)
+
+        # 2. Global 64x128 multi-vortex PlateCarree with pure defaults -> NCL density & zero stubs
+        lon = np.linspace(0.0, 357.5, 128)
+        lat = np.linspace(-88.0, 88.0, 64)
+        lon2d, lat2d = np.meshgrid(np.deg2rad(lon), np.deg2rad(lat), indexing="xy")
+        psi = np.sin(3.0 * lon2d) * np.cos(2.0 * lat2d) + 0.5 * np.cos(
+            lon2d - 0.7
+        ) * np.sin(4.0 * lat2d)
+        u_vortex = 10.0 * np.cos(lat2d) - 12.0 * np.gradient(psi, axis=0) * 15.0
+        v_vortex = 12.0 * np.gradient(psi, axis=1) * 15.0
+
+        fig1 = plt.figure(figsize=(10, 5), dpi=120)
+        ax1 = fig1.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+        ax1.set_global()
+        try:
+            st1 = streamline(
+                ax1,
+                lon,
+                lat,
+                u_vortex,
+                v_vortex,
+                transform=ccrs.PlateCarree(),
+                cyclic=True,
+            )
+            fig1.canvas.draw()
+            segs1 = st1.lines.get_segments()
+            shafts1 = [
+                ax1.transData.transform(np.asarray(s, dtype=float))
+                for s in segs1
+                if len(s) != 3
+            ]
+            heads1 = [s for s in segs1 if len(s) == 3]
+            assert len(shafts1) >= 30, f"Expected >= 30 streamlines, got {len(shafts1)}"
+            assert len(heads1) >= 60, f"Expected >= 60 arrowheads, got {len(heads1)}"
+
+            min_spacing_px = 0.0045 * float(ax1.bbox.width)
+            for s in shafts1:
+                arc = float(np.sum(np.hypot(np.diff(s[:, 0]), np.diff(s[:, 1]))))
+                assert arc > min_spacing_px, (
+                    f"Short stub slipped through filter: {arc:.2f} <= {min_spacing_px:.2f}"
+                )
+        finally:
+            plt.close(fig1)
+
+        # 3. Robinson cyclic=True produces smooth cross-globe curves without tiny bend stubs
+        lon_r = np.arange(0.0, 360.0, 5.0)
+        lat_r = np.linspace(-90.0, 90.0, 37)
+        lon2r, lat2r = np.meshgrid(lon_r, lat_r, indexing="xy")
+        u_r = 12.0 * np.cos(np.deg2rad(lat2r)) + 2.0
+        v_r = 4.0 * np.sin(np.deg2rad(2.0 * lon2r))
+
+        fig2 = plt.figure(figsize=(8, 4.5), dpi=120)
+        ax2 = fig2.add_subplot(1, 1, 1, projection=ccrs.Robinson())
+        ax2.set_global()
+        try:
+            st2 = streamline(
+                ax2,
+                lon_r,
+                lat_r,
+                u_r,
+                v_r,
+                transform=ccrs.PlateCarree(),
+                cyclic=True,
+                color="k",
+            )
+            fig2.canvas.draw()
+            shafts2 = [
+                ax2.transData.transform(np.asarray(s, dtype=float))
+                for s in st2.lines.get_segments()
+                if len(s) != 3
+            ]
+            assert len(shafts2) >= 12
+            min_spacing_r = float(ax2.bbox.width) * 0.0045
+            for s in shafts2:
+                arc = float(np.sum(np.hypot(np.diff(s[:, 0]), np.diff(s[:, 1]))))
+                assert arc > min_spacing_r, f"Robinson short stub: arc={arc:.2f} px"
+        finally:
+            plt.close(fig2)
+
+        # 4. Adaptive line_start_stride=None vs explicit stride=4 across figure resize
+        fig3, (ax_auto, ax_exp) = plt.subplots(1, 2, figsize=(10, 4), dpi=100)
+        try:
+            st_auto = streamline(ax_auto, x, y, u, v, line_start_stride=None)
+            st_exp = streamline(ax_exp, x, y, u, v, line_start_stride=4)
+            fig3.canvas.draw()
+            auto_count = len([s for s in st_auto.lines.get_segments() if len(s) != 3])
+            exp_count = len([s for s in st_exp.lines.get_segments() if len(s) != 3])
+            assert auto_count >= exp_count > 0
+            fig3.set_size_inches(12, 5)
+            fig3.canvas.draw()
+            assert len(st_auto.lines.get_segments()) > 0
+        finally:
+            plt.close(fig3)

@@ -182,6 +182,15 @@ pub struct StreamlineConfig {
     pub integration_direction: IntegrationDirection,
     /// Polar latitude stop limit in degrees when `geographic_cos_lat` is true.
     pub polar_lat_limit_deg: f64,
+    /// Minimum display separation multiplier (`seed_spacing_factor * min_line_spacing_px`) required
+    /// around existing curves before accepting an automatic grid seed (`>= 1.0`).
+    pub seed_spacing_factor: f64,
+    /// Minimum polyline display arc length (`min_curve_length_factor * min_line_spacing_px`) required
+    /// to retain an auto-seeded streamline (`>= 0.0`), preventing short bend stubs.
+    pub min_curve_length_factor: f64,
+    /// Minimum display-space cross-line separation multiplier (`arrow_cross_sep_factor * arrow_length_px`)
+    /// between arrowheads on distinct streamlines in stride mode (`>= 0.0`).
+    pub arrow_cross_sep_factor: f64,
     /// Minimum display separation factor (`min_arrow_sep_factor * arrow_length_px`) in stride arrow mode.
     pub min_arrow_sep_factor: f64,
     /// Minimum normalized interpolated `duv = du^2 + dv^2` slowdown floor before stopping.
@@ -229,7 +238,10 @@ impl Default for StreamlineConfig {
             max_magnitude: None,
             integration_direction: IntegrationDirection::Both,
             polar_lat_limit_deg: 89.9,
-            min_arrow_sep_factor: 5.5,
+            seed_spacing_factor: 2.0,
+            min_curve_length_factor: 2.0,
+            arrow_cross_sep_factor: 2.4,
+            min_arrow_sep_factor: 5.0,
             min_duv_cutoff: 1e-12,
             max_steps_per_direction: 4096,
             inverse_max_iters: 12,
@@ -328,6 +340,21 @@ impl StreamlineConfig {
         {
             return Err(NclStreamError::new(
                 "polar_lat_limit_deg must be finite and in (0, 90]",
+            ));
+        }
+        if !self.seed_spacing_factor.is_finite() || self.seed_spacing_factor < 1.0 {
+            return Err(NclStreamError::new(
+                "seed_spacing_factor must be finite and >= 1.0",
+            ));
+        }
+        if !self.min_curve_length_factor.is_finite() || self.min_curve_length_factor < 0.0 {
+            return Err(NclStreamError::new(
+                "min_curve_length_factor must be finite and >= 0.0",
+            ));
+        }
+        if !self.arrow_cross_sep_factor.is_finite() || self.arrow_cross_sep_factor < 0.0 {
+            return Err(NclStreamError::new(
+                "arrow_cross_sep_factor must be finite and >= 0.0",
             ));
         }
         if !self.min_arrow_sep_factor.is_finite() || self.min_arrow_sep_factor < 0.0 {

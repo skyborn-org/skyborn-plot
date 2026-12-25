@@ -70,7 +70,7 @@ def _streamline_from_dataset(
     min_arrow_spacing: float | None = None,
     arrow_length: float | None = None,
     arrow_half_angle_rad: float = 0.5,
-    line_start_stride: int = 2,
+    line_start_stride: int | None = None,
     arrow_stride: int = 2,
     min_step_factor: float = 2.0,
     length_check_count: int = 35,
@@ -143,7 +143,7 @@ def _streamline_from_arrays(
     min_arrow_spacing: float | None = None,
     arrow_length: float | None = None,
     arrow_half_angle_rad: float = 0.5,
-    line_start_stride: int = 2,
+    line_start_stride: int | None = None,
     arrow_stride: int = 2,
     min_step_factor: float = 2.0,
     length_check_count: int = 35,
@@ -253,8 +253,10 @@ def streamline(*args: Any, **kwargs: Any) -> StreamlinePlotSet:
         ``arrowsize`` with ``stutil.f`` linewidth compensation.
     arrow_half_angle_rad : float, default: 0.5
         Half-angle of arrowhead barbs in radians.
-    line_start_stride : int, default: 2
-        Grid-cell stride for candidate seeding when ``min_distance`` is ``None``.
+    line_start_stride : int, optional
+        Grid-cell stride for candidate seeding when ``min_distance`` is
+        ``None``. When ``None``, adapts automatically to the grid-to-viewport
+        spacing ratio.
     arrow_stride : int, default: 2
         Grid-cell transition stride for arrowhead placement when
         ``min_arrow_spacing`` is ``None``.

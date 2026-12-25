@@ -75,6 +75,18 @@ fn config_validation_rejects_invalid_bounds() {
     bad.line_start_stride = 0;
     assert!(bad.validate().is_err());
 
+    bad = base;
+    bad.seed_spacing_factor = 0.9;
+    assert!(bad.validate().is_err());
+
+    bad = base;
+    bad.min_curve_length_factor = -0.1;
+    assert!(bad.validate().is_err());
+
+    bad = base;
+    bad.arrow_cross_sep_factor = -0.1;
+    assert!(bad.validate().is_err());
+
     assert!(InterpolationMode::parse("bessel").is_ok());
     assert!(InterpolationMode::parse("linear").is_ok());
     assert!(InterpolationMode::parse("cubic").is_err());
@@ -632,7 +644,7 @@ fn crossover_check_count_and_anisotropic_arrow_spacing() {
     let v = vec![0.0; n];
 
     // Pure horizontal flow along anisotropic 49x17 grid with arrow_stride=2:
-    // default min_arrow_sep_factor=5.5 prevents horizontal boundary clumping.
+    // default min_arrow_sep_factor=5.0 prevents horizontal boundary clumping.
     let res = trace_ncl_streamlines(
         &u,
         &v,
@@ -658,7 +670,7 @@ fn crossover_check_count_and_anisotropic_arrow_spacing() {
         for j in (i + 1)..n_arrows {
             let d = (res.arrow_disp[i * 4] - res.arrow_disp[j * 4])
                 .hypot(res.arrow_disp[i * 4 + 1] - res.arrow_disp[j * 4 + 1]);
-            assert!(d >= 0.7 * 5.5 * 8.0 - 1e-6, "arrows clumped: d={d}");
+            assert!(d >= 5.0 * 8.0 - 1e-6, "arrows clumped: d={d}");
         }
     }
 
@@ -728,6 +740,85 @@ fn crossover_check_count_and_anisotropic_arrow_spacing() {
             assert!(
                 d >= 20.0 - 1e-6,
                 "crossover_check_count=4 allowed crossing: d={d}"
+            );
+        }
+    }
+}
+
+#[test]
+fn seed_hysteresis_stub_filter_and_parallel_arrow_placement() {
+    // 25x25 uniform channel flow with tight streamline spacing (6 px) and 6 px arrows:
+    // verify seed_spacing_factor + min_curve_length_factor prevent short stubs while
+    // arrow_cross_sep_factor allows arrowheads on neighboring parallel curves without clumping.
+    let nx = 25usize;
+    let ny = 25usize;
+    let gx: Vec<f64> = (0..nx).map(|i| i as f64).collect();
+    let gy: Vec<f64> = (0..ny).map(|j| j as f64).collect();
+    let disp = build_rectilinear_display_grid(&gx, &gy, [0.0, 0.0, 300.0, 200.0], false, false);
+    let valid = vec![true; (nx - 1) * (ny - 1)];
+    let mut u = Vec::with_capacity(nx * ny);
+    let mut v = Vec::with_capacity(nx * ny);
+    for &yv in &gy {
+        for &xv in &gx {
+            let x = xv / 24.0;
+            let y = (yv - 12.0) / 12.0;
+            u.push(4.0);
+            v.push(1.2 * (x * std::f64::consts::PI).sin() * y.cos());
+        }
+    }
+
+    let min_line_spacing_px = 6.0;
+    let arrow_length_px = 6.0;
+    let config = StreamlineConfig {
+        step_px: 2.0,
+        min_line_spacing_px,
+        arrow_length_px,
+        line_start_stride: 1,
+        arrow_stride: 2,
+        seed_spacing_factor: 1.5,
+        min_curve_length_factor: 1.5,
+        arrow_cross_sep_factor: 2.2,
+        min_arrow_sep_factor: 4.0,
+        ..StreamlineConfig::default()
+    };
+    let res = trace_ncl_streamlines(
+        &u, &v, &gx, &gy, &disp, &valid, 0.0, 0.0, 300.0, 200.0, None, config,
+    )
+    .unwrap();
+
+    let n_curves = res.curve_offsets.len() - 1;
+    assert!(
+        n_curves >= 10,
+        "expected dense parallel streamlines, got {n_curves}"
+    );
+    let min_expected_len = config.min_curve_length_factor * min_line_spacing_px;
+    for c in 0..n_curves {
+        let s = res.curve_offsets[c];
+        let e = res.curve_offsets[c + 1];
+        let mut arc = 0.0;
+        for idx in (s + 1)..e {
+            arc += (res.display_points[idx * 2] - res.display_points[(idx - 1) * 2])
+                .hypot(res.display_points[idx * 2 + 1] - res.display_points[(idx - 1) * 2 + 1]);
+        }
+        assert!(
+            arc > min_expected_len,
+            "curve {c} is an unfiltered short stub: arc={arc:.2}"
+        );
+    }
+
+    let n_arrows = res.arrow_curve_idx.len();
+    assert!(
+        n_arrows >= 20,
+        "expected rich arrowheads across parallel curves, got {n_arrows}"
+    );
+    let min_arrow_dist = config.arrow_cross_sep_factor * arrow_length_px;
+    for i in 0..n_arrows {
+        for j in (i + 1)..n_arrows {
+            let d = (res.arrow_disp[i * 4] - res.arrow_disp[j * 4])
+                .hypot(res.arrow_disp[i * 4 + 1] - res.arrow_disp[j * 4 + 1]);
+            assert!(
+                d >= min_arrow_dist - 1e-6,
+                "arrowheads violated cross separation: d={d:.2} < {min_arrow_dist:.2}"
             );
         }
     }
