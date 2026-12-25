@@ -5,13 +5,19 @@ from __future__ import annotations
 import numpy as np
 
 
-def _display_points_to_data(transform, display_points, inverse_transform=None):
+def _display_points_to_data(
+    transform,
+    display_points,
+    inverse_transform=None,
+    *,
+    allow_partial: bool = False,
+):
     display_points = np.asarray(display_points, dtype=float)
     if display_points.ndim == 1:
         display_points = display_points[np.newaxis, :]
     if display_points.ndim != 2 or display_points.shape[1] != 2:
         return None
-    if not np.all(np.isfinite(display_points)):
+    if not allow_partial and not np.all(np.isfinite(display_points)):
         return None
 
     try:
@@ -21,9 +27,10 @@ def _display_points_to_data(transform, display_points, inverse_transform=None):
         data_points = inverse.transform(display_points)
     except Exception:
         return None
-    if not np.all(np.isfinite(data_points)):
+    data_points = np.asarray(data_points, dtype=float)
+    if not allow_partial and not np.all(np.isfinite(data_points)):
         return None
-    return np.asarray(data_points, dtype=float)
+    return data_points
 
 
 def _display_to_data(transform, display_point, inverse_transform=None):

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from .._shared.coords import _filled_scalar_field_array
+from .._shared.coords import (
+    _coerce_matching_plot_field,
+    _filled_scalar_field_array,
+)
 
 
 def _normalize_regrid_shape(regrid_shape):
@@ -16,11 +19,23 @@ def _normalize_regrid_shape(regrid_shape):
 
 
 def _normalize_density_pair(density):
+    if density is None or isinstance(density, (bool, np.bool_)):
+        raise ValueError(f"density must be positive and finite, got {density!r}")
+    raw = np.asarray(density)
+    if raw.dtype == np.bool_:
+        raise ValueError(f"density must be positive and finite, got {density!r}")
+    if raw.dtype == object and any(
+        item is None or isinstance(item, (bool, np.bool_)) for item in raw.flat
+    ):
+        raise ValueError(f"density must be positive and finite, got {density!r}")
     try:
-        density_pair = np.broadcast_to(np.asarray(density, dtype=float), 2)
-    except ValueError as err:
+        density_pair = np.broadcast_to(np.asarray(raw, dtype=float), 2)
+    except (TypeError, ValueError) as err:
         raise ValueError("density must be a scalar or a length-2 sequence") from err
-    return float(density_pair[0]), float(density_pair[1])
+    dx, dy = float(density_pair[0]), float(density_pair[1])
+    if not (np.isfinite(dx) and np.isfinite(dy)) or dx <= 0.0 or dy <= 0.0:
+        raise ValueError(f"density must be positive and finite, got {density!r}")
+    return dx, dy
 
 
 def _is_curvilinear_grid(x, y):
@@ -178,12 +193,7 @@ def _rcm2rgrid_fields(lat2d, lon2d, fields, lat1d, lon1d):
 
 
 def _maybe_as_scalar_field(value, expected_shape):
-    if value is None or isinstance(value, str) or np.isscalar(value):
-        return None
-    array = np.asarray(value)
-    if array.shape != expected_shape:
-        return None
-    return _filled_scalar_field_array(array)
+    return _coerce_matching_plot_field(value, expected_shape)[0]
 
 
 def _regrid_curvilinear_vectors(
@@ -270,6 +280,25 @@ def _has_cyclic_longitude_endpoint(x, period=360.0):
     return np.isfinite(span) and abs(span - float(period)) <= tolerance
 
 
+def _resolve_cyclic_x_axis(x, cyclic_x: bool) -> tuple[bool, float]:
+    """Resolve ``(is_closed_endpoint, period_x)`` for degree, radian, or generic cyclic x."""
+    x_arr = np.asarray(x, dtype=float)
+    if not cyclic_x or x_arr.size < 2:
+        return False, 360.0
+    if _has_cyclic_longitude_endpoint(x_arr, period=360.0):
+        return True, float(x_arr[-1] - x_arr[0])
+    if _has_cyclic_longitude_endpoint(x_arr, period=2.0 * np.pi):
+        return True, float(x_arr[-1] - x_arr[0])
+    diffs = np.diff(x_arr)
+    step_est = float(np.nanmedian(diffs))
+    span = float(x_arr[-1] - x_arr[0]) + step_est
+    if abs(span - 360.0) <= max(abs(step_est) * 1.5, 5.0):
+        return False, 360.0
+    if abs(span - 2.0 * np.pi) <= max(1e-5, abs(step_est) * 1e-3):
+        return False, float(2.0 * np.pi)
+    return False, max(span, 1e-12)
+
+
 def _append_cyclic_column(x, field, period=360.0):
     x = np.asarray(x, dtype=float)
     field = np.asarray(field, dtype=float)
@@ -278,19 +307,62 @@ def _append_cyclic_column(x, field, period=360.0):
     return x_cyclic, field_cyclic
 
 
-def _wrap_periodic_grid_queries(x_query, x_1d, period=360.0):
+def _extend_open_cyclic_fields(
+    x_coords,
+    period_x: float,
+    *fields,
+    dtype=float,
+) -> tuple[np.ndarray, list[np.ndarray | None]]:
+    """Append one periodic endpoint column to *x_coords* and each non-None 2D field."""
+    x_base = np.asarray(x_coords, dtype=dtype)
+    x_ext = np.ascontiguousarray(
+        np.concatenate([x_base, [float(x_base[0]) + float(period_x)]]),
+        dtype=dtype,
+    )
+    ext_fields: list[np.ndarray | None] = []
+    for field in fields:
+        if field is None:
+            ext_fields.append(None)
+        else:
+            _, field_ext = _append_cyclic_column(x_base, field, period=period_x)
+            ext_fields.append(np.ascontiguousarray(field_ext, dtype=dtype))
+    return x_ext, ext_fields
+
+
+def _wrap_periodic_grid_queries(
+    x_query,
+    x_1d,
+    period=360.0,
+    *,
+    is_geographic: bool = False,
+):
     x_query = np.asarray(x_query, dtype=float)
     x_1d = np.asarray(x_1d, dtype=float)
     if len(x_1d) < 2:
         return x_query
 
     has_cyclic_endpoint = _has_cyclic_longitude_endpoint(x_1d, period=period)
-    if not has_cyclic_endpoint and not _grid_spans_full_longitude(x_1d):
+    spans_full = _grid_spans_full_longitude(x_1d)
+    if not has_cyclic_endpoint and not spans_full and not is_geographic:
         return x_query
 
+    period_f = float(period)
     x_min = float(x_1d[0])
     x_max = float(x_1d[-1])
-    wrapped = ((x_query - x_min) % float(period)) + x_min
+    tol = max(1e-9, abs(x_max - x_min) * 1e-12)
+    wrapped = ((x_query - x_min) % period_f) + x_min
+    wrapped = np.where(
+        np.abs(wrapped - (x_min + period_f)) <= tol,
+        x_min,
+        wrapped,
+    )
     if not has_cyclic_endpoint:
-        wrapped = np.where(wrapped > x_max, wrapped - float(period), wrapped)
+        if spans_full:
+            wrapped = np.where(wrapped > x_max, wrapped - period_f, wrapped)
+        else:
+            wrapped = np.where(
+                (wrapped > x_max) & (wrapped <= x_max + tol),
+                x_max,
+                wrapped,
+            )
     return wrapped

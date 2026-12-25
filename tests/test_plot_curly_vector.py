@@ -2419,3 +2419,310 @@ class TestVectorAdapterAndKeyBugRegressions:
                 assert max_gap < 1e-6, f"Detached curly_vector tip: {max_gap:.6g} px"
             finally:
                 plt.close(fig)
+
+    def test_masked_array_helpers_preserve_masks_without_fill_value_leak(self):
+        from skybornplot._adapters.dataset_vector import _prepare_dataset_style_field
+        from skybornplot._core.native import _as_f64, _native_field_array
+        from skybornplot._shared.coords import _coerce_matching_plot_field
+
+        mask = np.array([[False, True], [False, False]])
+        f64_raw = np.array([[1.0, 1e20], [3.0, 4.0]], dtype=np.float64)
+        f64_ma = np.ma.masked_array(f64_raw, mask=mask, fill_value=1e20)
+        i64_raw = np.array([[1, 999999], [3, 4]], dtype=np.int64)
+        i64_ma = np.ma.masked_array(i64_raw, mask=mask, fill_value=999999)
+
+        coerced, is_field = _coerce_matching_plot_field(f64_ma, (2, 2))
+        assert is_field is True
+        assert np.isnan(coerced[0, 1])
+        assert coerced[0, 0] == pytest.approx(1.0)
+
+        maybe = _maybe_as_scalar_field(i64_ma, (2, 2))
+        assert maybe is not None
+        assert np.isnan(maybe[0, 1])
+        assert maybe[1, 1] == pytest.approx(4.0)
+
+        ds_field = _prepare_dataset_style_field(
+            f64_ma,
+            isel=None,
+            expected_shape=(2, 2),
+            vector_dims=("y", "x"),
+            x_descending=False,
+            y_descending=False,
+            role="color",
+        )
+        assert np.isnan(ds_field[0, 1])
+
+        for fn in (_as_f64, _native_field_array):
+            out_f = fn(f64_ma)
+            out_i = fn(i64_ma)
+            assert np.isnan(out_f[0, 1])
+            assert np.isnan(out_i[0, 1])
+            assert out_i.dtype == np.float64
+
+    def test_regional_geographic_wrap_and_curvilinear_plate_carree_unwrap(self):
+        ccrs = pytest.importorskip("cartopy.crs")
+        from skybornplot._adapters.curly_vector_entry import (
+            _prepare_curly_vector_dataset_inputs_impl,
+        )
+
+        # 1. Regional [230..320] geographic query wrapping
+        x_reg = np.linspace(230.0, 320.0, 10)
+        wrapped = _wrap_periodic_grid_queries(
+            np.array([-130.0, -85.0, -40.0, 50.0]), x_reg, is_geographic=True
+        )
+        np.testing.assert_allclose(wrapped[:3], np.array([230.0, 275.0, 320.0]))
+        assert wrapped[3] > 320.0
+
+        # 2. PlateCarree transform passes unwrap_longitudes=True to curvilinear regridder
+        captured_kwargs = {}
+
+        def _fake_curv(x, y, u, v, *scalars, **kwargs):
+            captured_kwargs.update(kwargs)
+            return (
+                np.array([170.0, 180.0, 190.0]),
+                np.array([10.0, 20.0]),
+                np.ones((2, 3)),
+                np.ones((2, 3)),
+            )
+
+        fig = plt.figure(figsize=(4, 3))
+        ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+        try:
+            _prepare_curly_vector_dataset_inputs_impl(
+                ax=ax,
+                x=np.array([[170.0, 175.0, -179.0], [170.5, 175.5, -178.5]]),
+                y=np.array([[10.0, 10.2, 10.4], [20.0, 20.2, 20.4]]),
+                u=np.ones((2, 3)),
+                v=np.ones((2, 3)),
+                transform=ccrs.PlateCarree(),
+                regrid_shape=None,
+                curvilinear_regrid_shape=(3, 2),
+                target_extent=None,
+                color=None,
+                linewidth=None,
+                density=1.0,
+                regrid_curvilinear_vectors_fn=_fake_curv,
+            )
+            assert captured_kwargs.get("unwrap_longitudes") is True
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_mercator_cos_lat_and_polar_axes_and_live_head_sync(self):
+        ccrs = pytest.importorskip("cartopy.crs")
+        import matplotlib.colors as mcolors
+
+        from skybornplot._core.vector_engine import Grid, _sample_local_vector_state
+
+        # 1. Python fallback _sample_local_vector_state geographic_cos_lat scaling
+        grid = Grid(np.linspace(-20.0, 20.0, 5), np.linspace(50.0, 70.0, 5))
+        u_g = np.full((5, 5), 10.0)
+        v_g = np.full((5, 5), 10.0)
+        identity = Affine2D()
+        state = _sample_local_vector_state(
+            grid,
+            u_g,
+            v_g,
+            identity,
+            np.array([0.0, 60.0]),
+            sample_grid_field_fn=lambda g, f, xd, yd: 10.0,
+            local_display_jacobian_fn=lambda t, p, g: np.eye(2),
+            geographic_cos_lat=True,
+        )
+        assert state is not None
+        direction = state[2]
+        assert direction[0] / direction[1] == pytest.approx(2.0, rel=1e-6)
+        assert state[3] == pytest.approx(np.hypot(10.0, 10.0))
+
+        # 2. Mercator curly_vector direct & regrid_shape=20 conformal ~45 deg NE at 60N
+        lon = np.linspace(-30.0, 30.0, 25)
+        lat = np.linspace(45.0, 75.0, 19)
+        u = np.full((len(lat), len(lon)), 10.0)
+        v = np.full((len(lat), len(lon)), 10.0)
+        for regrid in (None, 20):
+            fig_m = plt.figure(figsize=(5, 5), dpi=100)
+            ax_m = fig_m.add_subplot(1, 1, 1, projection=ccrs.Mercator())
+            ax_m.set_extent([-25.0, 25.0, 50.0, 70.0], crs=ccrs.PlateCarree())
+            try:
+                cv = curly_vector(
+                    ax_m,
+                    lon,
+                    lat,
+                    u,
+                    v,
+                    transform=ccrs.PlateCarree(),
+                    regrid_shape=regrid,
+                    start_points=np.array([[0.0, 60.0]]),
+                    anchor="tail",
+                    ref_length=0.15,
+                    arrowstyle="-|>",
+                )
+                fig_m.canvas.draw()
+                shaft = ax_m.transData.transform(cv.lines.get_segments()[0])
+                delta = shaft[-1] - shaft[0]
+                angle = float(np.degrees(np.arctan2(delta[1], delta[0])))
+                assert angle == pytest.approx(45.0, abs=3.0)
+            finally:
+                plt.close(fig_m)
+
+        # 3. Matplotlib PolarAxes unwraps branch-cut shafts and arrowheads
+        theta = np.linspace(0.0, 2.0 * np.pi, 37)
+        r = np.linspace(0.5, 4.0, 9)
+        fig_p, ax_p = plt.subplots(
+            figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"}
+        )
+        try:
+            cv_p = curly_vector(
+                ax_p,
+                theta,
+                r,
+                np.ones((len(r), len(theta))),
+                np.zeros((len(r), len(theta))),
+                cyclic=True,
+                arrowstyle="-|>",
+            )
+            fig_p.canvas.draw()
+            for seg in cv_p.lines.get_segments():
+                arr = np.asarray(seg, dtype=float)
+                assert np.all(np.abs(np.diff(arr[:, 0])) < np.pi)
+            for path in cv_p.arrows[0].get_paths():
+                verts = np.asarray(path.vertices, dtype=float)
+                assert float(np.ptp(verts[:, 0])) < np.pi
+        finally:
+            plt.close(fig_p)
+
+        # 4. Unscaled norm + live set_cmap/set_clim sync on curly_vector filled heads
+        x = np.linspace(0.0, 10.0, 11)
+        y = np.linspace(0.0, 10.0, 11)
+        xx, _ = np.meshgrid(x, y, indexing="xy")
+        fig_c, ax_c = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            cv_c = curly_vector(
+                ax_c,
+                x,
+                y,
+                np.full((11, 11), 3.0),
+                np.full((11, 11), 1.0),
+                color=1.0 + xx,
+                cmap="viridis",
+                norm=mcolors.Normalize(),
+                arrowstyle="-|>",
+            )
+            fig_c.canvas.draw()
+            fc0 = np.asarray(cv_c.arrows[0].get_facecolor(), dtype=float).copy()
+            cv_c.lines.set_cmap("magma")
+            fc1 = np.asarray(cv_c.arrows[0].get_facecolor(), dtype=float).copy()
+            assert not np.allclose(fc0, fc1)
+        finally:
+            plt.close(fig_c)
+
+    def test_curly_vector_keyword_dispatch_dataarray_dims_validation_minpos_all_nan(
+        self,
+    ):
+        lon = xr.DataArray(np.linspace(0.0, 10.0, 11), dims=("lon",))
+        lat = xr.DataArray(np.linspace(0.0, 10.0, 9), dims=("lat",))
+        u_t = xr.DataArray(np.full((11, 9), 3.0), dims=("lon", "lat"))
+        v_t = xr.DataArray(np.full((11, 9), 1.0), dims=("lon", "lat"))
+        ds = xr.Dataset({"u": u_t, "v": v_t}, coords={"lon": lon, "lat": lat})
+
+        fig, (ax1, ax2, ax3, ax4) = plt.subplots(1, 4, figsize=(14, 4), dpi=100)
+        try:
+            cv1 = curly_vector(ax=ax1, x=lon, y=lat, u=u_t, v=v_t)
+            cv2 = curly_vector(ds=ds, x="lon", y="lat", u="u", v="v", ax=ax2)
+            assert len(cv1.lines.get_segments()) > 0
+            assert len(cv2.lines.get_segments()) > 0
+
+            # Validation rejects Inf/NaN/<=0/bool density and arrowsize with ValueError
+            for bad in (
+                {"density": np.inf},
+                {"density": np.nan},
+                {"density": 0.0},
+                {"density": True},
+                {"arrowsize": None},
+                {"arrowsize": np.nan},
+                {"arrowsize": np.inf},
+                {"arrowsize": -1.0},
+            ):
+                with pytest.raises(ValueError):
+                    curly_vector(
+                        ax3,
+                        np.linspace(0.0, 4.0, 5),
+                        np.linspace(0.0, 4.0, 5),
+                        np.ones((5, 5)),
+                        np.zeros((5, 5)),
+                        **bad,
+                    )
+
+            # Log-scale minpos when y[0] == 0.0
+            y_pos0 = np.array([0.0, 50.0, 100.0, 150.0, 200.0])
+            curly_vector(
+                ax3,
+                np.linspace(0.0, 4.0, 5),
+                y_pos0,
+                np.ones((5, 5)),
+                np.zeros((5, 5)),
+            )
+            assert ax3.dataLim.minposy == pytest.approx(50.0)
+
+            # All-NaN preserves cmap/clim and supports colorbar
+            cv_nan = curly_vector(
+                ax4,
+                np.linspace(0.0, 4.0, 5),
+                np.linspace(0.0, 4.0, 5),
+                np.full((5, 5), np.nan),
+                np.full((5, 5), np.nan),
+                cmap="plasma",
+                vmin=0.0,
+                vmax=5.0,
+            )
+            assert cv_nan.lines.get_cmap().name == "plasma"
+            assert cv_nan.lines.get_clim() == pytest.approx((0.0, 5.0))
+            assert fig.colorbar(cv_nan.lines, ax=ax4) is not None
+        finally:
+            plt.close(fig)
+
+    @patch("skybornplot.vector._regrid_cartopy_vectors")
+    @patch("skybornplot.vector._array_curly_vector")
+    def test_curly_vector_wrappers_forward_regridded_flag(
+        self, mock_array_cv, mock_regrid_cv
+    ):
+        mock_array_cv.return_value = Mock(spec=CurlyVectorPlotSet)
+        x_grid, y_grid = np.meshgrid(np.linspace(-2.0, 2.0, 4), np.linspace(-1.0, 1.0, 3))
+        u_grid = np.ones_like(x_grid)
+        v_grid = np.zeros_like(y_grid)
+        mock_regrid_cv.return_value = (x_grid, y_grid, u_grid, v_grid)
+
+        class DummyCRS:
+            def _as_mpl_transform(self, target_ax):
+                return Mock()
+
+        x = np.linspace(0.0, 3.0, 4)
+        y = np.linspace(0.0, 2.0, 3)
+        u = np.ones((3, 4))
+        v = np.zeros((3, 4))
+        ds = xr.Dataset(
+            {"u": (["y", "x"], u), "v": (["y", "x"], v)},
+            coords={"x": x, "y": y},
+        )
+
+        fig, ax = plt.subplots(figsize=(5, 4))
+        ax.projection = Mock()
+        try:
+            curly_vector(ax, x, y, u, v, transform=DummyCRS())
+            assert mock_array_cv.call_args.kwargs["regridded"] is False
+
+            curly_vector(ax, x, y, u, v, transform=DummyCRS(), regrid_shape=(4, 3))
+            assert mock_array_cv.call_args.kwargs["regridded"] is True
+
+            curly_vector(
+                ds,
+                x="x",
+                y="y",
+                u="u",
+                v="v",
+                ax=ax,
+                transform=DummyCRS(),
+                regrid_shape=(4, 3),
+            )
+            assert mock_array_cv.call_args.kwargs["regridded"] is True
+        finally:
+            plt.close(fig)

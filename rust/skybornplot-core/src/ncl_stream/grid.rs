@@ -3,6 +3,10 @@
 
 use rayon::prelude::*;
 
+use crate::ncl_curly::grid::{
+    compute_seam_baselines, edge_dot_nonpositive, finalize_seam_edge, EdgeChunkStats,
+    SeamBaselines, PARALLEL_CELL_VALID_THRESHOLD,
+};
 use crate::ncl_curly::{clip_display_step_to_viewport, fast_hypot, viewport_contains};
 
 use super::NclStreamError;
@@ -11,6 +15,47 @@ const PARALLEL_SAMPLE_THRESHOLD: usize = 2048;
 const BOUNDARY_EPS: f64 = 1e-11;
 const NEWTON_RESIDUAL_SQ_TIGHT: f64 = 1e-12;
 const JACOBIAN_DET_EPS: f64 = 1e-18;
+
+/// Validated thresholds controlling rectilinear projection-seam detection in
+/// [`compute_rectilinear_display_cell_valid_with_config`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeamDetectionConfig {
+    /// Maximum allowed ratio between a data-step-normalized edge length (`disp_len / data_step`)
+    /// and its adjacent normalized edges before flagging a projection seam (`> 1.0`).
+    pub seam_ratio_limit: f64,
+    /// Minimum fraction of the display span (`(0, 1]`) an edge must traverse before
+    /// ratio-based seam rejection triggers (edge reversals always trigger).
+    pub seam_viewport_frac: f64,
+}
+
+impl Default for SeamDetectionConfig {
+    fn default() -> Self {
+        Self {
+            seam_ratio_limit: 12.0,
+            seam_viewport_frac: 0.15,
+        }
+    }
+}
+
+impl SeamDetectionConfig {
+    /// Validate seam detection parameters.
+    pub fn validate(&self) -> Result<(), NclStreamError> {
+        if !self.seam_ratio_limit.is_finite() || self.seam_ratio_limit <= 1.0 {
+            return Err(NclStreamError::new(
+                "seam_ratio_limit must be finite and > 1.0",
+            ));
+        }
+        if !self.seam_viewport_frac.is_finite()
+            || self.seam_viewport_frac <= 0.0
+            || self.seam_viewport_frac > 1.0
+        {
+            return Err(NclStreamError::new(
+                "seam_viewport_frac must be finite and in (0, 1]",
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Periodic x-axis descriptor shared between grid mapping and rectilinear scalar sampling.
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +111,16 @@ impl CyclicAxisSpec {
         })
     }
 
+    /// Number of horizontal cells (`nx` for an open periodic wrap axis, `nx - 1` otherwise).
+    #[inline]
+    pub(crate) fn cell_nx(&self, nx: usize) -> usize {
+        if self.cyclic_x && self.has_open_wrap_cell {
+            nx
+        } else {
+            nx.saturating_sub(1)
+        }
+    }
+
     /// Map data `x` into continuous computational index `cx`.
     #[inline]
     pub(crate) fn data_to_compc(&self, x_coords: &[f64], x: f64) -> Option<f64> {
@@ -99,6 +154,19 @@ impl CyclicAxisSpec {
         }
         let ix = (cx.floor() as usize).min(nx - 2);
         Some((ix, ix + 1, cx - ix as f64))
+    }
+}
+
+/// Return the expected horizontal cell count (`nx` for open periodic axes, `nx - 1` otherwise)
+/// derived from [`CyclicAxisSpec::from_coords`].
+pub fn expected_cell_nx(x_coords: &[f64], cyclic_x: bool, period_x: f64) -> usize {
+    let nx = x_coords.len();
+    if nx < 2 || !cyclic_x {
+        return nx.saturating_sub(1);
+    }
+    match CyclicAxisSpec::from_coords(x_coords, true, period_x) {
+        Ok(spec) => spec.cell_nx(nx),
+        Err(_) => nx - 1,
     }
 }
 
@@ -215,20 +283,21 @@ impl<'a> RectilinearDisplayGrid<'a> {
             ));
         }
 
-        let cell_nx = if cyclic_x { nx } else { nx - 1 };
+        let cyclic = CyclicAxisSpec::from_coords(x_coords, cyclic_x, period_x)?;
+        let cell_nx = cyclic.cell_nx(nx);
         let cell_ny = ny - 1;
         let expected_valid = cell_ny
             .checked_mul(cell_nx)
             .ok_or_else(|| NclStreamError::new("cell_valid dimensions overflow"))?;
         if cell_valid.len() != expected_valid {
-            return Err(NclStreamError::new(if cyclic_x {
-                "cell_valid must have shape (ny - 1, nx)"
-            } else {
-                "cell_valid must have shape (ny - 1, nx - 1)"
-            }));
+            return Err(NclStreamError::new(
+                if cyclic.cyclic_x && cyclic.has_open_wrap_cell {
+                    "cell_valid must have shape (ny - 1, nx)"
+                } else {
+                    "cell_valid must have shape (ny - 1, nx - 1)"
+                },
+            ));
         }
-
-        let cyclic = CyclicAxisSpec::from_coords(x_coords, cyclic_x, period_x)?;
 
         Ok(Self {
             x_coords,
@@ -448,7 +517,7 @@ impl<'a> RectilinearDisplayGrid<'a> {
 
             let mut accepted = false;
             let mut alpha = 1.0;
-            for _ in 0..4 {
+            for _ in 0..8 {
                 let cand_cx_raw = cx + alpha * dcx;
                 let cand_cy_raw = cy + alpha * dcy;
                 if let (Some(cand_cx), Some(cand_cy)) = (
@@ -506,16 +575,60 @@ impl<'a> RectilinearDisplayGrid<'a> {
         if !target_dx.is_finite() || !target_dy.is_finite() {
             return None;
         }
-        if let Some((cx, cy, _)) = self.newton_from_seed(
-            target_dx,
-            target_dy,
-            hint_cx,
-            hint_cy,
-            max_iters,
-            newton_max_cell_step,
-            newton_residual_sq_loose,
-        ) {
-            return Some((cx, cy));
+        let mut effective_max_step = newton_max_cell_step;
+        if let (Some(hcx), Some(hcy)) = (self.normalize_cx(hint_cx), self.normalize_cy(hint_cy)) {
+            if let Some(eval) = self.eval_display(hcx, hcy) {
+                let rx = target_dx - eval.disp_x;
+                let ry = target_dy - eval.disp_y;
+                let r_sq = rx * rx + ry * ry;
+                if r_sq.is_finite() && r_sq <= NEWTON_RESIDUAL_SQ_TIGHT {
+                    return Some((hcx, hcy));
+                }
+                let det = eval.j00_c * eval.j11_c - eval.j01_c * eval.j10_c;
+                if det.is_finite() && det.abs() > JACOBIAN_DET_EPS {
+                    let inv_det = 1.0 / det;
+                    let pred_dcx = (eval.j11_c * rx - eval.j01_c * ry) * inv_det;
+                    let pred_dcy = (-eval.j10_c * rx + eval.j00_c * ry) * inv_det;
+                    if pred_dcx.is_finite() && pred_dcy.is_finite() {
+                        let pred_span = pred_dcx.abs().max(pred_dcy.abs());
+                        let grid_bound =
+                            (self.cell_nx.max(self.cell_ny) as f64).max(newton_max_cell_step);
+                        if pred_span > effective_max_step {
+                            effective_max_step = pred_span.min(grid_bound);
+                        }
+                        let pred_cx = if self.cyclic.cyclic_x {
+                            self.normalize_cx(hcx + pred_dcx)
+                        } else {
+                            Some((hcx + pred_dcx).clamp(0.0, (self.nx - 1) as f64))
+                        };
+                        let pred_cy = (hcy + pred_dcy).clamp(0.0, (self.ny - 1) as f64);
+                        if let Some(pcx) = pred_cx {
+                            if let Some((cx, cy, _)) = self.newton_from_seed(
+                                target_dx,
+                                target_dy,
+                                pcx,
+                                pred_cy,
+                                max_iters,
+                                effective_max_step,
+                                newton_residual_sq_loose,
+                            ) {
+                                return Some((cx, cy));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((cx, cy, _)) = self.newton_from_seed(
+                target_dx,
+                target_dy,
+                hcx,
+                hcy,
+                max_iters,
+                effective_max_step,
+                newton_residual_sq_loose,
+            ) {
+                return Some((cx, cy));
+            }
         }
         let hint_ix = (hint_cx.floor() as isize).clamp(0, (self.cell_nx - 1) as isize);
         let hint_iy = (hint_cy.floor() as isize).clamp(0, (self.cell_ny - 1) as isize);
@@ -545,7 +658,7 @@ impl<'a> RectilinearDisplayGrid<'a> {
                     ix_u as f64 + 0.5,
                     iy_u as f64 + 0.5,
                     max_iters,
-                    newton_max_cell_step,
+                    effective_max_step,
                     newton_residual_sq_loose,
                 ) {
                     return Some((cx, cy));
@@ -788,4 +901,561 @@ pub fn sample_rectilinear_field_array(
         }
     }
     Ok(output)
+}
+
+#[inline]
+fn normalized_edge_sq(dx: f64, dy: f64, data_step: f64) -> f64 {
+    let ndx = dx / data_step;
+    let ndy = dy / data_step;
+    ndx * ndx + ndy * ndy
+}
+
+#[inline(always)]
+fn edge_within_viewport_frac(
+    edx: f64,
+    edy: f64,
+    inv_span_x: f64,
+    inv_span_y: f64,
+    seam_viewport_frac_sq: f64,
+) -> bool {
+    let fx = edx * inv_span_x;
+    let fy = edy * inv_span_y;
+    let vp_sq = fx * fx + fy * fy;
+    vp_sq.is_finite() && vp_sq <= seam_viewport_frac_sq
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn update_adj_normalized_edge_stats(
+    display_grid: &[f64],
+    i0_node: usize,
+    i1_node: usize,
+    adj_data_step: f64,
+    dx: f64,
+    dy: f64,
+    has_adj: &mut bool,
+    reversed: &mut bool,
+    max_adj_norm_sq: &mut f64,
+) {
+    let i0 = i0_node * 2;
+    let i1 = i1_node * 2;
+    let adx = display_grid[i1] - display_grid[i0];
+    let ady = display_grid[i1 + 1] - display_grid[i0 + 1];
+    if adx.is_finite() && ady.is_finite() {
+        let adj_norm_sq = normalized_edge_sq(adx, ady, adj_data_step);
+        if adj_norm_sq.is_finite() && adj_norm_sq > 0.0 {
+            *has_adj = true;
+            if edge_dot_nonpositive(dx, dy, adx, ady) {
+                *reversed = true;
+            }
+            if adj_norm_sq > *max_adj_norm_sq {
+                *max_adj_norm_sq = adj_norm_sq;
+            }
+        }
+    }
+}
+
+#[cold]
+#[allow(clippy::too_many_arguments)]
+fn is_horizontal_rectilinear_seam_edge(
+    display_grid: &[f64],
+    nx: usize,
+    iy: usize,
+    ix: usize,
+    dx_steps: &[f64],
+    dx: f64,
+    dy: f64,
+    norm_sq: f64,
+    global_lim_sq: f64,
+    inv_span_x: f64,
+    inv_span_y: f64,
+    has_open_wrap_cell: bool,
+    seam_ratio_limit_sq: f64,
+    seam_viewport_frac_sq: f64,
+) -> bool {
+    if !dx.is_finite() || !dy.is_finite() {
+        return true;
+    }
+    let cell_nx = dx_steps.len();
+    let row_base = iy * nx;
+    let mut has_possible_adj = false;
+    let mut has_adj = false;
+    let mut reversed = false;
+    let mut max_adj_norm_sq = 0.0_f64;
+
+    let is_wrap_edge = has_open_wrap_cell && ix + 1 == cell_nx;
+    if ix > 0 {
+        has_possible_adj = true;
+        let prev_cell = ix - 1;
+        update_adj_normalized_edge_stats(
+            display_grid,
+            row_base + prev_cell,
+            row_base + prev_cell + 1,
+            dx_steps[prev_cell],
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_norm_sq,
+        );
+    }
+    let right_cell = if is_wrap_edge {
+        (nx >= 2).then_some(0)
+    } else {
+        (ix + 1 < nx - 1).then_some(ix + 1)
+    };
+    if let Some(next_cell) = right_cell {
+        has_possible_adj = true;
+        update_adj_normalized_edge_stats(
+            display_grid,
+            row_base + next_cell,
+            row_base + next_cell + 1,
+            dx_steps[next_cell],
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_norm_sq,
+        );
+    }
+
+    finalize_seam_edge(
+        dx,
+        dy,
+        norm_sq,
+        inv_span_x,
+        inv_span_y,
+        has_adj,
+        reversed,
+        max_adj_norm_sq,
+        seam_ratio_limit_sq,
+        seam_viewport_frac_sq,
+        has_possible_adj && norm_sq > global_lim_sq,
+    )
+}
+
+#[cold]
+#[allow(clippy::too_many_arguments)]
+fn is_vertical_rectilinear_seam_edge(
+    display_grid: &[f64],
+    nx: usize,
+    iy: usize,
+    ix: usize,
+    dy_steps: &[f64],
+    dx: f64,
+    dy: f64,
+    norm_sq: f64,
+    global_lim_sq: f64,
+    inv_span_x: f64,
+    inv_span_y: f64,
+    seam_ratio_limit_sq: f64,
+    seam_viewport_frac_sq: f64,
+) -> bool {
+    if !dx.is_finite() || !dy.is_finite() {
+        return true;
+    }
+    let cell_ny = dy_steps.len();
+    let mut has_possible_adj = false;
+    let mut has_adj = false;
+    let mut reversed = false;
+    let mut max_adj_norm_sq = 0.0_f64;
+
+    if iy > 0 {
+        has_possible_adj = true;
+        update_adj_normalized_edge_stats(
+            display_grid,
+            (iy - 1) * nx + ix,
+            iy * nx + ix,
+            dy_steps[iy - 1],
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_norm_sq,
+        );
+    }
+    if iy + 1 < cell_ny {
+        has_possible_adj = true;
+        update_adj_normalized_edge_stats(
+            display_grid,
+            (iy + 1) * nx + ix,
+            (iy + 2) * nx + ix,
+            dy_steps[iy + 1],
+            dx,
+            dy,
+            &mut has_adj,
+            &mut reversed,
+            &mut max_adj_norm_sq,
+        );
+    }
+
+    finalize_seam_edge(
+        dx,
+        dy,
+        norm_sq,
+        inv_span_x,
+        inv_span_y,
+        has_adj,
+        reversed,
+        max_adj_norm_sq,
+        seam_ratio_limit_sq,
+        seam_viewport_frac_sq,
+        has_possible_adj && norm_sq > global_lim_sq,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_rectilinear_edge_chunk(
+    display_grid: &[f64],
+    ny: usize,
+    nx: usize,
+    dx_steps: &[f64],
+    dy_steps: &[f64],
+    y_start: usize,
+    y_end: usize,
+    has_open_wrap_cell: bool,
+) -> EdgeChunkStats {
+    let rows = y_end - y_start;
+    let v_rows = y_end.min(ny - 1).saturating_sub(y_start);
+    let mut h_sq = Vec::with_capacity(rows * dx_steps.len());
+    let mut v_sq = Vec::with_capacity(v_rows * nx);
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for iy in y_start..y_end {
+        let row_offset = iy * nx * 2;
+        let row = &display_grid[row_offset..row_offset + nx * 2];
+        let first_x = row[0];
+        let first_y = row[1];
+        let first_fin = first_x.is_finite() && first_y.is_finite();
+        let mut prev_x = first_x;
+        let mut prev_y = first_y;
+        let mut prev_fin = first_fin;
+        if prev_fin {
+            min_x = min_x.min(prev_x);
+            max_x = max_x.max(prev_x);
+            min_y = min_y.min(prev_y);
+            max_y = max_y.max(prev_y);
+        }
+        for ix in 1..nx {
+            let cx = row[ix * 2];
+            let cy = row[ix * 2 + 1];
+            let cur_fin = cx.is_finite() && cy.is_finite();
+            if cur_fin {
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+                if prev_fin {
+                    let sq = normalized_edge_sq(cx - prev_x, cy - prev_y, dx_steps[ix - 1]);
+                    if sq.is_finite() && sq > 0.0 {
+                        h_sq.push(sq);
+                    }
+                }
+            }
+            prev_x = cx;
+            prev_y = cy;
+            prev_fin = cur_fin;
+        }
+        if has_open_wrap_cell && prev_fin && first_fin {
+            let sq = normalized_edge_sq(first_x - prev_x, first_y - prev_y, dx_steps[nx - 1]);
+            if sq.is_finite() && sq > 0.0 {
+                h_sq.push(sq);
+            }
+        }
+
+        if iy + 1 < ny {
+            let next_offset = (iy + 1) * nx * 2;
+            let next_row = &display_grid[next_offset..next_offset + nx * 2];
+            let dy_step = dy_steps[iy];
+            for ix in 0..nx {
+                let p0x = row[ix * 2];
+                let p0y = row[ix * 2 + 1];
+                let p1x = next_row[ix * 2];
+                let p1y = next_row[ix * 2 + 1];
+                let sq = normalized_edge_sq(p1x - p0x, p1y - p0y, dy_step);
+                if sq.is_finite() && sq > 0.0 {
+                    v_sq.push(sq);
+                }
+            }
+        }
+    }
+
+    EdgeChunkStats {
+        h_sq,
+        v_sq,
+        min_x,
+        max_x,
+        min_y,
+        max_y,
+    }
+}
+
+/// Compute per-cell validity mask `(ny - 1, cell_nx)` for a rectilinear mapped display grid
+/// using default [`SeamDetectionConfig`] thresholds.
+///
+/// Display edge lengths are normalized by their data-axis intervals (`disp_len / data_step`)
+/// before ratio comparisons so legitimate non-uniform coordinate jumps are preserved while
+/// projection seams and folds remain masked. For closed periodic grids (`has_open_wrap_cell ==
+/// false`), `cell_nx = nx - 1`; for open periodic grids, `cell_nx = nx`.
+pub fn compute_rectilinear_display_cell_valid(
+    display_grid: &[f64],
+    x_coords: &[f64],
+    y_coords: &[f64],
+    cyclic_x: bool,
+    period_x: f64,
+) -> Result<Vec<bool>, NclStreamError> {
+    compute_rectilinear_display_cell_valid_with_config(
+        display_grid,
+        x_coords,
+        y_coords,
+        cyclic_x,
+        period_x,
+        SeamDetectionConfig::default(),
+    )
+}
+
+/// Compute per-cell validity mask `(ny - 1, cell_nx)` for a rectilinear mapped display grid
+/// with explicit [`SeamDetectionConfig`] thresholds.
+pub fn compute_rectilinear_display_cell_valid_with_config(
+    display_grid: &[f64],
+    x_coords: &[f64],
+    y_coords: &[f64],
+    cyclic_x: bool,
+    period_x: f64,
+    config: SeamDetectionConfig,
+) -> Result<Vec<bool>, NclStreamError> {
+    config.validate()?;
+    validate_strictly_increasing(x_coords, "x_coords")?;
+    validate_strictly_increasing(y_coords, "y_coords")?;
+    let nx = x_coords.len();
+    let ny = y_coords.len();
+    let expected = ny
+        .checked_mul(nx)
+        .and_then(|n| n.checked_mul(2))
+        .ok_or_else(|| NclStreamError::new("display_grid dimensions overflow"))?;
+    if display_grid.len() != expected {
+        return Err(NclStreamError::new(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
+    }
+
+    let cyclic = CyclicAxisSpec::from_coords(x_coords, cyclic_x, period_x)?;
+    let has_open_wrap_cell = cyclic.cyclic_x && cyclic.has_open_wrap_cell;
+    let cell_nx = cyclic.cell_nx(nx);
+    let cell_ny = ny - 1;
+
+    let mut dx_steps = Vec::with_capacity(cell_nx);
+    for ix in 0..(nx - 1) {
+        dx_steps.push(x_coords[ix + 1] - x_coords[ix]);
+    }
+    if has_open_wrap_cell {
+        dx_steps.push(cyclic.wrap_dx);
+    }
+    let mut dy_steps = Vec::with_capacity(cell_ny);
+    for iy in 0..cell_ny {
+        dy_steps.push(y_coords[iy + 1] - y_coords[iy]);
+    }
+
+    let total_cells = cell_ny
+        .checked_mul(cell_nx)
+        .ok_or_else(|| NclStreamError::new("cell_valid dimensions overflow"))?;
+    let use_parallel = total_cells >= PARALLEL_CELL_VALID_THRESHOLD;
+    let seam_ratio_limit = config.seam_ratio_limit;
+    let seam_ratio_limit_sq = seam_ratio_limit * seam_ratio_limit;
+    let seam_viewport_frac_sq = config.seam_viewport_frac * config.seam_viewport_frac;
+
+    let SeamBaselines {
+        h_lim_sq,
+        v_lim_sq,
+        inv_span_x,
+        inv_span_y,
+    } = compute_seam_baselines(ny, use_parallel, seam_ratio_limit, 0.0, |y_start, y_end| {
+        collect_rectilinear_edge_chunk(
+            display_grid,
+            ny,
+            nx,
+            &dx_steps,
+            &dy_steps,
+            y_start,
+            y_end,
+            has_open_wrap_cell,
+        )
+    });
+
+    let mut cell_valid = vec![false; total_cells];
+
+    let eval_row = |iy: usize, row_out: &mut [bool]| {
+        let top_row = &display_grid[iy * nx * 2..(iy + 1) * nx * 2];
+        let bot_row = &display_grid[(iy + 1) * nx * 2..(iy + 2) * nx * 2];
+        let dy_step = dy_steps[iy];
+
+        let mut p00x = top_row[0];
+        let mut p00y = top_row[1];
+        let mut p10x = bot_row[0];
+        let mut p10y = bot_row[1];
+        let mut left_fin =
+            p00x.is_finite() && p00y.is_finite() && p10x.is_finite() && p10y.is_finite();
+
+        for (ix, out_flag) in row_out.iter_mut().enumerate() {
+            let ix_next = if has_open_wrap_cell && ix + 1 == nx {
+                0
+            } else {
+                ix + 1
+            };
+            let p01x = top_row[ix_next * 2];
+            let p01y = top_row[ix_next * 2 + 1];
+            let p11x = bot_row[ix_next * 2];
+            let p11y = bot_row[ix_next * 2 + 1];
+            let right_fin =
+                p01x.is_finite() && p01y.is_finite() && p11x.is_finite() && p11y.is_finite();
+
+            if left_fin && right_fin {
+                let dx_step = dx_steps[ix];
+                let top_dx = p01x - p00x;
+                let top_dy = p01y - p00y;
+                let bot_dx = p11x - p10x;
+                let bot_dy = p11y - p10y;
+                let left_dx = p10x - p00x;
+                let left_dy = p10y - p00y;
+                let right_dx = p11x - p01x;
+                let right_dy = p11y - p01y;
+
+                let top_norm_sq = normalized_edge_sq(top_dx, top_dy, dx_step);
+                let bot_norm_sq = normalized_edge_sq(bot_dx, bot_dy, dx_step);
+                let left_norm_sq = normalized_edge_sq(left_dx, left_dy, dy_step);
+                let right_norm_sq = normalized_edge_sq(right_dx, right_dy, dy_step);
+
+                let top_fast = top_norm_sq.is_finite()
+                    && top_norm_sq <= h_lim_sq
+                    && edge_within_viewport_frac(
+                        top_dx,
+                        top_dy,
+                        inv_span_x,
+                        inv_span_y,
+                        seam_viewport_frac_sq,
+                    );
+                let bot_fast = bot_norm_sq.is_finite()
+                    && bot_norm_sq <= h_lim_sq
+                    && edge_within_viewport_frac(
+                        bot_dx,
+                        bot_dy,
+                        inv_span_x,
+                        inv_span_y,
+                        seam_viewport_frac_sq,
+                    );
+                let left_fast = left_norm_sq.is_finite()
+                    && left_norm_sq <= v_lim_sq
+                    && edge_within_viewport_frac(
+                        left_dx,
+                        left_dy,
+                        inv_span_x,
+                        inv_span_y,
+                        seam_viewport_frac_sq,
+                    );
+                let right_fast = right_norm_sq.is_finite()
+                    && right_norm_sq <= v_lim_sq
+                    && edge_within_viewport_frac(
+                        right_dx,
+                        right_dy,
+                        inv_span_x,
+                        inv_span_y,
+                        seam_viewport_frac_sq,
+                    );
+
+                if top_fast && bot_fast && left_fast && right_fast {
+                    *out_flag = true;
+                } else {
+                    let seam = (!top_fast
+                        && is_horizontal_rectilinear_seam_edge(
+                            display_grid,
+                            nx,
+                            iy,
+                            ix,
+                            &dx_steps,
+                            top_dx,
+                            top_dy,
+                            top_norm_sq,
+                            h_lim_sq,
+                            inv_span_x,
+                            inv_span_y,
+                            has_open_wrap_cell,
+                            seam_ratio_limit_sq,
+                            seam_viewport_frac_sq,
+                        ))
+                        || (!bot_fast
+                            && is_horizontal_rectilinear_seam_edge(
+                                display_grid,
+                                nx,
+                                iy + 1,
+                                ix,
+                                &dx_steps,
+                                bot_dx,
+                                bot_dy,
+                                bot_norm_sq,
+                                h_lim_sq,
+                                inv_span_x,
+                                inv_span_y,
+                                has_open_wrap_cell,
+                                seam_ratio_limit_sq,
+                                seam_viewport_frac_sq,
+                            ))
+                        || (!left_fast
+                            && is_vertical_rectilinear_seam_edge(
+                                display_grid,
+                                nx,
+                                iy,
+                                ix,
+                                &dy_steps,
+                                left_dx,
+                                left_dy,
+                                left_norm_sq,
+                                v_lim_sq,
+                                inv_span_x,
+                                inv_span_y,
+                                seam_ratio_limit_sq,
+                                seam_viewport_frac_sq,
+                            ))
+                        || (!right_fast
+                            && is_vertical_rectilinear_seam_edge(
+                                display_grid,
+                                nx,
+                                iy,
+                                ix_next,
+                                &dy_steps,
+                                right_dx,
+                                right_dy,
+                                right_norm_sq,
+                                v_lim_sq,
+                                inv_span_x,
+                                inv_span_y,
+                                seam_ratio_limit_sq,
+                                seam_viewport_frac_sq,
+                            ));
+                    *out_flag = !seam;
+                }
+            }
+
+            p00x = p01x;
+            p00y = p01y;
+            p10x = p11x;
+            p10y = p11y;
+            left_fin = right_fin;
+        }
+    };
+
+    if use_parallel {
+        cell_valid
+            .par_chunks_mut(cell_nx)
+            .enumerate()
+            .for_each(|(iy, row_out)| eval_row(iy, row_out));
+    } else {
+        for (iy, row_out) in cell_valid.chunks_mut(cell_nx).enumerate() {
+            eval_row(iy, row_out);
+        }
+    }
+
+    Ok(cell_valid)
 }

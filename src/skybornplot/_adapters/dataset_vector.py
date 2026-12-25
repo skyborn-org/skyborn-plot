@@ -180,7 +180,14 @@ def _prepare_dataset_style_field(
             da = _transpose_2d_dataarray_to_dims(da, vector_dims, role=role)
             array = _filled_scalar_field_array(da.data)
         else:
-            array = np.asarray(da)
+            raw_data = da.data
+            array = (
+                raw_data
+                if np.ma.isMaskedArray(raw_data)
+                else np.asarray(raw_data)
+            )
+    elif np.ma.isMaskedArray(value):
+        array = value
     else:
         array = np.asarray(value)
 

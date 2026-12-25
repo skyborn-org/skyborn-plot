@@ -111,8 +111,11 @@ impl LineSpatialHash {
         self_exclusion_boxes: i32,
         self_exclusion_arc_px: f64,
     ) -> bool {
-        (signed_box_seq - pt.signed_box_seq).abs() > self_exclusion_boxes
-            && (signed_arc_px - pt.signed_arc_px).abs() > self_exclusion_arc_px
+        if self_exclusion_arc_px > 0.0 {
+            (signed_arc_px - pt.signed_arc_px).abs() > self_exclusion_arc_px
+        } else {
+            (signed_box_seq - pt.signed_box_seq).abs() > self_exclusion_boxes
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -421,9 +424,13 @@ fn sample_point_state(
         return None;
     }
 
-    let ((du, dv), (u_scaled, v_scaled), raw_scale) =
-        field.interp_norm_and_raw_cell(ix, ix_next, sx, iy, sy, config.interpolation)?;
-    let duv = du * du + dv * dv;
+    let sample = field.interp_norm_and_raw_cell(ix, ix_next, sx, iy, sy, config.interpolation)?;
+    let (u_scaled, v_scaled, raw_scale, duv) = (
+        sample.u_scaled,
+        sample.v_scaled,
+        sample.raw_scale,
+        sample.duv,
+    );
     if !duv.is_finite()
         || duv <= config.min_duv_cutoff
         || !raw_scale.is_finite()
@@ -431,45 +438,42 @@ fn sample_point_state(
     {
         return None;
     }
+    let raw_norm = fast_hypot(u_scaled, v_scaled);
+    if !raw_norm.is_finite() || raw_norm <= TANGENT_EPS * raw_scale {
+        return None;
+    }
 
     let (tx, ty) = if config.map_direction {
         if eval.dx_cell <= 0.0 || eval.dy_cell <= 0.0 {
             return None;
         }
-        let (u_eff, u_scale) = if config.geographic_cos_lat {
+        let u_eff = if config.geographic_cos_lat {
             let cos_lat = data_y.to_radians().cos();
             if !cos_lat.is_finite() || cos_lat.abs() <= MIN_STEP_EPS {
                 return None;
             }
-            (u_scaled / cos_lat, raw_scale / cos_lat.abs())
+            u_scaled / cos_lat
         } else {
-            (u_scaled, raw_scale)
+            u_scaled
         };
         let j00_d = eval.j00_c / eval.dx_cell;
         let j01_d = eval.j01_c / eval.dy_cell;
         let j10_d = eval.j10_c / eval.dx_cell;
         let j11_d = eval.j11_c / eval.dy_cell;
-        let j_scale = j00_d
-            .abs()
-            .max(j01_d.abs())
-            .max(j10_d.abs())
-            .max(j11_d.abs());
-        if !j_scale.is_finite() || j_scale <= 0.0 {
+        let col_scale =
+            (fast_hypot(j00_d, j10_d) * u_eff.abs()).max(fast_hypot(j01_d, j11_d) * v_scaled.abs());
+        if !col_scale.is_finite() || col_scale <= 0.0 {
             return None;
         }
         let vx = j00_d * u_eff + j01_d * v_scaled;
         let vy = j10_d * u_eff + j11_d * v_scaled;
         let norm = fast_hypot(vx, vy);
-        if !norm.is_finite() || norm <= TANGENT_EPS * j_scale * u_scale {
+        if !norm.is_finite() || norm <= TANGENT_EPS * col_scale {
             return None;
         }
         (vx / norm, vy / norm)
     } else {
-        let norm = fast_hypot(u_scaled, v_scaled);
-        if !norm.is_finite() || norm <= TANGENT_EPS * raw_scale {
-            return None;
-        }
-        (u_scaled / norm, v_scaled / norm)
+        (u_scaled / raw_norm, v_scaled / raw_norm)
     };
 
     Some(PointState {
@@ -485,6 +489,54 @@ fn sample_point_state(
         ty,
         duv,
     })
+}
+
+/// Verify every intermediate cell traversed along computational segment `(cx0, cy0) -> (cx1, cy1)`
+/// is valid in `field`, guaranteeing 1-cell invalid/NaN barriers are never skipped on fine grids.
+#[inline]
+fn compc_segment_cells_valid(
+    grid: &RectilinearDisplayGrid<'_>,
+    field: &VectorField2D,
+    start: (f64, f64, usize, usize),
+    end: (f64, f64, usize, usize),
+) -> bool {
+    let (cx0, cy0, ix0, iy0) = start;
+    let (cx1, cy1, ix1, iy1) = end;
+    if ix0 == ix1 && iy0 == iy1 {
+        return true;
+    }
+    let raw_dx = ix1.abs_diff(ix0);
+    let dx_seg = if grid.cyclic.cyclic_x && grid.cell_nx > 0 {
+        raw_dx.min(grid.cell_nx.saturating_sub(raw_dx))
+    } else {
+        raw_dx
+    };
+    let dy_seg = iy1.abs_diff(iy0);
+    let seg_span = dx_seg.max(dy_seg);
+    if seg_span == 0 {
+        return true;
+    }
+    let mut dcx = cx1 - cx0;
+    if grid.cyclic.cyclic_x {
+        let period = grid.cyclic.cx_period;
+        if dcx > 0.5 * period {
+            dcx -= period;
+        } else if dcx < -0.5 * period {
+            dcx += period;
+        }
+    }
+    let dcy = cy1 - cy0;
+    let denom = (seg_span + 1) as f64;
+    for k in 1..=seg_span {
+        let u = (k as f64) / denom;
+        let Some((cix, _, _, ciy, _)) = grid.resolve_cell(cx0 + u * dcx, cy0 + u * dcy) else {
+            return false;
+        };
+        if !field.is_cell_valid(cix, ciy) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Check that a step between two display positions does not cross a seam cell or jump excessively.
@@ -505,29 +557,84 @@ fn step_preserves_continuity(
     if next.ix == cur.ix && next.iy == cur.iy {
         return true;
     }
-    if !grid.cyclic.cyclic_x && (next.ix as isize - cur.ix as isize).abs() > 2 {
+    let raw_dx = next.ix.abs_diff(cur.ix);
+    let dx_cells_cyclic = if grid.cyclic.cyclic_x && grid.cell_nx > 0 {
+        raw_dx.min(grid.cell_nx.saturating_sub(raw_dx))
+    } else {
+        raw_dx
+    };
+    let dy_cells = next.iy.abs_diff(cur.iy);
+    let span = dx_cells_cyclic.max(dy_cells);
+    let n_samples = span.clamp(1, 8);
+    let denom = (n_samples + 1) as f64;
+
+    let mut hint_cx = cur.cx;
+    let mut hint_cy = cur.cy;
+    let mut prev_ix = cur.ix;
+    let mut prev_iy = cur.iy;
+    let mut prev_dx = cur.disp_x;
+    let mut prev_dy = cur.disp_y;
+
+    for s in 1..=n_samples {
+        let t = (s as f64) / denom;
+        let sample_dx = cur.disp_x + t * (next.disp_x - cur.disp_x);
+        let sample_dy = cur.disp_y + t * (next.disp_y - cur.disp_y);
+        let Some((mcx, mcy)) = grid.display_to_compc_local(
+            sample_dx,
+            sample_dy,
+            hint_cx,
+            hint_cy,
+            config.inverse_max_iters,
+            config.newton_max_cell_step,
+            config.newton_residual_sq_loose,
+        ) else {
+            return false;
+        };
+        let Some((mix, _, _, miy, _)) = grid.resolve_cell(mcx, mcy) else {
+            return false;
+        };
+        if !field.is_cell_valid(mix, miy) {
+            return false;
+        }
+        if !compc_segment_cells_valid(
+            grid,
+            field,
+            (hint_cx, hint_cy, prev_ix, prev_iy),
+            (mcx, mcy, mix, miy),
+        ) {
+            return false;
+        }
+        let Some(meval) = grid.eval_display(mcx, mcy) else {
+            return false;
+        };
+        let sub_dist = fast_hypot(meval.disp_x - prev_dx, meval.disp_y - prev_dy);
+        let from_cur = fast_hypot(meval.disp_x - cur.disp_x, meval.disp_y - cur.disp_y);
+        if !sub_dist.is_finite()
+            || !from_cur.is_finite()
+            || sub_dist > max_jump_px
+            || from_cur > max_jump_px
+        {
+            return false;
+        }
+        hint_cx = mcx;
+        hint_cy = mcy;
+        prev_ix = mix;
+        prev_iy = miy;
+        prev_dx = meval.disp_x;
+        prev_dy = meval.disp_y;
+    }
+
+    if !compc_segment_cells_valid(
+        grid,
+        field,
+        (hint_cx, hint_cy, prev_ix, prev_iy),
+        (next.cx, next.cy, next.ix, next.iy),
+    ) {
         return false;
     }
-    if (next.iy as isize - cur.iy as isize).abs() > 2 {
-        return false;
-    }
-    let mid_dx = 0.5 * (cur.disp_x + next.disp_x);
-    let mid_dy = 0.5 * (cur.disp_y + next.disp_y);
-    let Some((mcx, mcy)) = grid.display_to_compc_local(
-        mid_dx,
-        mid_dy,
-        cur.cx,
-        cur.cy,
-        config.inverse_max_iters,
-        config.newton_max_cell_step,
-        config.newton_residual_sq_loose,
-    ) else {
-        return false;
-    };
-    let Some((mix, _, _, miy, _)) = grid.resolve_cell(mcx, mcy) else {
-        return false;
-    };
-    field.is_cell_valid(mix, miy)
+
+    let tail_dist = fast_hypot(next.disp_x - prev_dx, next.disp_y - prev_dy);
+    tail_dist.is_finite() && tail_dist <= max_jump_px
 }
 
 #[inline]
@@ -624,6 +731,8 @@ fn trace_half_branch(
     let mut chk_disp_y = seed.disp_y;
     let mut steps_since_chk = 0usize;
     let mut crossover_counter = 0usize;
+    let mut arc_since_xo_chk = 0.0_f64;
+    let xo_arc_cadence = config.min_line_spacing_px.max(config.step_px);
     let mut verified_len = 0usize;
     let pending_base_len = pending_self.len();
     let self_excl = config.self_exclusion_boxes.min(i32::MAX as usize) as i32;
@@ -694,7 +803,11 @@ fn trace_half_branch(
                     config.newton_max_cell_step,
                     config.newton_residual_sq_loose,
                     max_jump,
-                    |mcx, mcy| sample_point_state(grid, field, config, mcx, mcy).is_some(),
+                    |mcx, mcy| {
+                        sample_point_state(grid, field, config, mcx, mcy).is_some_and(|mstate| {
+                            step_preserves_continuity(grid, field, &cur, &mstate, max_jump, config)
+                        })
+                    },
                 );
                 let Some((_bdx, _bdy, bcx, bcy)) = bisected else {
                     break;
@@ -719,6 +832,7 @@ fn trace_half_branch(
             next_state.disp_y - cur.disp_y,
         );
         signed_arc_px += direction_sign * seg_disp_len;
+        arc_since_xo_chk += seg_disp_len;
 
         let entered_new_box = next_state.ix != last_ix || next_state.iy != last_iy;
         if entered_new_box {
@@ -742,14 +856,15 @@ fn trace_half_branch(
         if let Some(lh) = line_hash {
             crossover_counter += 1;
             let do_check = if config.crossover_check_count < 0 {
-                entered_new_box || is_boundary_stop
+                entered_new_box || is_boundary_stop || arc_since_xo_chk >= xo_arc_cadence
             } else {
                 entered_new_box
                     || is_boundary_stop
                     || crossover_counter.is_multiple_of(config.crossover_check_count as usize)
             };
-            if do_check
-                && !verify_pending_branch_segments(
+            if do_check {
+                arc_since_xo_chk = 0.0;
+                if !verify_pending_branch_segments(
                     lh,
                     (seed.disp_x, seed.disp_y),
                     &mut branch,
@@ -760,9 +875,9 @@ fn trace_half_branch(
                     pending_self,
                     pending_base_len,
                     config,
-                )
-            {
-                break;
+                ) {
+                    break;
+                }
             }
         }
 
@@ -830,7 +945,24 @@ fn polyline_tangent_at(
         let norm = fast_hypot(dx, dy);
         if norm.is_finite() && norm > TANGENT_EPS {
             let inv = 1.0 / norm;
-            return (dx * inv, dy * inv);
+            let cx = dx * inv;
+            let cy = dy * inv;
+            if cx * tip.tx + cy * tip.ty > 0.5 {
+                return (cx, cy);
+            }
+        }
+    }
+    if k > 0 {
+        let sdx = tip.disp_x - poly[k - 1].disp_x;
+        let sdy = tip.disp_y - poly[k - 1].disp_y;
+        let snorm = fast_hypot(sdx, sdy);
+        if snorm.is_finite() && snorm > TANGENT_EPS {
+            let inv = 1.0 / snorm;
+            let sx = sdx * inv;
+            let sy = sdy * inv;
+            if sx * tip.tx + sy * tip.ty > 0.0 {
+                return (sx, sy);
+            }
         }
     }
     (tip.tx, tip.ty)
@@ -900,9 +1032,7 @@ fn place_polyline_arrows(
                     continue;
                 }
             }
-            if !field.is_cell_arrowed(pt.ix, pt.iy)
-                && !arrow_hash.overlaps(pt.disp_x, pt.disp_y, spatial_sep)
-            {
+            if !arrow_hash.overlaps(pt.disp_x, pt.disp_y, spatial_sep) {
                 emit_at(k, field, arrow_hash, &mut emitted_count);
                 last_arrow_arc = Some(arc);
             }
@@ -941,9 +1071,8 @@ fn place_polyline_arrows(
             .min(poly.len() - 1)
             .max(1);
         let pt = &poly[mid_k];
-        if !field.is_cell_arrowed(pt.ix, pt.iy)
-            && !arrow_hash.overlaps(pt.disp_x, pt.disp_y, spatial_sep)
-        {
+        let cell_ok = config.min_arrow_spacing_px > 0.0 || !field.is_cell_arrowed(pt.ix, pt.iy);
+        if cell_ok && !arrow_hash.overlaps(pt.disp_x, pt.disp_y, spatial_sep) {
             emit_at(mid_k, field, arrow_hash, &mut emitted_count);
         }
     }

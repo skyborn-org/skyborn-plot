@@ -1740,7 +1740,9 @@ class TestInternalHelperFunctions:
         ) == (True, "profile")
 
     def test_density_helpers_clip_small_values(self):
-        np.testing.assert_allclose(_density_xy((0.0, 0.05)), np.array([0.1, 0.1]))
+        np.testing.assert_allclose(_density_xy((0.02, 0.05)), np.array([0.1, 0.1]))
+        with pytest.raises(ValueError, match="density must be positive and finite"):
+            _density_xy((0.0, 0.05))
 
     def test_finite_difference_step_chooses_valid_direction_or_span_fraction(self):
         assert _finite_difference_step(5.0, 0.0, 10.0, 2.0) == pytest.approx(2.0)

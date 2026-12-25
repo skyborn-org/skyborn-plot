@@ -9,9 +9,13 @@ import matplotlib as mpl
 import matplotlib.lines as mlines
 import numpy as np
 
-from .._adapters.grid_prepare import _has_cyclic_longitude_endpoint
+from .._adapters.grid_prepare import (
+    _extend_open_cyclic_fields,
+    _normalize_density_pair,
+    _resolve_cyclic_x_axis,
+)
 from .._artists import vector_artists as _artist_helpers
-from .._shared.coords import _coerce_matching_plot_field
+from .._shared.coords import _coerce_matching_plot_field, _is_geographic_transform
 from . import native as _native_helpers
 from .geometry import _display_points_to_data
 from .native import (
@@ -43,8 +47,10 @@ def _validate_positive_finite_optional(value, name, *, allow_zero=False):
     if value is None:
         return None
     kind = "non-negative" if allow_zero else "positive"
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be a finite {kind} number, got {value!r}")
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(  # noqa: TRY004
+            f"{name} must be a finite {kind} number, got {value!r}"
+        )
     try:
         numeric = float(value)
     except (TypeError, ValueError) as err:
@@ -55,6 +61,42 @@ def _validate_positive_finite_optional(value, name, *, allow_zero=False):
     if not np.isfinite(numeric) or invalid:
         raise ValueError(f"{name} must be a finite {kind} number, got {value!r}")
     return numeric
+
+
+def _validate_required_positive_finite(value, name, *, allow_zero=False):
+    """Validate that a required numeric control is not None, finite, and positive (or >= 0)."""
+    kind = "non-negative" if allow_zero else "positive"
+    if value is None:
+        raise ValueError(f"{name} must be a finite {kind} number, got {value!r}")
+    return _validate_positive_finite_optional(value, name, allow_zero=allow_zero)
+
+
+def _is_matplotlib_polar_axes(axes) -> bool:
+    """Return whether *axes* is a Matplotlib PolarAxes (not a Cartopy GeoAxes)."""
+    return getattr(axes, "name", None) == "polar" and not hasattr(axes, "projection")
+
+
+def _unwrap_polar_packed_curves(points: np.ndarray, curve_offsets: np.ndarray) -> np.ndarray:
+    """Unwrap theta (column 0) per packed polyline to eliminate 2*pi branch-cut jumps."""
+    out = np.array(points, dtype=np.float64, copy=True)
+    if out.ndim != 2 or out.shape[0] == 0 or out.shape[1] != 2:
+        return out
+    offsets = np.asarray(curve_offsets, dtype=np.intp).tolist()
+    for idx in range(len(offsets) - 1):
+        s0, s1 = offsets[idx], offsets[idx + 1]
+        if s1 - s0 >= 2:
+            out[s0:s1, 0] = np.unwrap(out[s0:s1, 0])
+    return out
+
+
+def _unwrap_polar_arrow_vertices(verts: np.ndarray, tip_index: int = 0) -> np.ndarray:
+    """Align each baked polar arrowhead's theta vertices relative to its tip vertex."""
+    arr = np.array(verts, dtype=np.float64, copy=True)
+    if arr.ndim != 3 or arr.shape[0] == 0 or arr.shape[2] != 2:
+        return arr
+    ref = arr[:, tip_index : tip_index + 1, 0]
+    arr[:, :, 0] = ref + ((arr[:, :, 0] - ref + np.pi) % (2.0 * np.pi) - np.pi)
+    return arr
 
 
 def _validate_magnitude_bounds(min_magnitude, max_magnitude):
@@ -74,7 +116,7 @@ def _validate_non_negative_finite_optional(value, name):
     """Validate that an optional numeric control is finite and non-negative."""
     if value is None:
         return None
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
         raise ValueError(  # noqa: TRY004
             f"{name} must be a finite non-negative number, got {value!r}"
         )
@@ -154,7 +196,8 @@ def _strip_closed_cyclic_column(x, y, u, v, color=None, linewidth=None):
         return x, y, u, v, color, linewidth, True
 
     nx = x_1d.size
-    if nx < 3 or not _has_cyclic_longitude_endpoint(x_1d, period=360.0):
+    has_closed_endpoint, _ = _resolve_cyclic_x_axis(x_1d, True)
+    if nx < 3 or not has_closed_endpoint:
         return x, y, u, v, color, linewidth, True
 
     u_arr = _as_finite_or_nan_float64(u)
@@ -638,7 +681,16 @@ class Grid:
         self.inv_dx = 1.0 / max(float(self.dx), 1e-12)
         self.inv_dy = 1.0 / max(float(self.dy), 1e-12)
         self.cyclic_x = bool(cyclic_x)
-        self.period_x = float(self.nx) * float(self.dx) if self.cyclic_x else None
+        has_closed_endpoint, _ = _resolve_cyclic_x_axis(x_f64, self.cyclic_x)
+        self.has_closed_cyclic_endpoint = bool(has_closed_endpoint)
+        if self.cyclic_x:
+            self.period_x = (
+                float(self.width)
+                if self.has_closed_cyclic_endpoint
+                else float(self.nx) * float(self.dx)
+            )
+        else:
+            self.period_x = None
 
     @property
     def shape(self):
@@ -714,12 +766,26 @@ def _sample_local_vector_state(
     display_sampler=None,
     sample_grid_field_fn=None,
     local_display_jacobian_fn=None,
+    *,
+    geographic_cos_lat: bool = False,
+    polar_lat_limit_deg: float = 89.5,
 ):
     point = np.asarray(point, dtype=float)
     u_value = sample_grid_field_fn(grid, u, point[0], point[1])
     v_value = sample_grid_field_fn(grid, v, point[0], point[1])
     if u_value is None or v_value is None:
         return None
+
+    dx_vel = float(u_value)
+    dy_vel = float(v_value)
+    if geographic_cos_lat:
+        lat_deg = float(point[1])
+        if not np.isfinite(lat_deg) or abs(lat_deg) >= float(polar_lat_limit_deg):
+            return None
+        cos_lat = float(np.cos(np.deg2rad(lat_deg)))
+        if not np.isfinite(cos_lat) or cos_lat <= 1e-12:
+            return None
+        dx_vel = dx_vel / cos_lat
 
     if display_sampler is not None:
         sampled_mapping = display_sampler.sample(point)
@@ -735,7 +801,7 @@ def _sample_local_vector_state(
         if not np.all(np.isfinite(origin_display)):
             return None
 
-    display_vector = jacobian @ np.array([u_value, v_value], dtype=float)
+    display_vector = jacobian @ np.array([dx_vel, dy_vel], dtype=float)
     display_norm = np.hypot(*display_vector)
     if not np.isfinite(display_norm) or display_norm <= 1e-12:
         return None
@@ -749,8 +815,8 @@ def _sample_local_vector_state(
 
 
 def _density_xy(density):
-    density_xy = np.broadcast_to(np.asarray(density, dtype=float), 2).astype(float)
-    return np.maximum(density_xy, 0.1)
+    dx, dy = _normalize_density_pair(density)
+    return np.maximum(np.array([dx, dy], dtype=float), 0.1)
 
 
 def _select_ncl_centers(
@@ -847,11 +913,12 @@ def _prepare_ncl_center_candidates(
     candidates = np.array(start_points, dtype=float, copy=True)
     if candidates.ndim != 2 or candidates.shape[1] != 2:
         raise ValueError("'start_points' must be an (N, 2) array")
-    if getattr(grid, "cyclic_x", False) and grid.period_x:
+    period_x = getattr(grid, "period_x", None)
+    if period_x:
         finite_x = np.isfinite(candidates[:, 0])
         if np.any(finite_x):
             candidates[finite_x, 0] = grid.x_origin + np.mod(
-                candidates[finite_x, 0] - grid.x_origin, float(grid.period_x)
+                candidates[finite_x, 0] - grid.x_origin, float(period_x)
             )
     candidate_magnitudes = sample_grid_field_array(grid, magnitude, candidates)
     return candidates, candidate_magnitudes
@@ -859,7 +926,11 @@ def _prepare_ncl_center_candidates(
 
 def _default_ncl_candidate_shape(grid, density):
     density_xy = _density_xy(density)
-    x_cells = grid.nx if getattr(grid, "cyclic_x", False) else (grid.nx - 1)
+    cyclic_open = bool(
+        getattr(grid, "cyclic_x", False)
+        and not getattr(grid, "has_closed_cyclic_endpoint", False)
+    )
+    x_cells = grid.nx if cyclic_open else (grid.nx - 1)
     candidate_nx = min(x_cells, max(int(np.ceil(30.0 * density_xy[0])), 1))
     candidate_ny = min(grid.ny - 1, max(int(np.ceil(30.0 * density_xy[1])), 1))
     return candidate_nx, candidate_ny
@@ -871,9 +942,12 @@ def _default_ncl_box_center_candidates(grid, density=1, ncl_preset=None):
         return np.empty((0, 2), dtype=float)
 
     candidate_nx, candidate_ny = _default_ncl_candidate_shape(grid, density)
-    cyclic_x = bool(getattr(grid, "cyclic_x", False))
-    x_cells = grid.nx if cyclic_x else (grid.nx - 1)
-    x_span = float(grid.nx) * float(grid.dx) if cyclic_x else float(grid.width)
+    cyclic_open = bool(
+        getattr(grid, "cyclic_x", False)
+        and not getattr(grid, "has_closed_cyclic_endpoint", False)
+    )
+    x_cells = grid.nx if cyclic_open else (grid.nx - 1)
+    x_span = float(grid.nx) * float(grid.dx) if cyclic_open else float(grid.width)
     if candidate_nx == x_cells and candidate_ny == grid.ny - 1:
         xs = grid.x_origin + (np.arange(x_cells) + 0.5) * grid.dx
         ys = grid.y_origin + (np.arange(grid.ny - 1) + 0.5) * grid.dy
@@ -1197,7 +1271,10 @@ def _curly_vector_ncl_impl(
     result_cls=None,
     existing_result=None,
     rebuild=None,
+    regridded=False,
 ):
+    _normalize_density_pair(density)
+    arrowsize = _validate_required_positive_finite(arrowsize, "arrowsize")
     min_mag_bound, max_mag_bound = _validate_magnitude_bounds(
         min_magnitude, max_magnitude
     )
@@ -1248,10 +1325,12 @@ def _curly_vector_ncl_impl(
         linewidth = mpl.rcParams["lines.linewidth"]
 
     x_extent_max = (
-        grid.x_origin + float(grid.nx) * float(grid.dx)
-        if getattr(grid, "cyclic_x", False)
+        grid.x_origin + float(grid.period_x)
+        if getattr(grid, "cyclic_x", False) and getattr(grid, "period_x", None)
         else grid.x_origin + grid.width
     )
+    x_nodes = grid.x_origin + np.arange(grid.nx, dtype=float) * grid.dx
+    y_nodes = grid.y_origin + np.arange(grid.ny, dtype=float) * grid.dy
     _artist_helpers._update_axes_datalim_for_grid(
         axes,
         grid.x_origin,
@@ -1260,10 +1339,17 @@ def _curly_vector_ncl_impl(
         grid.y_origin + grid.height,
         transform,
         existing_result=existing_result,
+        x_minpos=_artist_helpers._min_positive_finite(x_nodes),
+        y_minpos=_artist_helpers._min_positive_finite(y_nodes),
     )
     artist_transform, artist_inverse_transform, bake_display_geometry = (
         _resolve_artist_coordinate_context(axes, transform)
     )
+    is_polar_axes = _is_matplotlib_polar_axes(axes)
+    effective_target_crs = (
+        getattr(axes, "projection", None) if regridded else transform
+    )
+    geographic_cos_lat = bool(_is_geographic_transform(axes, effective_target_crs))
 
     if u.shape != grid.shape or v.shape != grid.shape:
         raise ValueError("'u' and 'v' must match the shape of the (x, y) grid")
@@ -1279,6 +1365,14 @@ def _curly_vector_ncl_impl(
     resolved_anchor = _resolve_curly_anchor(anchor, integration_direction)
 
     if valid_magnitude.size == 0:
+        use_empty_colormapping = _artist_helpers._should_use_empty_colormapping(
+            color,
+            grid.shape,
+            cmap=cmap,
+            norm=norm,
+            vmin=vmin,
+            vmax=vmax,
+        )
         return _artist_helpers._handle_empty_magnitude_result(
             axes,
             existing_result=existing_result,
@@ -1287,6 +1381,11 @@ def _curly_vector_ncl_impl(
             alpha=alpha,
             rasterized=rasterized,
             resolved_zero_label=resolved_zero_label,
+            cmap=cmap,
+            norm=norm,
+            vmin=vmin,
+            vmax=vmax,
+            use_colormapping=use_empty_colormapping,
             build_result_fn=lambda lc, zero_field_text: result_cls(
                 lc,
                 (),
@@ -1297,7 +1396,9 @@ def _curly_vector_ncl_impl(
                 axes,
                 linewidth,
                 color,
-                _resolve_cmap(cmap, allow_none=True),
+                lc.cmap
+                if use_empty_colormapping
+                else _resolve_cmap(cmap, allow_none=True),
                 arrowsize,
                 arrowstyle,
                 start_points,
@@ -1387,14 +1488,70 @@ def _curly_vector_ncl_impl(
     arrow_max_edge_px = max(
         axes_width_px * 0.012 * max(float(arrowsize), 0.1), arrow_min_edge_px
     )
-    display_sampler = prepare_ncl_display_sampler_fn(grid, transform)
+    trace_grid = grid
+    trace_u = u
+    trace_v = v
+    trace_magnitude = magnitude
+    trace_color_field = color_field
+    trace_line_width_field = line_width_field
+
+    if getattr(grid, "has_closed_cyclic_endpoint", False):
+        trace_grid = grid_cls(x, y, allow_non_uniform=allow_non_uniform_grid)
+        trace_grid.period_x = grid.period_x
+        display_sampler = prepare_ncl_display_sampler_fn(trace_grid, transform)
+    else:
+        display_sampler = prepare_ncl_display_sampler_fn(grid, transform)
+        if getattr(grid, "cyclic_x", False) and display_sampler is not None:
+            cell_valid = getattr(display_sampler, "cell_valid", None)
+            if (
+                isinstance(cell_valid, np.ndarray)
+                and cell_valid.ndim == 2
+                and cell_valid.shape[1] == grid.nx
+                and not np.any(cell_valid[:, -1])
+            ):
+                xs_base = grid.x_origin + np.arange(grid.nx, dtype=float) * grid.dx
+                ys_ext = grid.y_origin + np.arange(grid.ny, dtype=float) * grid.dy
+                xs_ext, _ = _extend_open_cyclic_fields(xs_base, float(grid.period_x))
+                ext_grid = grid_cls(
+                    xs_ext, ys_ext, allow_non_uniform=allow_non_uniform_grid
+                )
+                ext_sampler = prepare_ncl_display_sampler_fn(ext_grid, transform)
+                ext_valid = getattr(ext_sampler, "cell_valid", None)
+                if (
+                    ext_sampler is not None
+                    and isinstance(ext_valid, np.ndarray)
+                    and ext_valid.ndim == 2
+                    and ext_valid.shape[1] == ext_grid.nx - 1
+                    and np.any(ext_valid[:, -1])
+                ):
+                    ext_grid.period_x = grid.period_x
+                    trace_grid = ext_grid
+                    display_sampler = ext_sampler
+                    _, (
+                        trace_u,
+                        trace_v,
+                        trace_magnitude,
+                        trace_color_field,
+                        trace_line_width_field,
+                    ) = _extend_open_cyclic_fields(
+                        xs_base,
+                        float(grid.period_x),
+                        u,
+                        v,
+                        magnitude,
+                        color_field,
+                        line_width_field,
+                    )
+
     native_trace_context = prepare_ncl_native_trace_context_fn(
-        grid=grid,
-        u=u,
-        v=v,
+        grid=trace_grid,
+        u=trace_u,
+        v=trace_v,
         viewport=axes.bbox,
         display_sampler=display_sampler,
     )
+    if native_trace_context is not None:
+        native_trace_context.geographic_cos_lat = geographic_cos_lat
 
     supports_array_centers = (
         isinstance(select_ncl_centers_fn, partial)
@@ -1407,8 +1564,8 @@ def _curly_vector_ncl_impl(
         center_bound_kwargs["max_magnitude"] = max_mag_bound
     if supports_array_centers:
         selected_centers_arr, selected_mags_arr = select_ncl_centers_fn(
-            grid=grid,
-            magnitude=magnitude,
+            grid=trace_grid,
+            magnitude=trace_magnitude,
             transform=transform,
             axes=axes,
             density=density,
@@ -1421,8 +1578,8 @@ def _curly_vector_ncl_impl(
         )
     else:
         selected_centers = select_ncl_centers_fn(
-            grid=grid,
-            magnitude=magnitude,
+            grid=trace_grid,
+            magnitude=trace_magnitude,
             transform=transform,
             axes=axes,
             density=density,
@@ -1544,6 +1701,10 @@ def _curly_vector_ncl_impl(
                             artist_inverse_transform,
                             display_points_to_data_fn,
                         )
+                        if is_polar_axes and len(shaft_points) > 0:
+                            shaft_points = _unwrap_polar_packed_curves(
+                                shaft_points, packed_curve_offsets
+                            )
                         if not np.all(keep):
                             valid_centers = valid_centers[keep]
                             valid_mags = valid_mags[keep]
@@ -1589,6 +1750,9 @@ def _curly_vector_ncl_impl(
                     )
                     if baked_curve is None or len(baked_curve) < 2:
                         continue
+                    if is_polar_axes:
+                        baked_curve = np.array(baked_curve, dtype=float, copy=True)
+                        baked_curve[:, 0] = np.unwrap(baked_curve[:, 0])
                     artist_curve = baked_curve
                 kept_idx.append(int(idx))
                 shaft_list.append(artist_curve)
@@ -1609,9 +1773,9 @@ def _curly_vector_ncl_impl(
                 start_point=selected_centers_arr[idx],
                 total_length_px=float(target_lengths_arr[idx]),
                 anchor=resolved_anchor,
-                grid=grid,
-                u=u,
-                v=v,
+                grid=trace_grid,
+                u=trace_u,
+                v=trace_v,
                 transform=transform,
                 step_px=step_px,
                 speed_scale=max_mag,
@@ -1633,6 +1797,9 @@ def _curly_vector_ncl_impl(
                 )
                 if baked_curve is None or len(baked_curve) < 2:
                     continue
+                if is_polar_axes:
+                    baked_curve = np.array(baked_curve, dtype=float, copy=True)
+                    baked_curve[:, 0] = np.unwrap(baked_curve[:, 0])
                 artist_curve = baked_curve
             kept_idx.append(idx)
             shaft_list.append(artist_curve)
@@ -1733,17 +1900,17 @@ def _curly_vector_ncl_impl(
 
             def _batch_sample_field(field, points=valid_centers):
                 if sample_grid_field_array_fn is not None:
-                    return sample_grid_field_array_fn(grid, field, points)
+                    return sample_grid_field_array_fn(trace_grid, field, points)
                 return _native_helpers._call_native_sample_grid_field_array(
                     _rs_sample_grid_field_array,
-                    grid,
+                    trace_grid,
                     field,
                     points,
                     (len(points),),
                 )
 
-            if line_width_field is not None:
-                raw_widths = _batch_sample_field(line_width_field)
+            if trace_line_width_field is not None:
+                raw_widths = _batch_sample_field(trace_line_width_field)
                 if raw_widths is not None:
                     raw_widths = np.asarray(raw_widths, dtype=float)
                     glyph_linewidths = np.where(
@@ -1751,26 +1918,26 @@ def _curly_vector_ncl_impl(
                     )
 
             if use_segment_colors:
-                raw_colors = _batch_sample_field(color_field, packed_data_points)
+                raw_colors = _batch_sample_field(trace_color_field, packed_data_points)
                 if raw_colors is not None:
                     raw_colors = np.asarray(raw_colors, dtype=float)
                     vertex_scalars = np.where(
                         np.isfinite(raw_colors), raw_colors, np.nan
                     )
             elif use_multicolor_lines:
-                raw_colors = _batch_sample_field(color_field)
+                raw_colors = _batch_sample_field(trace_color_field)
                 if raw_colors is not None:
                     raw_colors = np.asarray(raw_colors, dtype=float)
                     glyph_scalars = np.where(
                         np.isfinite(raw_colors), raw_colors, color_default
                     )
 
-        if line_width_field is not None and glyph_linewidths is None:
+        if trace_line_width_field is not None and glyph_linewidths is None:
             glyph_linewidths = np.empty(n_valid, dtype=float)
             for idx in range(n_valid):
                 sampled_width = sample_grid_field_fn(
-                    grid,
-                    line_width_field,
+                    trace_grid,
+                    trace_line_width_field,
                     valid_centers[idx, 0],
                     valid_centers[idx, 1],
                 )
@@ -1785,8 +1952,8 @@ def _curly_vector_ncl_impl(
             vertex_scalars = np.full(n_pts, np.nan, dtype=float)
             for idx in range(n_pts):
                 sampled_color = sample_grid_field_fn(
-                    grid,
-                    color_field,
+                    trace_grid,
+                    trace_color_field,
                     packed_data_points[idx, 0],
                     packed_data_points[idx, 1],
                 )
@@ -1798,8 +1965,8 @@ def _curly_vector_ncl_impl(
             glyph_scalars = np.empty(n_valid, dtype=float)
             for idx in range(n_valid):
                 sampled_color = sample_grid_field_fn(
-                    grid,
-                    color_field,
+                    trace_grid,
+                    trace_color_field,
                     valid_centers[idx, 0],
                     valid_centers[idx, 1],
                 )
@@ -1815,6 +1982,7 @@ def _curly_vector_ncl_impl(
     polygon_facecolors = []
     polygon_edgecolors = []
     polygon_linewidths = []
+    polygon_scalars = None
 
     if n_valid > 0:
         head_lengths_px, head_widths_px = _resolve_open_arrow_sizes_vectorized(
@@ -1872,6 +2040,10 @@ def _curly_vector_ncl_impl(
                         inverse_transform=artist_inverse_transform,
                     )
                 )
+            if bake_display_geometry and is_polar_axes and len(open_head_segments) > 0:
+                open_head_segments = _unwrap_polar_arrow_vertices(
+                    open_head_segments, tip_index=1
+                )
             if use_segment_colors:
                 streamlines, line_scalars, line_widths = (
                     _artist_helpers._assemble_colored_open_head_segments(
@@ -1921,6 +2093,20 @@ def _curly_vector_ncl_impl(
                     inverse_transform=artist_inverse_transform,
                 )
 
+            if bake_display_geometry and is_polar_axes and len(filled_polygons) > 0:
+                filled_polygons = _unwrap_polar_arrow_vertices(
+                    filled_polygons, tip_index=0
+                )
+
+            head_scalar_source = tip_scalars if use_segment_colors else glyph_scalars
+            if use_multicolor_lines:
+                if len(filled_polygons) > 0 and head_scalar_source is not None:
+                    polygon_scalars = np.asarray(head_scalar_source, dtype=float)[
+                        np.asarray(polygon_sources, dtype=np.intp)
+                    ]
+                else:
+                    polygon_scalars = np.empty(0, dtype=float)
+
             (
                 streamlines,
                 line_scalars,
@@ -1940,7 +2126,7 @@ def _curly_vector_ncl_impl(
                 ),
                 filled_polygons=filled_polygons,
                 polygon_sources=polygon_sources,
-                head_scalars=tip_scalars if use_segment_colors else glyph_scalars,
+                head_scalars=head_scalar_source,
                 facecolor=facecolor,
                 edgecolor=edgecolor,
                 cmap=cmap,
@@ -1977,6 +2163,7 @@ def _curly_vector_ncl_impl(
         artist_transform=artist_transform,
         resolved_zero_label=resolved_zero_label,
         has_vectors=(n_valid > 0),
+        polygon_scalars=polygon_scalars,
     )
     if synced is None:
         existing_result.resolution = ref_length_frac

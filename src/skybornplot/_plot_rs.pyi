@@ -30,6 +30,8 @@ class nclcurly:
         return_display: bool | None = None,
         cyclic_x: bool = False,
         min_speed_ratio: float = 0.25,
+        geographic_cos_lat: bool = False,
+        polar_lat_limit_deg: float = 89.5,
     ) -> NDArray[np.float64] | tuple[NDArray[np.float64], NDArray[np.float64]] | None: ...
 
     @staticmethod
@@ -197,6 +199,8 @@ class nclcurly:
         max_inflection_total_turn: float = 45.0,
         max_inflection_minor_turn: float = 10.0,
         max_tortuosity: float = 1.18,
+        geographic_cos_lat: bool = False,
+        polar_lat_limit_deg: float = 89.5,
     ) -> tuple[
         NDArray[np.float64],
         NDArray[np.float64],
@@ -398,3 +402,14 @@ class nclstream:
         arrow_half_angle_rad: float = 0.5,
         swept_notch_ratio: float | None = None,
     ) -> NDArray[np.float64]: ...
+
+    @staticmethod
+    def compute_rectilinear_display_cell_valid(
+        x_coords: ArrayLike,
+        y_coords: ArrayLike,
+        display_grid: ArrayLike,
+        cyclic_x: bool = False,
+        period_x: float = 360.0,
+        seam_ratio_limit: float = 12.0,
+        seam_viewport_frac: float = 0.15,
+    ) -> NDArray[np.bool_]: ...

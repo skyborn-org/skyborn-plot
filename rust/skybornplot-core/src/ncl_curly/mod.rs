@@ -4,7 +4,7 @@ use std::fmt;
 
 mod arrows;
 mod collision;
-mod grid;
+pub(crate) mod grid;
 pub(crate) mod spatial_hash;
 mod stipple;
 mod thinning;
@@ -130,7 +130,7 @@ pub use trace::{
     CurveValidationConfig, TraceControlConfig, DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG,
     DEFAULT_MAX_INFLECTION_TOTAL_TURN_DEG, DEFAULT_MAX_STEP_FIELD_TURN_DEG,
     DEFAULT_MAX_STEP_TURN_DEG, DEFAULT_MAX_TORTUOSITY, DEFAULT_MAX_TOTAL_TURN_DEG,
-    DEFAULT_MIN_SPEED_RATIO,
+    DEFAULT_MIN_SPEED_RATIO, DEFAULT_POLAR_LAT_LIMIT_DEG,
 };
 
 /// Error returned when an `ncl_curly` kernel receives invalid array dimensions or parameters.

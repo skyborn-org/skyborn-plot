@@ -1,6 +1,9 @@
 use crate::ncl_curly::compute_display_cell_valid;
 
-use super::grid::{sample_rectilinear_field_array, RectilinearDisplayGrid};
+use super::grid::{
+    compute_rectilinear_display_cell_valid, expected_cell_nx, sample_rectilinear_field_array,
+    RectilinearDisplayGrid, SeamDetectionConfig,
+};
 use super::interp::{fbesl, fquad, VectorField2D};
 use super::{
     build_streamline_arrow_geometry, trace_ncl_streamlines, IntegrationDirection,
@@ -571,7 +574,7 @@ fn closed_cyclic_stencil_and_fine_grid_self_exclusion() {
         false,
         false,
     );
-    let valid = vec![true; 4 * 5];
+    let valid = vec![true; 4 * 4];
     let grid =
         RectilinearDisplayGrid::new(&x_coords, &y_coords, &disp, &valid, true, 360.0).unwrap();
 
@@ -849,32 +852,21 @@ fn map_direction_false_raw_tangent_suppresses_weak_noise_and_is_scale_invariant(
     let field_c = VectorField2D::new(&u_cubic, &v_cubic, &grid, &cfg_def).unwrap();
     let sx = 0.37;
     let sy = 0.61;
-    let ((du, dv), (us, vs), raw_scale) = field_c
+    let sample = field_c
         .interp_norm_and_raw_cell(2, 3, sx, 2, sy, InterpolationMode::Bessel)
         .unwrap();
-    assert!(raw_scale > 0.0 && raw_scale <= 1.0 + 1e-12);
+    assert!(sample.raw_scale > 0.0 && sample.raw_scale <= 1.0 + 1e-12);
+    assert!(sample.duv > 0.5 && sample.duv <= 1.0);
     let max_mag = u_cubic
         .iter()
         .zip(v_cubic.iter())
         .map(|(&ux, &vy)| ux.hypot(vy))
         .fold(0.0_f64, f64::max);
-    let mut row_un = [0.0_f64; 4];
-    let mut row_vn = [0.0_f64; 4];
     let mut row_us = [0.0_f64; 4];
     let mut row_vs = [0.0_f64; 4];
     for ry in 0..4 {
         let iy = 1 + ry;
         let idx = |ix: usize| iy * nx + ix;
-        let norm_at = |ix: usize| {
-            let m = u_cubic[idx(ix)].hypot(v_cubic[idx(ix)]);
-            (u_cubic[idx(ix)] / m, v_cubic[idx(ix)] / m)
-        };
-        let (un0, vn0) = norm_at(1);
-        let (un1, vn1) = norm_at(2);
-        let (un2, vn2) = norm_at(3);
-        let (un3, vn3) = norm_at(4);
-        row_un[ry] = fbesl(un0, un1, un2, un3, sx);
-        row_vn[ry] = fbesl(vn0, vn1, vn2, vn3, sx);
         row_us[ry] = fbesl(
             u_cubic[idx(1)] / max_mag,
             u_cubic[idx(2)] / max_mag,
@@ -890,42 +882,34 @@ fn map_direction_false_raw_tangent_suppresses_weak_noise_and_is_scale_invariant(
             sx,
         );
     }
-    let exp_du = fbesl(row_un[0], row_un[1], row_un[2], row_un[3], sy);
-    let exp_dv = fbesl(row_vn[0], row_vn[1], row_vn[2], row_vn[3], sy);
     let exp_us = fbesl(row_us[0], row_us[1], row_us[2], row_us[3], sy);
     let exp_vs = fbesl(row_vs[0], row_vs[1], row_vs[2], row_vs[3], sy);
-    assert!((du - exp_du).abs() < 1e-14);
-    assert!((dv - exp_dv).abs() < 1e-14);
-    assert!((us - exp_us).abs() < 1e-14);
-    assert!((vs - exp_vs).abs() < 1e-14);
+    assert!((sample.u_scaled - exp_us).abs() < 1e-14);
+    assert!((sample.v_scaled - exp_vs).abs() < 1e-14);
 
     // Also verify quadratic boundary stencil parity at left (ix = 0) and right (ix = 4) boundaries.
-    let ((du_l, _), (us_l, _), _) = field_c
+    let sample_l = field_c
         .interp_norm_and_raw_cell(0, 1, 0.3, 2, sy, InterpolationMode::Bessel)
         .unwrap();
-    let ((du_r, _), (us_r, _), _) = field_c
+    let sample_r = field_c
         .interp_norm_and_raw_cell(4, 5, 0.4, 2, sy, InterpolationMode::Bessel)
         .unwrap();
-    let mut row_ql_n = [0.0_f64; 4];
     let mut row_ql_s = [0.0_f64; 4];
-    let mut row_qr_n = [0.0_f64; 4];
     let mut row_qr_s = [0.0_f64; 4];
     for ry in 0..4 {
         let iy = 1 + ry;
-        let norm_u = |ix: usize| {
-            let k = iy * nx + ix;
-            u_cubic[k] / u_cubic[k].hypot(v_cubic[k])
-        };
         let scal_u = |ix: usize| u_cubic[iy * nx + ix] / max_mag;
-        row_ql_n[ry] = fquad(norm_u(0), norm_u(1), norm_u(2), 0.3 - 1.0);
         row_ql_s[ry] = fquad(scal_u(0), scal_u(1), scal_u(2), 0.3 - 1.0);
-        row_qr_n[ry] = fquad(norm_u(3), norm_u(4), norm_u(5), 0.4);
         row_qr_s[ry] = fquad(scal_u(3), scal_u(4), scal_u(5), 0.4);
     }
-    assert!((du_l - fbesl(row_ql_n[0], row_ql_n[1], row_ql_n[2], row_ql_n[3], sy)).abs() < 1e-14);
-    assert!((us_l - fbesl(row_ql_s[0], row_ql_s[1], row_ql_s[2], row_ql_s[3], sy)).abs() < 1e-14);
-    assert!((du_r - fbesl(row_qr_n[0], row_qr_n[1], row_qr_n[2], row_qr_n[3], sy)).abs() < 1e-14);
-    assert!((us_r - fbesl(row_qr_s[0], row_qr_s[1], row_qr_s[2], row_qr_s[3], sy)).abs() < 1e-14);
+    assert!(
+        (sample_l.u_scaled - fbesl(row_ql_s[0], row_ql_s[1], row_ql_s[2], row_ql_s[3], sy)).abs()
+            < 1e-14
+    );
+    assert!(
+        (sample_r.u_scaled - fbesl(row_qr_s[0], row_qr_s[1], row_qr_s[2], row_qr_s[3], sy)).abs()
+            < 1e-14
+    );
 
     // Verify 2-point linear stencil when n == 2.
     let gx2 = [0.0, 1.0];
@@ -939,11 +923,12 @@ fn map_direction_false_raw_tangent_suppresses_weak_noise_and_is_scale_invariant(
         &cfg_def,
     )
     .unwrap();
-    let ((du2, dv2), (us2, _), _) = f2
+    let s2 = f2
         .interp_norm_and_raw_cell(0, 1, 0.25, 0, 0.5, InterpolationMode::Bessel)
         .unwrap();
-    assert!((du2 - 1.0).abs() < 1e-14 && dv2.abs() < 1e-14);
-    assert!((us2 - 1.5 / 3.0).abs() < 1e-14);
+    assert!((s2.duv - 1.0).abs() < 1e-14);
+    assert!((s2.u_scaled - 1.5 / 3.0).abs() < 1e-14);
+    assert!(s2.v_scaled.abs() < 1e-14);
 
     // 2. Weak opposing noise node adjacent to strong upward flow under map_direction=false:
     // raw-vector tangent stays strongly upward (ty > 0.9) instead of being pulled by unit-inflated noise.
@@ -1110,4 +1095,669 @@ fn map_direction_false_raw_tangent_suppresses_weak_noise_and_is_scale_invariant(
     )
     .unwrap();
     assert_eq!(res_nan.curve_offsets.len(), 1);
+}
+
+#[test]
+fn issue45_fine_grid_multi_cell_step_bisect_seam_and_nonuniform_axis() {
+    // 1. Fine 1440x721 grid inside a 500x250 viewport where a single step_px=3.0 spans >8 cells.
+    let nx = 1440usize;
+    let ny = 721usize;
+    let x_coords: Vec<f64> = (0..nx).map(|i| i as f64 * 0.25).collect();
+    let y_coords: Vec<f64> = (0..ny).map(|j| -90.0 + j as f64 * 0.25).collect();
+    let disp = build_rectilinear_display_grid(
+        &x_coords,
+        &y_coords,
+        [0.0, 0.0, 500.0, 250.0],
+        false,
+        false,
+    );
+    let mut valid = vec![true; (ny - 1) * (nx - 1)];
+    let u = vec![1.0; ny * nx];
+    let v = vec![0.4; ny * nx];
+    let cfg = StreamlineConfig {
+        step_px: 3.0,
+        min_line_spacing_px: 0.0,
+        ..StreamlineConfig::default()
+    };
+    let res = trace_ncl_streamlines(
+        &u,
+        &v,
+        &x_coords,
+        &y_coords,
+        &disp,
+        &valid,
+        0.0,
+        0.0,
+        500.0,
+        250.0,
+        Some(&[180.0, 0.0]),
+        cfg,
+    )
+    .unwrap();
+    assert_eq!(res.curve_offsets.len(), 2);
+    let n_pts = res.curve_offsets[1];
+    assert!(n_pts > 50, "fine-grid trace stalled early: n_pts={n_pts}");
+    let x_start = res.data_points[0];
+    let x_end = res.data_points[(n_pts - 1) * 2];
+    assert!(
+        x_start < 10.0,
+        "backward fine-grid branch stalled at x={x_start}"
+    );
+    assert!(
+        x_end > 345.0,
+        "forward fine-grid branch stalled at x={x_end}"
+    );
+
+    // 2. Single-column seam barrier at ix=900 (x=225.0..225.25) on the fine grid:
+    // multi-cell step must NOT jump across the invalid seam column, and bisect_boundary must
+    // converge cleanly to the seam edge without discarding the approach segment.
+    let seam_col = 900usize;
+    for iy in 0..(ny - 1) {
+        valid[iy * (nx - 1) + seam_col] = false;
+    }
+    let res_seam = trace_ncl_streamlines(
+        &u,
+        &vec![0.0; ny * nx],
+        &x_coords,
+        &y_coords,
+        &disp,
+        &valid,
+        0.0,
+        0.0,
+        500.0,
+        250.0,
+        Some(&[200.0, 0.0]),
+        StreamlineConfig {
+            step_px: 3.0,
+            min_line_spacing_px: 0.0,
+            integration_direction: IntegrationDirection::Forward,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res_seam.curve_offsets.len(), 2);
+    let m_pts = res_seam.curve_offsets[1];
+    let max_x = (0..m_pts)
+        .map(|k| res_seam.data_points[k * 2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        max_x <= 225.0 + 1e-4,
+        "streamline jumped across fine-grid seam at x=225: max_x={max_x}"
+    );
+    assert!(
+        max_x >= 224.0,
+        "bisect_boundary stopped too far short of seam x=225: max_x={max_x}"
+    );
+
+    // 3. Non-uniform axis jump y = [0, 1, 2, 3, 4, 5, 1000]: normalized ratio is ~1.0 so ALL cells
+    // remain valid, whereas a real projection antimeridian fold is masked false.
+    assert!(SeamDetectionConfig::default().validate().is_ok());
+    let mut bad_seam_cfg = SeamDetectionConfig::default();
+    bad_seam_cfg.seam_ratio_limit = 1.0;
+    assert!(bad_seam_cfg.validate().is_err());
+
+    let x_nu = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+    let y_nu = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1000.0];
+    let disp_nu =
+        build_rectilinear_display_grid(&x_nu, &y_nu, [0.0, 0.0, 400.0, 500.0], false, false);
+    let valid_nu =
+        compute_rectilinear_display_cell_valid(&disp_nu, &x_nu, &y_nu, false, 360.0).unwrap();
+    assert_eq!(valid_nu.len(), (y_nu.len() - 1) * (x_nu.len() - 1));
+    assert!(
+        valid_nu.iter().all(|&ok| ok),
+        "legitimate non-uniform y jump [0..5, 1000] was falsely masked as a seam"
+    );
+
+    // Real antimeridian seam jump on a regular longitude grid must still be masked false.
+    let lon: Vec<f64> = (0..13).map(|i| i as f64 * 30.0).collect();
+    let lat: Vec<f64> = (0..5).map(|j| -40.0 + j as f64 * 20.0).collect();
+    let mut disp_seam = Vec::with_capacity(lat.len() * lon.len() * 2);
+    for (iy, _) in lat.iter().enumerate() {
+        let dy = iy as f64 * 40.0;
+        for (ix, _) in lon.iter().enumerate() {
+            // Wrap display x back from 360 -> 0 at ix >= 6 (antimeridian cut).
+            let dx = if ix < 6 {
+                180.0 + ix as f64 * 30.0
+            } else {
+                (ix - 6) as f64 * 30.0
+            };
+            disp_seam.push(dx);
+            disp_seam.push(dy);
+        }
+    }
+    let valid_fold =
+        compute_rectilinear_display_cell_valid(&disp_seam, &lon, &lat, false, 360.0).unwrap();
+    let cnx = lon.len() - 1;
+    for iy in 0..(lat.len() - 1) {
+        assert!(
+            !valid_fold[iy * cnx + 5],
+            "antimeridian seam column ix=5 was not masked at row {iy}"
+        );
+        assert!(valid_fold[iy * cnx + 2]);
+        assert!(valid_fold[iy * cnx + 8]);
+    }
+}
+
+#[test]
+fn issue47_bessel_sidelobe_coupled_duv_weighted_scale_and_column_jacobian() {
+    let nx = 6usize;
+    let ny = 6usize;
+    let gx: Vec<f64> = (0..nx).map(|i| i as f64).collect();
+    let gy: Vec<f64> = (0..ny).map(|j| j as f64).collect();
+    let disp = build_rectilinear_display_grid(&gx, &gy, [0.0, 0.0, 200.0, 200.0], false, false);
+    let valid = vec![true; (ny - 1) * (nx - 1)];
+    let grid = RectilinearDisplayGrid::new(&gx, &gy, &disp, &valid, false, 360.0).unwrap();
+    let cfg = StreamlineConfig::default();
+
+    // 1. 1e7 outer spike at ix=1 adjacent to uniform +1e-6 background in cell ix=2:
+    //    - At sx=0.0, weighted raw_scale must NOT be inflated by the zero-weight outer spike.
+    //    - At sx=0.5, Bessel negative sidelobe must NOT reverse sign (monotone bilinear fallback).
+    let mut u_spike = vec![1e-6; ny * nx];
+    let v_spike = vec![0.0; ny * nx];
+    for iy in 0..ny {
+        u_spike[iy * nx + 1] = 1e7;
+    }
+    let field_spike = VectorField2D::new(&u_spike, &v_spike, &grid, &cfg).unwrap();
+    let s_edge = field_spike
+        .interp_norm_and_raw_cell(2, 3, 0.0, 2, 0.5, InterpolationMode::Bessel)
+        .unwrap();
+    assert!(
+        s_edge.raw_scale < 1e-10,
+        "zero-weight outer 1e7 node inflated raw_scale={:e}",
+        s_edge.raw_scale
+    );
+    assert!(s_edge.u_scaled > 0.0);
+
+    let s_mid = field_spike
+        .interp_norm_and_raw_cell(2, 3, 0.5, 2, 0.5, InterpolationMode::Bessel)
+        .unwrap();
+    assert!(
+        s_mid.u_scaled > 0.0,
+        "Bessel negative sidelobe reversed flow: u_scaled={:e}",
+        s_mid.u_scaled
+    );
+    assert!(s_mid.duv > 0.99);
+
+    // 2. Strong +10 flow adjacent to tiny -1e-4 opposing node:
+    //    coupled duv must stay ~1.0 at midpoint (no phantom duv=0 wall), while a true opposing
+    //    (+1, -1) stagnation crossing yields duv == 0.0.
+    let mut u_opp = vec![10.0; ny * nx];
+    let v_opp = vec![0.0; ny * nx];
+    for iy in 0..ny {
+        u_opp[iy * nx + 3] = -1e-4;
+    }
+    let field_opp = VectorField2D::new(&u_opp, &v_opp, &grid, &cfg).unwrap();
+    let s_opp = field_opp
+        .interp_norm_and_raw_cell(2, 3, 0.5, 2, 0.5, InterpolationMode::Linear)
+        .unwrap();
+    assert!(
+        s_opp.duv > 0.99,
+        "tiny opposing node triggered phantom duv wall: duv={}",
+        s_opp.duv
+    );
+
+    let mut u_stag = vec![1.0; ny * nx];
+    let v_stag = vec![0.0; ny * nx];
+    for iy in 0..ny {
+        for ix in 3..nx {
+            u_stag[iy * nx + ix] = -1.0;
+        }
+    }
+    let field_stag = VectorField2D::new(&u_stag, &v_stag, &grid, &cfg).unwrap();
+    let s_stag = field_stag
+        .interp_norm_and_raw_cell(2, 3, 0.5, 2, 0.5, InterpolationMode::Linear)
+        .unwrap();
+    assert!(
+        s_stag.duv < 1e-14,
+        "true stagnation point did not yield duv=0: duv={}",
+        s_stag.duv
+    );
+
+    // 3. Column-wise Jacobian scale: pure vertical flow on [0, 1e-6] x [0, 1e7] (1e13 aspect ratio)
+    //    under map_direction=true must trace cleanly across the full vertical domain.
+    let x_tiny: Vec<f64> = (0..nx).map(|i| i as f64 * 2e-7).collect();
+    let y_huge: Vec<f64> = (0..ny).map(|j| j as f64 * 2e6).collect();
+    let disp_aniso =
+        build_rectilinear_display_grid(&x_tiny, &y_huge, [0.0, 0.0, 200.0, 200.0], false, false);
+    let u_vert = vec![0.0; ny * nx];
+    let v_vert = vec![1.0; ny * nx];
+    let res_vert = trace_ncl_streamlines(
+        &u_vert,
+        &v_vert,
+        &x_tiny,
+        &y_huge,
+        &disp_aniso,
+        &valid,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        Some(&[5e-7, 5e6]),
+        StreamlineConfig {
+            step_px: 2.0,
+            min_line_spacing_px: 0.0,
+            map_direction: true,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res_vert.curve_offsets.len(), 2);
+    let n_pts = res_vert.curve_offsets[1];
+    assert!(
+        n_pts > 40,
+        "extreme aspect ratio vertical flow stalled: n_pts={n_pts}"
+    );
+    assert!(res_vert.data_points[1] < 2e5);
+    assert!(res_vert.data_points[(n_pts - 1) * 2 + 1] > 9.8e6);
+
+    // 4. Issue #47a MRE: 8x8 uniform u=1 with spike column u[:, 1]=25.0 under Bessel mode.
+    //    Negative outer Bessel weights in cell x in [2, 3] undershoot us into (0, 0.5) near the
+    //    cell flanks; monotone undershoot fallback must keep duv >= 0.25 so streamlines seeded at
+    //    both x=0.5 and x=2.5 integrate smoothly eastward past x > 6.5 without stalling.
+    let nx8 = 8usize;
+    let ny8 = 8usize;
+    let x8: Vec<f64> = (0..nx8).map(|i| i as f64).collect();
+    let y8: Vec<f64> = (0..ny8).map(|j| j as f64).collect();
+    let disp8 = build_rectilinear_display_grid(&x8, &y8, [0.0, 0.0, 280.0, 280.0], false, false);
+    let valid8 = vec![true; (ny8 - 1) * (nx8 - 1)];
+    let mut u8 = vec![1.0; ny8 * nx8];
+    let v8 = vec![0.0; ny8 * nx8];
+    for iy in 0..ny8 {
+        u8[iy * nx8 + 1] = 25.0;
+    }
+    for &start_x in &[0.5_f64, 2.5_f64] {
+        let res_jet = trace_ncl_streamlines(
+            &u8,
+            &v8,
+            &x8,
+            &y8,
+            &disp8,
+            &valid8,
+            0.0,
+            0.0,
+            280.0,
+            280.0,
+            Some(&[start_x, 3.5]),
+            StreamlineConfig {
+                step_px: 2.0,
+                min_line_spacing_px: 0.0,
+                interpolation: InterpolationMode::Bessel,
+                integration_direction: IntegrationDirection::Forward,
+                ..StreamlineConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res_jet.curve_offsets.len(), 2);
+        let m_pts = res_jet.curve_offsets[1];
+        let x_end = res_jet.data_points[(m_pts - 1) * 2];
+        assert!(
+            x_end > 6.5,
+            "Issue #47a Bessel undershoot stalled streamline from start_x={start_x}: x_end={x_end:.4} (pts={m_pts})"
+        );
+    }
+}
+
+#[test]
+fn issue48_vortex_self_crossover_per_cell_arrow_cap_and_tight_curve_tangent() {
+    // 1. 4-cell vortex (3x3 nodes = 2x2 cells): must terminate cleanly around one revolution
+    //    via arc-length self-collision instead of overdrawing ~709 deg.
+    let x3 = vec![-1.0, 0.0, 1.0];
+    let y3 = vec![-1.0, 0.0, 1.0];
+    let disp3 = build_rectilinear_display_grid(&x3, &y3, [0.0, 0.0, 200.0, 200.0], false, false);
+    let valid3 = vec![true; 4];
+    let mut u3 = Vec::with_capacity(9);
+    let mut v3 = Vec::with_capacity(9);
+    for &y in &y3 {
+        for &x in &x3 {
+            u3.push(-y);
+            v3.push(x);
+        }
+    }
+    let res_v4 = trace_ncl_streamlines(
+        &u3,
+        &v3,
+        &x3,
+        &y3,
+        &disp3,
+        &valid3,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        Some(&[0.6, 0.0]),
+        StreamlineConfig {
+            step_px: 2.0,
+            min_line_spacing_px: 10.0,
+            integration_direction: IntegrationDirection::Forward,
+            interpolation: InterpolationMode::Linear,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res_v4.curve_offsets.len(), 2);
+    let n_v4 = res_v4.curve_offsets[1];
+    let mut arc_v4 = 0.0;
+    for k in 1..n_v4 {
+        arc_v4 += (res_v4.display_points[k * 2] - res_v4.display_points[(k - 1) * 2])
+            .hypot(res_v4.display_points[k * 2 + 1] - res_v4.display_points[(k - 1) * 2 + 1]);
+    }
+    // Circle of radius 60 px has circumference ~377 px; must stop near 1 loop (not 2 loops ~754 px).
+    assert!(
+        arc_v4 < 430.0,
+        "4-cell vortex overdrew multiple revolutions: arc={arc_v4:.1} px (pts={n_v4})"
+    );
+
+    // 2. 1-cell vortex (2x2 nodes = 1x1 cell): must terminate well below max_steps_per_direction.
+    let x2 = vec![-1.0, 1.0];
+    let y2 = vec![-1.0, 1.0];
+    let disp2 = build_rectilinear_display_grid(&x2, &y2, [0.0, 0.0, 200.0, 200.0], false, false);
+    let valid2 = vec![true; 1];
+    let u2 = vec![1.0, 1.0, -1.0, -1.0];
+    let v2 = vec![-1.0, 1.0, -1.0, 1.0];
+    let res_v1 = trace_ncl_streamlines(
+        &u2,
+        &v2,
+        &x2,
+        &y2,
+        &disp2,
+        &valid2,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        Some(&[0.5, 0.0]),
+        StreamlineConfig {
+            step_px: 2.0,
+            min_line_spacing_px: 10.0,
+            arrow_length_px: 16.0,
+            min_arrow_spacing_px: 30.0,
+            integration_direction: IntegrationDirection::Forward,
+            interpolation: InterpolationMode::Linear,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res_v1.curve_offsets.len(), 2);
+    let n_v1 = res_v1.curve_offsets[1];
+    let mut arc_v1 = 0.0;
+    for k in 1..n_v1 {
+        arc_v1 += (res_v1.display_points[k * 2] - res_v1.display_points[(k - 1) * 2])
+            .hypot(res_v1.display_points[k * 2 + 1] - res_v1.display_points[(k - 1) * 2 + 1]);
+    }
+    // Circle of radius 50 px has circumference ~314 px; duv slowdown gives small steps but
+    // arc-length self-collision must still terminate around 1 loop well below 4096 steps.
+    assert!(
+        arc_v1 < 400.0 && n_v1 < 2500,
+        "1-cell vortex spun excessively without self-collision termination: arc_v1={arc_v1:.1} px, n_v1={n_v1}"
+    );
+
+    // 3. Per-cell cap removed when min_arrow_spacing_px > 0: a single-cell 400 px straight line
+    //    must emit multiple arrowheads spaced by min_arrow_spacing_px instead of capping at 1.
+    let disp_wide =
+        build_rectilinear_display_grid(&x2, &y2, [0.0, 0.0, 400.0, 100.0], false, false);
+    let res_arrows = trace_ncl_streamlines(
+        &[1.0, 1.0, 1.0, 1.0],
+        &[0.0, 0.0, 0.0, 0.0],
+        &x2,
+        &y2,
+        &disp_wide,
+        &valid2,
+        0.0,
+        0.0,
+        400.0,
+        100.0,
+        Some(&[-0.9, 0.0]),
+        StreamlineConfig {
+            step_px: 2.0,
+            min_line_spacing_px: 0.0,
+            arrow_length_px: 8.0,
+            min_arrow_spacing_px: 40.0,
+            integration_direction: IntegrationDirection::Forward,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    let n_arrows = res_arrows.arrow_curve_idx.len();
+    assert!(
+        n_arrows >= 6,
+        "min_arrow_spacing_px was capped per cell: got only {n_arrows} arrows in 380 px cell"
+    );
+
+    // 4. Tight-curve arrowhead chord alignment: on a tight radius-20 px vortex with
+    //    arrow_length_px=120 px (half-length 60 px spans ~172 deg of arc), emitted arrowheads
+    //    must still align with local counter-clockwise tangent (-y, x) instead of being
+    //    deflected by a long backward chord.
+    let res_tight = trace_ncl_streamlines(
+        &u2,
+        &v2,
+        &x2,
+        &y2,
+        &disp2,
+        &valid2,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        Some(&[0.20, 0.0]),
+        StreamlineConfig {
+            step_px: 10.0,
+            min_step_factor: 0.0,
+            min_line_spacing_px: 10.0,
+            arrow_length_px: 120.0,
+            min_arrow_spacing_px: 20.0,
+            integration_direction: IntegrationDirection::Forward,
+            interpolation: InterpolationMode::Linear,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    assert!(!res_tight.arrow_curve_idx.is_empty());
+    for a in 0..res_tight.arrow_curve_idx.len() {
+        let ax = res_tight.arrow_data[a * 2];
+        let ay = res_tight.arrow_data[a * 2 + 1];
+        let tx = res_tight.arrow_disp[a * 4 + 2];
+        let ty = res_tight.arrow_disp[a * 4 + 3];
+        // Local tangent of (-y, x) is proportional to (-ay, ax).
+        let flow_mag = (-ay).hypot(ax);
+        if flow_mag > 1e-6 {
+            let dot = (tx * (-ay) + ty * ax) / flow_mag;
+            assert!(
+                dot > 0.5,
+                "tight-curve arrowhead {a} misaligned with local tangent: dot={dot:.3}"
+            );
+        }
+    }
+}
+
+#[test]
+fn issue49_closed_cyclic_cell_nx_and_wrap_neighbor() {
+    // Closed cyclic 0..360 grid (nx=5, ny=4): has_open_wrap_cell == false => cell_nx = nx - 1 = 4.
+    let x_closed = vec![0.0, 90.0, 180.0, 270.0, 360.0];
+    let y_coords = vec![0.0, 10.0, 20.0, 30.0];
+    let disp_closed = build_rectilinear_display_grid(
+        &x_closed,
+        &y_coords,
+        [0.0, 0.0, 360.0, 120.0],
+        false,
+        false,
+    );
+
+    // Closed cyclic rejects (ny - 1, nx) = 3 * 5 and accepts (ny - 1, nx - 1) = 3 * 4.
+    assert!(RectilinearDisplayGrid::new(
+        &x_closed,
+        &y_coords,
+        &disp_closed,
+        &vec![true; 3 * 5],
+        true,
+        360.0,
+    )
+    .is_err());
+
+    let valid_closed =
+        compute_rectilinear_display_cell_valid(&disp_closed, &x_closed, &y_coords, true, 360.0)
+            .unwrap();
+    assert_eq!(valid_closed.len(), 3 * 4);
+    assert!(valid_closed.iter().all(|&ok| ok));
+
+    let grid_closed = RectilinearDisplayGrid::new(
+        &x_closed,
+        &y_coords,
+        &disp_closed,
+        &valid_closed,
+        true,
+        360.0,
+    )
+    .unwrap();
+    assert_eq!(grid_closed.cell_nx, 4);
+
+    // Open cyclic 0..270 (period 360, nx=4): has_open_wrap_cell == true => cell_nx = nx = 4.
+    let x_open = vec![0.0, 90.0, 180.0, 270.0];
+    let disp_open =
+        build_rectilinear_display_grid(&x_open, &y_coords, [0.0, 0.0, 270.0, 120.0], false, false);
+    assert!(RectilinearDisplayGrid::new(
+        &x_open,
+        &y_coords,
+        &disp_open,
+        &vec![true; 3 * 3],
+        true,
+        360.0,
+    )
+    .is_err());
+    let valid_open =
+        compute_rectilinear_display_cell_valid(&disp_open, &x_open, &y_coords, true, 360.0)
+            .unwrap();
+    assert_eq!(valid_open.len(), 3 * 4);
+    // On a flat PlateCarree grid, wrap cell ix=3 (270 -> 0) jumps backward across the map => false.
+    for iy in 0..3 {
+        assert!(!valid_open[iy * 4 + 3]);
+        assert!(valid_open[iy * 4]);
+    }
+
+    // Closed cyclic polar ring: western neighbor of ix=0 wraps cleanly to cell_nx - 1 = nx - 2,
+    // and auto-seeding produces no phantom duplicate cell at ix = nx - 1.
+    let nx_p = 13usize; // 0, 30, ..., 360 (closed!)
+    let ny_p = 4usize;
+    let lon_p: Vec<f64> = (0..nx_p).map(|i| i as f64 * 30.0).collect();
+    let rad_p = vec![1.0, 2.0, 3.0, 4.0];
+    let mut disp_p = Vec::with_capacity(ny_p * nx_p * 2);
+    for &r in &rad_p {
+        for &deg in &lon_p {
+            let rad = deg.to_radians();
+            disp_p.push(150.0 + r * 30.0 * rad.cos());
+            disp_p.push(150.0 + r * 30.0 * rad.sin());
+        }
+    }
+    let valid_p =
+        compute_rectilinear_display_cell_valid(&disp_p, &lon_p, &rad_p, true, 360.0).unwrap();
+    assert_eq!(valid_p.len(), (ny_p - 1) * (nx_p - 1));
+    assert!(valid_p.iter().all(|&ok| ok));
+
+    let grid_p =
+        RectilinearDisplayGrid::new(&lon_p, &rad_p, &disp_p, &valid_p, true, 360.0).unwrap();
+    // Point at lon=345 deg (in cell ix=11 = cell_nx - 1), inverted with hint at ix=0 (lon=15 deg):
+    let (target_dx, target_dy) = grid_p.compc_to_display(11.5, 1.5).unwrap();
+    let (icx, icy) = grid_p
+        .display_to_compc_local(
+            target_dx,
+            target_dy,
+            0.5,
+            1.5,
+            12,
+            StreamlineConfig::default().newton_max_cell_step,
+            StreamlineConfig::default().newton_residual_sq_loose,
+        )
+        .unwrap();
+    assert!((icx - 11.5).abs() < 1e-5, "western wrap failed: icx={icx}");
+    assert!((icy - 1.5).abs() < 1e-5, "western wrap failed: icy={icy}");
+
+    // Verify expected_cell_nx single source of truth across closed, open, and non-cyclic axes.
+    assert_eq!(expected_cell_nx(&x_closed, true, 360.0), 4);
+    assert_eq!(expected_cell_nx(&x_open, true, 360.0), 4);
+    assert_eq!(expected_cell_nx(&x_closed, false, 360.0), 4);
+    assert_eq!(expected_cell_nx(&x_open, false, 360.0), 3);
+}
+
+#[test]
+fn compute_rectilinear_display_cell_valid_preserves_nan_bordered_coarse_grid() {
+    // 4x4 grid with NaN columns at ix=0 and ix=3: interior column ix=1 (nodes 1 -> 2) has
+    // vp_frac == 1.0 > seam_viewport_frac and no finite horizontal neighbors, yet its normalized
+    // length equals the global median so all interior cells must remain valid (true).
+    let x4 = vec![0.0, 1.0, 2.0, 3.0];
+    let y4 = vec![0.0, 1.0, 2.0, 3.0];
+    let mut disp = build_rectilinear_display_grid(&x4, &y4, [0.0, 0.0, 300.0, 300.0], false, false);
+    for iy in 0..4 {
+        for ix in [0usize, 3usize] {
+            let base = (iy * 4 + ix) * 2;
+            disp[base] = f64::NAN;
+            disp[base + 1] = f64::NAN;
+        }
+    }
+    let valid = compute_rectilinear_display_cell_valid(&disp, &x4, &y4, false, 360.0).unwrap();
+    assert_eq!(valid.len(), 3 * 3);
+    for iy in 0..3 {
+        assert!(!valid[iy * 3], "NaN-bordered left cell should be false");
+        assert!(
+            valid[iy * 3 + 1],
+            "normal interior cell (iy={iy}, ix=1) was falsely masked on NaN-bordered 4x4 grid"
+        );
+        assert!(
+            !valid[iy * 3 + 2],
+            "NaN-bordered right cell should be false"
+        );
+    }
+}
+
+#[test]
+fn step_preserves_continuity_never_hops_1cell_barrier_at_large_span() {
+    // nx=200 across a 10 px display viewport with step_px=3.0 => each step spans ~60 cells (> 8).
+    // A 1-cell invalid column at ix=100 on a continuous display_grid must halt the streamline
+    // right at the barrier rather than hopping across it.
+    let nx = 200usize;
+    let ny = 10usize;
+    let x_coords: Vec<f64> = (0..nx).map(|i| i as f64).collect();
+    let y_coords: Vec<f64> = (0..ny).map(|j| j as f64).collect();
+    let disp =
+        build_rectilinear_display_grid(&x_coords, &y_coords, [0.0, 0.0, 10.0, 10.0], false, false);
+    let cell_nx = nx - 1;
+    let mut valid = vec![true; (ny - 1) * cell_nx];
+    let barrier_ix = 100usize;
+    for iy in 0..(ny - 1) {
+        valid[iy * cell_nx + barrier_ix] = false;
+    }
+
+    let u = vec![1.0; ny * nx];
+    let v = vec![0.0; ny * nx];
+    let res = trace_ncl_streamlines(
+        &u,
+        &v,
+        &x_coords,
+        &y_coords,
+        &disp,
+        &valid,
+        0.0,
+        0.0,
+        10.0,
+        10.0,
+        Some(&[70.0, 4.5]),
+        StreamlineConfig {
+            step_px: 3.0,
+            min_line_spacing_px: 0.0,
+            integration_direction: IntegrationDirection::Forward,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res.curve_offsets.len(), 2);
+    let n_pts = res.curve_offsets[1];
+    let max_x = (0..n_pts)
+        .map(|k| res.data_points[k * 2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        max_x <= barrier_ix as f64 + 1e-4,
+        "large-span step hopped over 1-cell invalid barrier at x={barrier_ix}: max_x={max_x}"
+    );
+    assert!(
+        max_x >= (barrier_ix as f64) - 1.5,
+        "streamline stopped too far before barrier x={barrier_ix}: max_x={max_x}"
+    );
 }

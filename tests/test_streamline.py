@@ -1439,7 +1439,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
             disp = ax.transData.transform(
                 np.column_stack([lon_grid.ravel(), lat_grid.ravel()])
             ).reshape(lon_grid.shape[0], lon_grid.shape[1], 2)
-            cell_valid = compute_display_cell_valid(disp, cyclic_x=True)
+            cell_valid = compute_display_cell_valid(disp, cyclic_x=False)
             pts_q = np.array([[357.5, 10.0], [2.5, -10.0]], dtype=np.float64)
             sampled = rs_nclstream.sample_rectilinear_field_array(
                 u, lon, lat, pts_q, cyclic_x=True, period_x=360.0
@@ -2010,3 +2010,429 @@ class TestSizingSelfExclusionAndPyO3Parity:
             assert len(st_auto.lines.get_segments()) > 0
         finally:
             plt.close(fig3)
+
+
+class TestIssue46To55Regressions:
+    """Focused regression tests for Issues #46, #49, #50, #51, #52, #53, #54, #55."""
+
+    def test_cartopy_cos_lat_mercator_and_plate_carree_regrid_parity(self):
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        lon = np.linspace(-30.0, 30.0, 25)
+        lat = np.linspace(45.0, 75.0, 19)
+        u = np.full((len(lat), len(lon)), 10.0, dtype=float)
+        v = np.full((len(lat), len(lon)), 10.0, dtype=float)
+        seed = np.array([[0.0, 60.0]], dtype=float)
+
+        # 1. Mercator with regrid_shape=20 must stay conformal (~45 deg NE) and
+        #    preserve physical speed magnitude (~10 * sqrt(2)).
+        fig_m = plt.figure(figsize=(5, 5), dpi=100)
+        ax_m = fig_m.add_subplot(1, 1, 1, projection=ccrs.Mercator())
+        ax_m.set_extent([-25.0, 25.0, 50.0, 70.0], crs=ccrs.PlateCarree())
+        try:
+            st_m = streamline(
+                ax_m,
+                lon,
+                lat,
+                u,
+                v,
+                transform=ccrs.PlateCarree(),
+                regrid_shape=20,
+                start_points=seed,
+                integration_direction="forward",
+                arrowstyle="-|>",
+            )
+            fig_m.canvas.draw()
+            shaft_m = _extract_shaft_polylines(st_m, ax_m)[0]
+            delta_m = shaft_m[-1] - shaft_m[0]
+            angle_deg = float(np.degrees(np.arctan2(delta_m[1], delta_m[0])))
+            assert angle_deg == pytest.approx(45.0, abs=3.0)
+            finite_mags = st_m.magnitude[np.isfinite(st_m.magnitude)]
+            assert finite_mags.size > 0
+            np.testing.assert_allclose(
+                finite_mags, np.hypot(10.0, 10.0), rtol=1e-2, atol=1e-2
+            )
+        finally:
+            plt.close(fig_m)
+
+        # 2. PlateCarree direct vs regrid_shape=20 must both enable 1/cos(lat)
+        fig_p, (ax_direct, ax_regrid) = plt.subplots(
+            1, 2, figsize=(10, 5), subplot_kw={"projection": ccrs.PlateCarree()}
+        )
+        for ax in (ax_direct, ax_regrid):
+            ax.set_extent([-25.0, 25.0, 50.0, 70.0], crs=ccrs.PlateCarree())
+        try:
+            st_d = streamline(
+                ax_direct,
+                lon,
+                lat,
+                u,
+                v,
+                transform=ccrs.PlateCarree(),
+                start_points=seed,
+                integration_direction="forward",
+                arrowstyle="-|>",
+            )
+            st_r = streamline(
+                ax_regrid,
+                lon,
+                lat,
+                u,
+                v,
+                transform=ccrs.PlateCarree(),
+                regrid_shape=20,
+                start_points=seed,
+                integration_direction="forward",
+                arrowstyle="-|>",
+            )
+            fig_p.canvas.draw()
+            seg_d = np.asarray(st_d.lines.get_segments()[0], dtype=float)
+            seg_r = np.asarray(st_r.lines.get_segments()[0], dtype=float)
+            ang_d = float(
+                np.degrees(
+                    np.arctan2(seg_d[-1, 1] - seg_d[0, 1], seg_d[-1, 0] - seg_d[0, 0])
+                )
+            )
+            ang_r = float(
+                np.degrees(
+                    np.arctan2(seg_r[-1, 1] - seg_r[0, 1], seg_r[-1, 0] - seg_r[0, 0])
+                )
+            )
+            assert abs(ang_d - ang_r) < 1.5
+            # At 60N, dlat/dlon = cos(60) = 0.5 -> ~26.6 deg, not 45 deg
+            assert ang_r < 32.0
+        finally:
+            plt.close(fig_p)
+
+    def test_regional_0_360_regrid_shape_populates_western_hemisphere(self):
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        lon = np.linspace(230.0, 320.0, 19)
+        lat = np.linspace(15.0, 55.0, 17)
+        u = np.full((len(lat), len(lon)), 8.0, dtype=float)
+        v = np.full((len(lat), len(lon)), 2.0, dtype=float)
+
+        fig = plt.figure(figsize=(6, 4.5), dpi=100)
+        ax = fig.add_subplot(1, 1, 1, projection=ccrs.Mercator())
+        ax.set_extent([-130.0, -40.0, 15.0, 55.0], crs=ccrs.PlateCarree())
+        try:
+            st = streamline(
+                ax,
+                lon,
+                lat,
+                u,
+                v,
+                transform=ccrs.PlateCarree(),
+                regrid_shape=20,
+                density=1.0,
+            )
+            fig.canvas.draw()
+            assert len(st.lines.get_segments()) > 0
+            assert np.any(np.isfinite(st.magnitude))
+        finally:
+            plt.close(fig)
+
+    def test_closed_cyclic_cartesian_and_plate_carree_zero_cover_right_edge(self):
+        lon = np.linspace(0.0, 360.0, 37)
+        lat = np.linspace(-60.0, 60.0, 13)
+        u = np.full((len(lat), len(lon)), 6.0, dtype=float)
+        v = np.zeros_like(u)
+
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
+        try:
+            st = streamline(ax, lon, lat, u, v, cyclic=True, density=1.2)
+            fig.canvas.draw()
+            segs = st.lines.get_segments()
+            assert len(segs) > 0
+            max_x = max(float(np.max(np.asarray(s)[:, 0])) for s in segs)
+            assert max_x > 355.0
+            for seg in segs:
+                arr = np.asarray(seg, dtype=float)
+                assert np.all(np.hypot(np.diff(arr[:, 0]), np.diff(arr[:, 1])) < 60.0)
+        finally:
+            plt.close(fig)
+
+    def test_masked_array_color_and_linewidth_do_not_leak_fill_value(self):
+        x = np.linspace(0.0, 10.0, 11)
+        y = np.linspace(0.0, 10.0, 11)
+        u = np.ma.masked_array(np.full((11, 11), 4.0), mask=False, fill_value=1e20)
+        v = np.ma.masked_array(np.full((11, 11), 1.0), mask=False, fill_value=1e20)
+        mask = np.zeros((11, 11), dtype=bool)
+        mask[5, 5] = True
+
+        c_raw = np.full((11, 11), 5.0, dtype=np.float64)
+        c_raw[5, 5] = 1e20
+        color_ma = np.ma.masked_array(c_raw, mask=mask, fill_value=1e20)
+
+        lw_raw = np.full((11, 11), 2, dtype=np.int64)
+        lw_raw[5, 5] = 999999
+        lw_ma = np.ma.masked_array(lw_raw, mask=mask, fill_value=999999)
+
+        fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            st = streamline(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                color=color_ma,
+                linewidth=lw_ma,
+                arrowstyle="-|>",
+            )
+            fig.canvas.draw()
+            arr = np.asarray(st.lines.get_array(), dtype=float)
+            assert arr.size > 0
+            assert float(np.max(np.abs(arr))) < 100.0
+            lws = np.asarray(st.lines.get_linewidth(), dtype=float)
+            assert float(np.max(lws)) < 100.0
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
+    def test_polar_axes_branch_cut_unwraps_shafts_and_arrowheads(self, arrowstyle):
+        theta = np.linspace(0.0, 2.0 * np.pi, 37)
+        r = np.linspace(0.5, 4.0, 11)
+        # Pure azimuthal counter-clockwise flow crossing theta=0 and theta=pi
+        u = np.full((len(r), len(theta)), 1.0, dtype=float)
+        v = np.zeros_like(u)
+
+        fig, ax = plt.subplots(
+            figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"}
+        )
+        try:
+            st = streamline(
+                ax,
+                theta,
+                r,
+                u,
+                v,
+                cyclic=True,
+                arrowstyle=arrowstyle,
+                density=1.0,
+            )
+            fig.canvas.draw()
+            segs = st.lines.get_segments()
+            assert len(segs) > 0
+            for seg in segs:
+                arr = np.asarray(seg, dtype=float)
+                if len(arr) >= 2:
+                    assert np.all(np.abs(np.diff(arr[:, 0])) < np.pi)
+            if arrowstyle == "-|>":
+                assert len(st.arrows) == 1
+                for path in st.arrows[0].get_paths():
+                    verts = np.asarray(path.vertices, dtype=float)
+                    assert float(np.ptp(verts[:, 0])) < np.pi
+        finally:
+            plt.close(fig)
+
+    def test_filled_heads_2d_lw_empty_arrows_and_live_cmap_sync_and_partial_inv(self):
+        from skybornplot._core.geometry import _display_points_to_data
+
+        x = np.linspace(0.0, 10.0, 11)
+        y = np.linspace(0.0, 10.0, 11)
+        xx, _ = np.meshgrid(x, y, indexing="xy")
+        u = np.full((11, 11), 4.0, dtype=float)
+        v = np.full((11, 11), 0.5, dtype=float)
+        lw_field = 1.0 + 0.1 * xx
+
+        # 1. 2D linewidth field with zero emitted arrowheads must not raise TypeError
+        fig1, ax1 = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            st_no_arrows = streamline(
+                ax1,
+                x,
+                y,
+                u,
+                v,
+                linewidth=lw_field,
+                arrowstyle="-|>",
+                min_arrow_spacing=5.0,
+            )
+            fig1.canvas.draw()
+            assert len(st_no_arrows.lines.get_segments()) > 0
+        finally:
+            plt.close(fig1)
+
+        # 2. Unscaled norm + live set_cmap / set_clim / set_norm sync on arrows[0]
+        fig2, ax2 = plt.subplots(figsize=(5, 4), dpi=100)
+        try:
+            scalar = 1.0 + 0.8 * xx
+            st = streamline(
+                ax2,
+                x,
+                y,
+                u,
+                v,
+                color=scalar,
+                cmap="viridis",
+                norm=mcolors.Normalize(),
+                arrowstyle="-|>",
+            )
+            fig2.canvas.draw()
+            assert st.lines.norm.scaled()
+            assert len(st.arrows) == 1
+            fc_before = np.asarray(st.arrows[0].get_facecolor(), dtype=float).copy()
+            assert len(fc_before) > 0
+
+            st.lines.set_cmap("plasma")
+            fc_plasma = np.asarray(st.arrows[0].get_facecolor(), dtype=float).copy()
+            assert not np.allclose(fc_before, fc_plasma)
+
+            st.lines.set_clim(2.0, 4.0)
+            fc_clim = np.asarray(st.arrows[0].get_facecolor(), dtype=float).copy()
+            assert not np.allclose(fc_plasma, fc_clim)
+        finally:
+            plt.close(fig2)
+
+        # 3. _display_points_to_data(..., allow_partial=True) preserves finite rows
+        class _PartialInvTransform:
+            def inverted(self):
+                return self
+
+            def transform(self, pts):
+                out = np.asarray(pts, dtype=float).copy()
+                out[1] = np.nan
+                return out
+
+        pts = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=float)
+        assert _display_points_to_data(_PartialInvTransform(), pts) is None
+        partial_out = _display_points_to_data(
+            _PartialInvTransform(), pts, allow_partial=True
+        )
+        assert partial_out is not None
+        assert np.all(np.isfinite(partial_out[0]))
+        assert np.all(np.isnan(partial_out[1]))
+        assert np.all(np.isfinite(partial_out[2]))
+
+    def test_dataarray_transposed_dims_and_keyword_only_dispatch(self):
+        lon = xr.DataArray(np.linspace(0.0, 10.0, 11), dims=("lon",))
+        lat = xr.DataArray(np.linspace(-5.0, 5.0, 9), dims=("lat",))
+        u_lon_lat = xr.DataArray(np.full((11, 9), 3.0), dims=("lon", "lat"))
+        v_lon_lat = xr.DataArray(np.full((11, 9), 1.0), dims=("lon", "lat"))
+        c_lon_lat = xr.DataArray(
+            np.arange(99, dtype=float).reshape(11, 9), dims=("lon", "lat")
+        )
+        ds = xr.Dataset(
+            {"u": u_lon_lat, "v": v_lon_lat}, coords={"lon": lon, "lat": lat}
+        )
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 4), dpi=100)
+        try:
+            st_arr = streamline(
+                ax=ax1,
+                x=lon,
+                y=lat,
+                u=u_lon_lat,
+                v=v_lon_lat,
+                color=c_lon_lat,
+            )
+            st_ds = streamline(
+                ds=ds, x="lon", y="lat", u="u", v="v", ax=ax2
+            )
+            assert len(st_arr.lines.get_segments()) > 0
+            assert len(st_ds.lines.get_segments()) > 0
+        finally:
+            plt.close(fig)
+
+    def test_validation_log_minpos_and_all_nan_colormapping(self):
+        x = np.linspace(0.0, 10.0, 11)
+        y = np.array([0.0, 50.0, 200.0, 500.0, 1000.0], dtype=float)
+        u = np.full((len(y), len(x)), 3.0, dtype=float)
+        v = np.zeros_like(u)
+
+        fig, (ax_val, ax_log, ax_nan) = plt.subplots(1, 3, figsize=(12, 4), dpi=100)
+        try:
+            for bad_kwargs in (
+                {"arrowsize": None},
+                {"arrow_half_angle_rad": None},
+                {"min_step_factor": None},
+                {"crossover_check_count": None},
+                {"crossover_check_count": True},
+                {"density": np.inf},
+                {"density": np.nan},
+            ):
+                with pytest.raises(ValueError):
+                    streamline(ax_val, x, y, u, v, **bad_kwargs)
+
+            # Log-scale minpos when y[0] == 0.0
+            streamline(ax_log, x, y, u, v, map_direction=False)
+            assert ax_log.dataLim.minposy == pytest.approx(50.0)
+            ax_log.set_yscale("log")
+            fig.canvas.draw()
+            ymin, ymax = ax_log.get_ylim()
+            assert ymin <= 50.0
+            assert ymax >= 1000.0
+
+            # All-NaN field preserves cmap, clim, and works with fig.colorbar
+            u_nan = np.full_like(u, np.nan)
+            v_nan = np.full_like(v, np.nan)
+            st_nan = streamline(
+                ax_nan,
+                x,
+                y,
+                u_nan,
+                v_nan,
+                color="magnitude",
+                cmap="plasma",
+                vmin=1.0,
+                vmax=9.0,
+            )
+            assert st_nan.lines.get_cmap().name == "plasma"
+            assert st_nan.lines.get_clim() == pytest.approx((1.0, 9.0))
+            cbar = fig.colorbar(st_nan.lines, ax=ax_nan)
+            assert cbar is not None
+        finally:
+            plt.close(fig)
+
+    def test_closed_2pi_polar_cyclic_period_and_cell_valid_shape(self):
+        from skybornplot._core.streamline_engine import (
+            _compute_display_grid_and_validity,
+            _resolve_period_x,
+        )
+
+        theta_closed = np.linspace(0.0, 2.0 * np.pi, 37)
+        r = np.linspace(0.5, 4.0, 11)
+        assert _resolve_period_x(theta_closed, True) == pytest.approx(2.0 * np.pi)
+        assert _resolve_period_x(
+            np.linspace(0.0, 2.0 * np.pi, 36, endpoint=False), True
+        ) == pytest.approx(2.0 * np.pi)
+        # Non-polar 6-unit periodic axis must NOT be snapped to 2*pi
+        assert _resolve_period_x(np.arange(0.0, 6.0, 1.0), True) == pytest.approx(6.0)
+
+        fig, ax = plt.subplots(
+            figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"}
+        )
+        try:
+            u = np.full((len(r), len(theta_closed)), 1.0, dtype=float)
+            v = np.zeros_like(u)
+            st = streamline(
+                ax,
+                theta_closed,
+                r,
+                u,
+                v,
+                cyclic=True,
+                arrowstyle="-|>",
+                density=1.0,
+            )
+            fig.canvas.draw()
+            disp_result = _compute_display_grid_and_validity(
+                theta_closed,
+                r,
+                ax.transData,
+                cyclic_x=True,
+                period_x=2.0 * np.pi,
+            )
+            assert disp_result is not None
+            _, cell_valid = disp_result
+            # Closed 0..2*pi grid (nx=37) must have (ny - 1, nx - 1) = (10, 36) cells
+            assert cell_valid.shape == (len(r) - 1, len(theta_closed) - 1)
+            assert np.all(cell_valid)
+            segs = st.lines.get_segments()
+            assert len(segs) > 0
+            for seg in segs:
+                arr = np.asarray(seg, dtype=float)
+                assert np.all(np.abs(np.diff(arr[:, 0])) < np.pi)
+        finally:
+            plt.close(fig)

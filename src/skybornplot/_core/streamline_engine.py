@@ -11,15 +11,16 @@ import matplotlib.lines as mlines
 import numpy as np
 
 from .._adapters.grid_prepare import (
-    _has_cyclic_longitude_endpoint,
+    _extend_open_cyclic_fields,
     _normalize_density_pair,
+    _resolve_cyclic_x_axis,
 )
 from .._artists import vector_artists as _artist_helpers
-from .._plot_rs.nclcurly import (
-    compute_display_cell_valid as _rs_compute_display_cell_valid,
-)
 from .._plot_rs.nclstream import (
     build_streamline_arrow_geometry as _rs_build_streamline_arrow_geometry,
+)
+from .._plot_rs.nclstream import (
+    compute_rectilinear_display_cell_valid as _rs_compute_rectilinear_display_cell_valid,
 )
 from .._plot_rs.nclstream import (
     sample_rectilinear_field_array as _rs_sample_rectilinear_field_array,
@@ -87,16 +88,23 @@ _STREAMLINE_NCL_KWARG_NAMES = (
 )
 
 
-def _normalize_positive_int(value: Any, name: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(  # noqa: TRY004
-            f"{name} must be a positive integer, got {value!r}"
-        )
+def _normalize_int(value: Any, name: str) -> int:
+    if value is None or isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    if isinstance(value, (float, np.floating)):
+        numeric_f = float(value)
+        if not np.isfinite(numeric_f) or not numeric_f.is_integer():
+            raise ValueError(f"{name} must be an integer, got {value!r}")
+        return int(numeric_f)
     try:
-        numeric = int(value)
+        return int(value)
     except (TypeError, ValueError) as err:
-        raise ValueError(f"{name} must be a positive integer, got {value!r}") from err
-    if numeric < 1 or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError(f"{name} must be an integer, got {value!r}") from err
+
+
+def _normalize_positive_int(value: Any, name: str) -> int:
+    numeric = _normalize_int(value, name)
+    if numeric < 1:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
     return numeric
 
@@ -113,16 +121,7 @@ def _is_magnitude_color_spec(color: Any) -> bool:
 
 
 def _resolve_period_x(x_coords: np.ndarray, cyclic_x: bool) -> float:
-    if not cyclic_x or len(x_coords) < 2:
-        return 360.0
-    if _has_cyclic_longitude_endpoint(x_coords, period=360.0):
-        return 360.0
-    diffs = np.diff(x_coords)
-    step_est = float(np.median(diffs))
-    span = float(x_coords[-1] - x_coords[0]) + step_est
-    if abs(span - 360.0) <= max(abs(step_est) * 1.5, 5.0):
-        return 360.0
-    return max(span, 1e-12)
+    return _resolve_cyclic_x_axis(x_coords, cyclic_x)[1]
 
 
 def _prepare_rectilinear_axes_and_fields(
@@ -292,6 +291,7 @@ def _compute_display_grid_and_validity(
     transform: Any,
     *,
     cyclic_x: bool,
+    period_x: float = 360.0,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     node_x, node_y = np.meshgrid(x_coords, y_coords, indexing="xy")
     try:
@@ -310,7 +310,13 @@ def _compute_display_grid_and_validity(
         return None
 
     cell_valid = np.asarray(
-        _rs_compute_display_cell_valid(display_grid, cyclic_x=bool(cyclic_x)),
+        _rs_compute_rectilinear_display_cell_valid(
+            x_coords,
+            y_coords,
+            display_grid,
+            cyclic_x=bool(cyclic_x),
+            period_x=float(period_x),
+        ),
         dtype=bool,
     )
     return np.ascontiguousarray(display_grid, dtype=np.float64), np.ascontiguousarray(
@@ -403,10 +409,10 @@ def _streamline_ncl_impl(
     alpha = _normalize_artist_alpha(alpha)
     density_scalar = _normalize_density_scalar(density)
 
-    arrowsize_val = _vector_engine._validate_positive_finite_optional(
+    arrowsize_val = _vector_engine._validate_required_positive_finite(
         arrowsize, "arrowsize"
     )
-    half_angle_val = _vector_engine._validate_positive_finite_optional(
+    half_angle_val = _vector_engine._validate_required_positive_finite(
         arrow_half_angle_rad, "arrow_half_angle_rad"
     )
     if half_angle_val >= math.pi / 2.0:
@@ -428,7 +434,7 @@ def _streamline_ncl_impl(
     arrow_length_val = _vector_engine._validate_positive_finite_optional(
         arrow_length, "arrow_length"
     )
-    min_step_factor_val = _vector_engine._validate_positive_finite_optional(
+    min_step_factor_val = _vector_engine._validate_required_positive_finite(
         min_step_factor, "min_step_factor", allow_zero=True
     )
     explicit_line_start_stride = (
@@ -440,8 +446,11 @@ def _streamline_ncl_impl(
     length_check_count_val = _normalize_positive_int(
         length_check_count, "length_check_count"
     )
+    validated_crossover_count = _normalize_int(
+        crossover_check_count, "crossover_check_count"
+    )
     crossover_check_count_val = (
-        0 if not broken_streamlines else int(crossover_check_count)
+        0 if not broken_streamlines else validated_crossover_count
     )
 
     effective_map_direction = (
@@ -456,18 +465,7 @@ def _streamline_ncl_impl(
                 x, y, u, v, color=color, linewidth=linewidth
             )
         )
-        if cyclic:
-            x_coords, y_coords, u_arr, v_arr, color, linewidth, cyclic_x = (
-                _vector_engine._strip_closed_cyclic_column(
-                    x_coords, y_coords, u_arr, v_arr, color=color, linewidth=linewidth
-                )
-            )
-            x_coords = np.ascontiguousarray(x_coords, dtype=np.float64)
-            y_coords = np.ascontiguousarray(y_coords, dtype=np.float64)
-            u_arr = np.ascontiguousarray(u_arr, dtype=np.float64)
-            v_arr = np.ascontiguousarray(v_arr, dtype=np.float64)
-        else:
-            cyclic_x = False
+        cyclic_x = bool(cyclic)
         magnitude = np.hypot(u_arr, v_arr)
     else:
         x_coords = x
@@ -477,7 +475,7 @@ def _streamline_ncl_impl(
         cyclic_x = bool(cyclic)
         magnitude = existing_result.magnitude
 
-    period_x = _resolve_period_x(x_coords, cyclic_x)
+    has_closed_cyclic_endpoint, period_x = _resolve_cyclic_x_axis(x_coords, cyclic_x)
     grid_shape = (int(y_coords.size), int(x_coords.size))
 
     if zorder is None:
@@ -491,9 +489,13 @@ def _streamline_ncl_impl(
 
     resolved_color_input = magnitude if _is_magnitude_color_spec(color) else color
     x_extent_max = (
-        float(x_coords[0]) + float(period_x)
-        if cyclic_x and len(x_coords) >= 2
-        else float(x_coords[-1])
+        float(x_coords[-1])
+        if has_closed_cyclic_endpoint
+        else (
+            float(x_coords[0]) + float(period_x)
+            if cyclic_x and len(x_coords) >= 2
+            else float(x_coords[-1])
+        )
     )
     _artist_helpers._update_axes_datalim_for_grid(
         axes,
@@ -503,15 +505,20 @@ def _streamline_ncl_impl(
         float(y_coords[-1]),
         transform,
         existing_result=existing_result,
+        x_minpos=_artist_helpers._min_positive_finite(x_coords),
+        y_minpos=_artist_helpers._min_positive_finite(y_coords),
     )
 
     artist_transform, artist_inverse_transform, bake_display_geometry = (
         _vector_engine._resolve_artist_coordinate_context(axes, transform)
     )
+    is_polar_axes = _vector_engine._is_matplotlib_polar_axes(axes)
+    effective_target_crs = (
+        getattr(axes, "projection", None) if regridded else transform
+    )
     geographic_cos_lat = bool(
         effective_map_direction
-        and not regridded
-        and _is_geographic_transform(axes, transform)
+        and _is_geographic_transform(axes, effective_target_crs)
     )
 
     valid_magnitude = magnitude[np.isfinite(magnitude)]
@@ -520,6 +527,15 @@ def _streamline_ncl_impl(
         edgecolor = "face"
 
     if valid_magnitude.size == 0:
+        use_empty_colormapping = _artist_helpers._should_use_empty_colormapping(
+            resolved_color_input,
+            grid_shape,
+            cmap=cmap,
+            norm=norm,
+            vmin=vmin,
+            vmax=vmax,
+            color_is_magnitude=_is_magnitude_color_spec(color),
+        )
         return _artist_helpers._handle_empty_magnitude_result(
             axes,
             existing_result=existing_result,
@@ -528,6 +544,11 @@ def _streamline_ncl_impl(
             alpha=alpha,
             rasterized=rasterized,
             resolved_zero_label=resolved_zero_label,
+            cmap=cmap,
+            norm=norm,
+            vmin=vmin,
+            vmax=vmax,
+            use_colormapping=use_empty_colormapping,
             build_result_fn=lambda lc, zero_field_text: StreamlinePlotSet(
                 lc,
                 (),
@@ -538,8 +559,10 @@ def _streamline_ncl_impl(
                 axes,
                 linewidth,
                 color,
-                _artist_helpers._resolve_cmap(cmap, allow_none=True),
-                norm,
+                lc.cmap
+                if use_empty_colormapping
+                else _artist_helpers._resolve_cmap(cmap, allow_none=True),
+                lc.norm if use_empty_colormapping else norm,
                 arrowsize_val,
                 arrowstyle,
                 start_points,
@@ -637,13 +660,43 @@ def _streamline_ncl_impl(
     vx1 = float(axes.bbox.x1)
     vy1 = float(axes.bbox.y1)
 
+    has_open_wrap_cell = bool(
+        cyclic_x
+        and ((float(x_coords[0]) + float(period_x)) - float(x_coords[-1]))
+        > 1e-9 * float(period_x)
+    )
+    trace_x = x_coords
+    trace_u = u_arr
+    trace_v = v_arr
     grid_display = (
         _compute_display_grid_and_validity(
-            x_coords, y_coords, transform, cyclic_x=cyclic_x
+            trace_x,
+            y_coords,
+            transform,
+            cyclic_x=cyclic_x,
+            period_x=period_x,
         )
         if (vx1 > vx0 and vy1 > vy0 and in_range_magnitude.size > 0)
         else None
     )
+    if (
+        grid_display is not None
+        and has_open_wrap_cell
+        and not np.any(grid_display[1][:, -1])
+    ):
+        ext_x, _ = _extend_open_cyclic_fields(x_coords, period_x, dtype=np.float64)
+        ext_display = _compute_display_grid_and_validity(
+            ext_x,
+            y_coords,
+            transform,
+            cyclic_x=True,
+            period_x=period_x,
+        )
+        if ext_display is not None and np.any(ext_display[1][:, -1]):
+            trace_x, [trace_u, trace_v] = _extend_open_cyclic_fields(
+                x_coords, period_x, u_arr, v_arr, dtype=np.float64
+            )
+            grid_display = ext_display
 
     shaft_points = np.empty((0, 2), dtype=np.float64)
     packed_data_points = np.empty((0, 2), dtype=np.float64)
@@ -664,9 +717,9 @@ def _streamline_ncl_impl(
             raw_arrow_data,
             raw_arrow_curve_idx,
         ) = _rs_trace_ncl_streamlines(
-            u_arr,
-            v_arr,
-            x_coords,
+            trace_u,
+            trace_v,
+            trace_x,
             y_coords,
             display_grid,
             cell_valid,
@@ -732,6 +785,10 @@ def _streamline_ncl_impl(
                         _display_points_to_data,
                     )
                 )
+                if is_polar_axes and len(shaft_points) > 0:
+                    shaft_points = _vector_engine._unwrap_polar_packed_curves(
+                        shaft_points, packed_curve_offsets
+                    )
                 if np.all(keep):
                     packed_data_points = raw_data_points
                 elif np.any(keep):
@@ -878,6 +935,7 @@ def _streamline_ncl_impl(
                     artist_transform,
                     display_arrow_verts.reshape(-1, 2),
                     inverse_transform=artist_inverse_transform,
+                    allow_partial=True,
                 )
                 if data_arrow_pts is not None:
                     data_arrow_verts = np.asarray(
@@ -886,6 +944,13 @@ def _streamline_ncl_impl(
                     finite_valid = np.isfinite(data_arrow_verts).all(axis=(1, 2))
                     if np.any(finite_valid):
                         arrow_verts = data_arrow_verts[finite_valid]
+                        if bake_display_geometry and is_polar_axes:
+                            arrow_verts = (
+                                _vector_engine._unwrap_polar_arrow_vertices(
+                                    arrow_verts,
+                                    tip_index=1 if arrowstyle == "->" else 0,
+                                )
+                            )
                         arrow_sources = arrow_curve_idx[finite_valid]
                         if use_multicolor_lines and arrow_scalars is not None:
                             arrow_scalars_kept = arrow_scalars[finite_valid]
@@ -928,7 +993,11 @@ def _streamline_ncl_impl(
             head_lw_source = (
                 arrow_lwd_kept
                 if arrow_lwd_kept is not None
-                else float(linewidth)
+                else (
+                    np.empty(0, dtype=np.float64)
+                    if line_width_field is not None
+                    else float(linewidth)
+                )
             )
             (
                 streamlines,
@@ -986,6 +1055,11 @@ def _streamline_ncl_impl(
         artist_transform=artist_transform,
         resolved_zero_label=resolved_zero_label,
         has_vectors=(n_valid > 0),
+        polygon_scalars=(
+            arrow_scalars_kept
+            if (use_filled_heads and use_multicolor_lines and n_valid > 0)
+            else None
+        ),
     )
     if synced is None:
         existing_result.resolution = resolution

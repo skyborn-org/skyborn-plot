@@ -48,6 +48,11 @@ _MAX_NATIVE_TRACE_STEPS = 4096
 
 
 def _as_f64(arr):
+    if np.ma.isMaskedArray(arr):
+        return np.asarray(
+            np.ma.filled(np.ma.asarray(arr, dtype=np.float64), np.nan),
+            dtype=np.float64,
+        )
     if isinstance(arr, np.ndarray) and arr.dtype == np.float64:
         return arr
     return np.asarray(arr, dtype=np.float64)
@@ -74,7 +79,10 @@ def _trace_step_budget(max_length_px):
 
 def _native_field_array(field):
     if np.ma.isMaskedArray(field):
-        return np.asarray(np.ma.filled(field, np.nan), dtype=np.float64)
+        return np.asarray(
+            np.ma.filled(np.ma.asarray(field, dtype=np.float64), np.nan),
+            dtype=np.float64,
+        )
     return _as_f64(field)
 
 
@@ -466,6 +474,10 @@ def _call_native_trace_ncl_direction(
     if native_tracer is _rs_trace_ncl_direction:
         max_steps = _trace_step_budget(max_length_px)
         cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
+        geographic_cos_lat = bool(
+            getattr(native_trace_context, "geographic_cos_lat", False)
+        )
+        geo_kwargs = {"geographic_cos_lat": True} if geographic_cos_lat else {}
         curve = _rs_trace_ncl_direction(
             native_trace_context.u,
             native_trace_context.v,
@@ -488,6 +500,7 @@ def _call_native_trace_ncl_direction(
             max_steps,
             False,
             cyclic_x,
+            **geo_kwargs,
         )
         if curve is None:
             return None
@@ -557,6 +570,8 @@ def _trace_kwargs(
     }
     if bool(getattr(native_trace_context, "cyclic_x", False)):
         kwargs["cyclic_x"] = True
+    if bool(getattr(native_trace_context, "geographic_cos_lat", False)):
+        kwargs["geographic_cos_lat"] = True
     return kwargs
 
 
@@ -575,6 +590,10 @@ def _call_native_trace_ncl_direction_with_display(
     if native_tracer is _rs_trace_ncl_direction:
         max_steps = _trace_step_budget(max_length_px)
         cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
+        geographic_cos_lat = bool(
+            getattr(native_trace_context, "geographic_cos_lat", False)
+        )
+        geo_kwargs = {"geographic_cos_lat": True} if geographic_cos_lat else {}
         traced = _rs_trace_ncl_direction(
             native_trace_context.u,
             native_trace_context.v,
@@ -597,6 +616,7 @@ def _call_native_trace_ncl_direction_with_display(
             max_steps,
             True,
             cyclic_x,
+            **geo_kwargs,
         )
         if traced is None:
             return None
@@ -707,6 +727,10 @@ def _call_native_trace_ncl_glyphs_batch(
             return [], [], []
 
         cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
+        geographic_cos_lat = bool(
+            getattr(native_trace_context, "geographic_cos_lat", False)
+        )
+        geo_kwargs = {"geographic_cos_lat": True} if geographic_cos_lat else {}
         data_points, display_points, curve_offsets, valid_indices, truncated_count = (
             _rs_trace_ncl_glyphs_batch(
                 native_trace_context.u,
@@ -727,6 +751,7 @@ def _call_native_trace_ncl_glyphs_batch(
                 native_trace_context.viewport_x1,
                 native_trace_context.viewport_y1,
                 cyclic_x,
+                **geo_kwargs,
             )
         )
 
@@ -791,6 +816,8 @@ def _call_native_trace_ncl_glyphs_batch(
     }
     if cyclic_x:
         batch_kwargs["cyclic_x"] = True
+    if bool(getattr(native_trace_context, "geographic_cos_lat", False)):
+        batch_kwargs["geographic_cos_lat"] = True
     data_points, display_points, curve_offsets, valid_indices, truncated_count = (
         native_batch_tracer(**batch_kwargs)
     )

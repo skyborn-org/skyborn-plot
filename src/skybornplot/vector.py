@@ -357,6 +357,8 @@ def _array_curly_vector(
     polar: bool = False,
     zero_field_label: str | bool | None = None,
     color_along_curve: bool = False,
+    *,
+    regridded: bool = False,
 ) -> CurlyVectorPlotSet:
     """
     Draw NCL-like curved vector glyphs for a 2D vector flow.
@@ -573,14 +575,14 @@ def _array_curly_vector(
                 "If 'linewidth' is given, it must match the shape of the (x, y) grid"
             )
 
-        regridded = _regrid_non_uniform_vectors_to_uniform(
+        uniform_regridded = _regrid_non_uniform_vectors_to_uniform(
             x,
             y,
             u,
             v,
             *([field for field in (color_field, linewidth_field) if field is not None]),
         )
-        x, y, u, v, *scalar_fields = regridded
+        x, y, u, v, *scalar_fields = uniform_regridded
         scalar_iter = iter(scalar_fields)
         if color_field is not None:
             color = next(scalar_iter)
@@ -594,6 +596,7 @@ def _array_curly_vector(
         u,
         v,
         **_collect_named_kwargs(locals(), _CURLY_VECTOR_NCL_KWARG_NAMES),
+        regridded=regridded,
     )
 
 
@@ -639,6 +642,7 @@ def _curly_vector_ncl(
     zero_field_label=None,
     color_along_curve=False,
     *,
+    regridded: bool = False,
     existing_result=None,
 ):
     if existing_result is None:
@@ -729,7 +733,16 @@ def _curly_vector_ncl(
     if existing_result is None:
         # Retain only plot arguments. The native adapters above are local to a
         # render and need not be serialised when a Figure is pickled.
-        rebuild = partial(_curly_vector_ncl, axes, x, y, u=u, v=v, **plot_args)
+        rebuild = partial(
+            _curly_vector_ncl,
+            axes,
+            x,
+            y,
+            u=u,
+            v=v,
+            regridded=regridded,
+            **plot_args,
+        )
     return _vector_engine._curly_vector_ncl_impl(
         axes=axes,
         x=x,
@@ -737,6 +750,7 @@ def _curly_vector_ncl(
         u=u,
         v=v,
         **plot_args,
+        regridded=regridded,
         existing_result=existing_result,
         rebuild=rebuild,
         grid_cls=Grid,

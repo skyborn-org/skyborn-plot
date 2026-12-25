@@ -11,7 +11,10 @@ pub mod trace;
 #[cfg(test)]
 mod tests;
 
-pub use grid::sample_rectilinear_field_array;
+pub use grid::{
+    compute_rectilinear_display_cell_valid, compute_rectilinear_display_cell_valid_with_config,
+    expected_cell_nx, sample_rectilinear_field_array, SeamDetectionConfig,
+};
 pub use trace::{build_streamline_arrow_geometry, trace_ncl_streamlines};
 
 /// Error returned when an `ncl_stream` kernel receives invalid array dimensions or parameters.

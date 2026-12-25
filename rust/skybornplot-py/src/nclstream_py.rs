@@ -5,9 +5,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use skybornplot_core::ncl_stream::{
     build_streamline_arrow_geometry as rs_build_streamline_arrow_geometry,
+    compute_rectilinear_display_cell_valid_with_config as rs_compute_rectilinear_display_cell_valid_with_config,
+    expected_cell_nx as rs_expected_cell_nx,
     sample_rectilinear_field_array as rs_sample_rectilinear_field_array,
     trace_ncl_streamlines as rs_trace_ncl_streamlines, IntegrationDirection, InterpolationMode,
-    NclStreamError, StreamArrowStyle, StreamlineConfig,
+    NclStreamError, SeamDetectionConfig, StreamArrowStyle, StreamlineConfig,
 };
 
 use crate::{maybe_detach, usize_vec_to_intp, validate_points_shape, BoolBuffer, F64Buffer};
@@ -38,6 +40,44 @@ fn parse_nonneg_usize(value: isize, name: &str) -> PyResult<usize> {
         return Err(PyValueError::new_err(format!("{name} must be >= 0")));
     }
     Ok(value as usize)
+}
+
+type RectilinearDisplayInputs<'py> = (F64Buffer<'py>, F64Buffer<'py>, F64Buffer<'py>, usize, usize);
+
+fn extract_rectilinear_display_inputs<'py>(
+    py: Python<'py>,
+    x_coords: &Bound<'py, PyAny>,
+    y_coords: &Bound<'py, PyAny>,
+    display_grid: &Bound<'py, PyAny>,
+) -> PyResult<RectilinearDisplayInputs<'py>> {
+    let x_buf = F64Buffer::extract(py, x_coords)?;
+    let y_buf = F64Buffer::extract(py, y_coords)?;
+    let disp_buf = F64Buffer::extract(py, display_grid)?;
+
+    if x_buf.shape().len() != 1 || y_buf.shape().len() != 1 {
+        return Err(PyValueError::new_err(
+            "x_coords and y_coords must be 1D float64 arrays",
+        ));
+    }
+    let disp_shape = disp_buf.shape();
+    if disp_shape.len() != 3 || disp_shape[2] != 2 {
+        return Err(PyValueError::new_err(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
+    }
+
+    let ny = y_buf.shape()[0];
+    let nx = x_buf.shape()[0];
+    if nx < 2 || ny < 2 {
+        return Err(PyValueError::new_err(
+            "x_coords and y_coords must contain at least 2 coordinates",
+        ));
+    }
+    if disp_shape[0] != ny || disp_shape[1] != nx {
+        return Err(PyValueError::new_err("display_grid must match (ny, nx, 2)"));
+    }
+
+    Ok((x_buf, y_buf, disp_buf, ny, nx))
 }
 
 #[pyfunction]
@@ -197,40 +237,30 @@ fn trace_ncl_streamlines<'py>(
 
     let u_buf = F64Buffer::extract(py, u)?;
     let v_buf = F64Buffer::extract(py, v)?;
-    let x_buf = F64Buffer::extract(py, x_coords)?;
-    let y_buf = F64Buffer::extract(py, y_coords)?;
-    let disp_buf = F64Buffer::extract(py, display_grid)?;
+    let (x_buf, y_buf, disp_buf, ny, nx) =
+        extract_rectilinear_display_inputs(py, x_coords, y_coords, display_grid)?;
     let valid_buf = BoolBuffer::extract(py, cell_valid)?;
 
     if u_buf.shape().len() != 2 || v_buf.shape().len() != 2 {
         return Err(PyValueError::new_err("u and v must be 2D float64 arrays"));
-    }
-    if x_buf.shape().len() != 1 || y_buf.shape().len() != 1 {
-        return Err(PyValueError::new_err(
-            "x_coords and y_coords must be 1D float64 arrays",
-        ));
-    }
-    let disp_shape = disp_buf.shape();
-    if disp_shape.len() != 3 || disp_shape[2] != 2 {
-        return Err(PyValueError::new_err(
-            "display_grid must have shape (ny, nx, 2)",
-        ));
     }
     if valid_buf.shape().len() != 2 {
         return Err(PyValueError::new_err(
             "cell_valid must be a 2D boolean array",
         ));
     }
-
-    let ny = y_buf.shape()[0];
-    let nx = x_buf.shape()[0];
     if u_buf.shape() != [ny, nx] || v_buf.shape() != [ny, nx] {
         return Err(PyValueError::new_err(
             "u and v must have shape (len(y_coords), len(x_coords))",
         ));
     }
-    if disp_shape[0] != ny || disp_shape[1] != nx {
-        return Err(PyValueError::new_err("display_grid must match (ny, nx, 2)"));
+    let expected_cell_nx = rs_expected_cell_nx(x_buf.as_slice(), cyclic_x, period_x);
+    if valid_buf.shape() != [ny - 1, expected_cell_nx] {
+        return Err(PyValueError::new_err(if expected_cell_nx == nx {
+            "cell_valid must have shape (ny - 1, nx)"
+        } else {
+            "cell_valid must have shape (ny - 1, nx - 1)"
+        }));
     }
 
     let sp_buf = match start_points {
@@ -320,6 +350,13 @@ fn sample_rectilinear_field_array<'py>(
             "x_coords and y_coords must be 1D float64 arrays",
         ));
     }
+    let ny = y_buf.shape()[0];
+    let nx = x_buf.shape()[0];
+    if field_buf.shape() != [ny, nx] {
+        return Err(PyValueError::new_err(
+            "field must have shape (len(y_coords), len(x_coords))",
+        ));
+    }
     let point_count = validate_points_shape(pts_buf.shape())?;
 
     let field_slice = field_buf.as_slice();
@@ -394,11 +431,60 @@ fn build_streamline_arrow_geometry<'py>(
         .unbind())
 }
 
+#[pyfunction]
+#[pyo3(signature = (
+    x_coords,
+    y_coords,
+    display_grid,
+    cyclic_x=false,
+    period_x=360.0,
+    seam_ratio_limit=12.0,
+    seam_viewport_frac=0.15
+))]
+#[allow(clippy::too_many_arguments)]
+fn compute_rectilinear_display_cell_valid<'py>(
+    py: Python<'py>,
+    x_coords: &Bound<'py, PyAny>,
+    y_coords: &Bound<'py, PyAny>,
+    display_grid: &Bound<'py, PyAny>,
+    cyclic_x: bool,
+    period_x: f64,
+    seam_ratio_limit: f64,
+    seam_viewport_frac: f64,
+) -> PyResult<Py<PyArray2<bool>>> {
+    let config = SeamDetectionConfig {
+        seam_ratio_limit,
+        seam_viewport_frac,
+    };
+    config.validate().map_err(to_py_err)?;
+
+    let (x_buf, y_buf, disp_buf, ny, nx) =
+        extract_rectilinear_display_inputs(py, x_coords, y_coords, display_grid)?;
+
+    let x_slice = x_buf.as_slice();
+    let y_slice = y_buf.as_slice();
+    let disp_slice = disp_buf.as_slice();
+    let valid = maybe_detach(py, ny.saturating_mul(nx).saturating_mul(2), || {
+        rs_compute_rectilinear_display_cell_valid_with_config(
+            disp_slice, x_slice, y_slice, cyclic_x, period_x, config,
+        )
+    })
+    .map_err(to_py_err)?;
+
+    let cell_nx = rs_expected_cell_nx(x_slice, cyclic_x, period_x);
+    let arr = PyArray1::from_vec(py, valid).reshape([ny - 1, cell_nx])?;
+    Ok(arr.unbind())
+}
+
 pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let sub = PyModule::new(parent.py(), "nclstream")?;
     sub.add_function(wrap_pyfunction!(trace_ncl_streamlines, &sub)?)?;
     sub.add_function(wrap_pyfunction!(sample_rectilinear_field_array, &sub)?)?;
     sub.add_function(wrap_pyfunction!(build_streamline_arrow_geometry, &sub)?)?;
+    sub.add_function(wrap_pyfunction!(
+        compute_rectilinear_display_cell_valid,
+        &sub
+    )?)?;
     parent.add_submodule(&sub)?;
     Ok(())
 }

@@ -2,19 +2,49 @@
 
 use rayon::prelude::*;
 
-use super::{fast_hypot, NclCurlyError, SampleDisplayGridResult};
+use super::{fast_hypot, NclCurlyError, SampleDisplayGridResult, DEFAULT_POLAR_LAT_LIMIT_DEG};
 
 const PARALLEL_SAMPLE_THRESHOLD: usize = 2048;
-const PARALLEL_CELL_VALID_THRESHOLD: usize = 4096;
+pub(crate) const PARALLEL_CELL_VALID_THRESHOLD: usize = 4096;
 const SEAM_RATIO_LIMIT: f64 = 12.0;
 const SEAM_RATIO_LIMIT_SQ: f64 = SEAM_RATIO_LIMIT * SEAM_RATIO_LIMIT;
 const SEAM_VIEWPORT_FRAC_SQ: f64 = 0.15 * 0.15;
+// Dimensionless numerical conditioning floors (relative to Jacobian/vector scales and cos(lat) pole guard).
+const RELATIVE_JACOBIAN_DET_EPS: f64 = 1e-12;
+const RELATIVE_TANGENT_NORM_EPS: f64 = 1e-12;
+const COS_LAT_POLE_EPS: f64 = 1e-6;
+
+/// Validate a 2x2 display-to-data Jacobian using the scale-invariant column-norm product
+/// `|det| > RELATIVE_JACOBIAN_DET_EPS * ||J_x|| * ||J_y||` (invariant under independent
+/// anisotropic rescaling of the x and y axes). Returns `Some(det)` when well-conditioned.
+#[inline(always)]
+pub(super) fn jacobian_det_is_valid(j00: f64, j01: f64, j10: f64, j11: f64) -> Option<f64> {
+    let det = j00 * j11 - j01 * j10;
+    let c1 = fast_hypot(j00, j10);
+    let c2 = fast_hypot(j01, j11);
+    let scale = c1 * c2;
+    if !det.is_finite()
+        || !c1.is_finite()
+        || !c2.is_finite()
+        || !scale.is_finite()
+        || c1 <= 0.0
+        || c2 <= 0.0
+        || scale <= 0.0
+        || det.abs() <= RELATIVE_JACOBIAN_DET_EPS * scale
+    {
+        None
+    } else {
+        Some(det)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct GridInfo {
     pub(super) nx: usize,
     pub(super) ny: usize,
     pub(super) cyclic_x: bool,
+    pub(super) geographic_cos_lat: bool,
+    pub(super) polar_lat_limit_deg: f64,
     x_origin: f64,
     y_origin: f64,
     inv_dx: f64,
@@ -45,10 +75,8 @@ impl GridInfo {
         {
             return None;
         }
-        let dx_safe = dx.max(1e-12);
-        let dy_safe = dy.max(1e-12);
-        let inv_dx = 1.0 / dx_safe;
-        let inv_dy = 1.0 / dy_safe;
+        let inv_dx = 1.0 / dx;
+        let inv_dy = 1.0 / dy;
         if !inv_dx.is_finite() || !inv_dy.is_finite() {
             return None;
         }
@@ -56,6 +84,8 @@ impl GridInfo {
             nx,
             ny,
             cyclic_x,
+            geographic_cos_lat: false,
+            polar_lat_limit_deg: DEFAULT_POLAR_LAT_LIMIT_DEG,
             x_origin,
             y_origin,
             inv_dx,
@@ -65,6 +95,25 @@ impl GridInfo {
             max_cell_x: nx.saturating_sub(2) as f64,
             max_cell_y: ny.saturating_sub(2) as f64,
         })
+    }
+
+    #[inline]
+    pub(super) fn with_geographic(
+        mut self,
+        geographic_cos_lat: bool,
+        polar_lat_limit_deg: f64,
+    ) -> Result<Self, NclCurlyError> {
+        if !polar_lat_limit_deg.is_finite()
+            || polar_lat_limit_deg <= 0.0
+            || polar_lat_limit_deg > 90.0
+        {
+            return Err(NclCurlyError::new(
+                "polar_lat_limit_deg must be finite and in (0, 90]",
+            ));
+        }
+        self.geographic_cos_lat = geographic_cos_lat;
+        self.polar_lat_limit_deg = polar_lat_limit_deg;
+        Ok(self)
     }
 
     #[inline]
@@ -162,6 +211,9 @@ pub(super) fn sample_state(
     if grid.nx < 2 || grid.ny < 2 {
         return None;
     }
+    if grid.geographic_cos_lat && (!y.is_finite() || y.abs() >= grid.polar_lat_limit_deg) {
+        return None;
+    }
 
     let (ix, ix_next, sx) = grid.resolve_cell_x(x, false)?;
     let yi = (y - grid.y_origin) * grid.inv_dy;
@@ -203,9 +255,23 @@ pub(super) fn sample_state(
         return None;
     }
     let speed_sq = u_value * u_value + v_value * v_value;
-    if !speed_sq.is_finite() || speed_sq <= 1e-24 {
+    if !speed_sq.is_finite() || speed_sq <= 0.0 {
         return None;
     }
+
+    let u_eff = if grid.geographic_cos_lat {
+        let cos_lat = y.to_radians().cos();
+        if !cos_lat.is_finite() || cos_lat.abs() <= COS_LAT_POLE_EPS {
+            return None;
+        }
+        let scaled = u_value / cos_lat;
+        if !scaled.is_finite() {
+            return None;
+        }
+        scaled
+    } else {
+        u_value
+    };
 
     let d00 = idx00 * 2;
     let d01 = idx01 * 2;
@@ -230,15 +296,20 @@ pub(super) fn sample_state(
     let j01 = ((p10x - p00x) * one_minus_sx + (p11x - p01x) * sx) * grid.inv_dy;
     let j11 = ((p10y - p00y) * one_minus_sx + (p11y - p01y) * sx) * grid.inv_dy;
 
-    let det = j00 * j11 - j01 * j10;
-    if !display_x.is_finite() || !display_y.is_finite() || !det.is_finite() || det.abs() <= 1e-12 {
+    if !display_x.is_finite() || !display_y.is_finite() {
         return None;
     }
+    jacobian_det_is_valid(j00, j01, j10, j11)?;
 
-    let vec_x = j00 * u_value + j01 * v_value;
-    let vec_y = j10 * u_value + j11 * v_value;
+    let vec_x = j00 * u_eff + j01 * v_value;
+    let vec_y = j10 * u_eff + j11 * v_value;
     let vec_norm = fast_hypot(vec_x, vec_y);
-    if !vec_norm.is_finite() || vec_norm <= 1e-12 {
+    let term_scale = (fast_hypot(j00, j10) * u_eff.abs()).max(fast_hypot(j01, j11) * v_value.abs());
+    if !vec_norm.is_finite()
+        || !term_scale.is_finite()
+        || term_scale <= 0.0
+        || vec_norm <= RELATIVE_TANGENT_NORM_EPS * term_scale
+    {
         return None;
     }
 
@@ -375,7 +446,11 @@ pub fn sample_grid_field_array(
 }
 
 #[inline]
-fn lower_half_median_limit_sq(edges_sq: &mut [f64]) -> Option<f64> {
+pub(crate) fn lower_half_median_limit_sq(
+    edges_sq: &mut [f64],
+    seam_ratio_limit: f64,
+    min_limit: f64,
+) -> Option<f64> {
     if edges_sq.is_empty() {
         return None;
     }
@@ -388,12 +463,16 @@ fn lower_half_median_limit_sq(edges_sq: &mut [f64]) -> Option<f64> {
         let left_max = edges_sq[..mid].iter().copied().fold(0.0_f64, f64::max);
         0.5 * (left_max.sqrt() + edges_sq[mid].sqrt())
     };
-    let limit = (median * SEAM_RATIO_LIMIT).max(1e-6);
-    Some(limit * limit)
+    let limit = (median * seam_ratio_limit).max(min_limit);
+    if limit.is_finite() && limit > 0.0 {
+        Some(limit * limit)
+    } else {
+        None
+    }
 }
 
 #[inline]
-fn edge_dot_nonpositive(dx: f64, dy: f64, adx: f64, ady: f64) -> bool {
+pub(crate) fn edge_dot_nonpositive(dx: f64, dy: f64, adx: f64, ady: f64) -> bool {
     let dot = dx * adx + dy * ady;
     if dot.is_finite() {
         return dot <= 0.0;
@@ -439,15 +518,18 @@ fn update_adj_edge_stats(
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn finalize_seam_edge(
+pub(crate) fn finalize_seam_edge(
     dx: f64,
     dy: f64,
-    len_sq: f64,
+    metric_sq: f64,
     inv_span_x: f64,
     inv_span_y: f64,
     has_adj: bool,
     reversed: bool,
     max_adj_sq: f64,
+    seam_ratio_limit_sq: f64,
+    seam_viewport_frac_sq: f64,
+    reject_without_adj: bool,
 ) -> bool {
     if reversed {
         return true;
@@ -456,14 +538,14 @@ fn finalize_seam_edge(
     let fx = dx * inv_span_x;
     let fy = dy * inv_span_y;
     let vp_frac_sq = fx * fx + fy * fy;
-    let exceeds_vp = !vp_frac_sq.is_finite() || vp_frac_sq > SEAM_VIEWPORT_FRAC_SQ;
+    let exceeds_vp = !vp_frac_sq.is_finite() || vp_frac_sq > seam_viewport_frac_sq;
     if !exceeds_vp {
         return false;
     }
     if has_adj {
-        !len_sq.is_finite() || len_sq > SEAM_RATIO_LIMIT_SQ * max_adj_sq
+        !metric_sq.is_finite() || metric_sq > seam_ratio_limit_sq * max_adj_sq
     } else {
-        true
+        reject_without_adj || !metric_sq.is_finite()
     }
 }
 
@@ -518,7 +600,17 @@ fn is_horizontal_seam_edge(
     }
 
     finalize_seam_edge(
-        dx, dy, len_sq, inv_span_x, inv_span_y, has_adj, reversed, max_adj_sq,
+        dx,
+        dy,
+        len_sq,
+        inv_span_x,
+        inv_span_y,
+        has_adj,
+        reversed,
+        max_adj_sq,
+        SEAM_RATIO_LIMIT_SQ,
+        SEAM_VIEWPORT_FRAC_SQ,
+        true,
     )
 }
 
@@ -569,17 +661,131 @@ fn is_vertical_seam_edge(
     }
 
     finalize_seam_edge(
-        dx, dy, len_sq, inv_span_x, inv_span_y, has_adj, reversed, max_adj_sq,
+        dx,
+        dy,
+        len_sq,
+        inv_span_x,
+        inv_span_y,
+        has_adj,
+        reversed,
+        max_adj_sq,
+        SEAM_RATIO_LIMIT_SQ,
+        SEAM_VIEWPORT_FRAC_SQ,
+        true,
     )
 }
 
-struct EdgeChunkStats {
-    h_sq: Vec<f64>,
-    v_sq: Vec<f64>,
-    min_x: f64,
-    max_x: f64,
-    min_y: f64,
-    max_y: f64,
+pub(crate) struct EdgeChunkStats {
+    pub(crate) h_sq: Vec<f64>,
+    pub(crate) v_sq: Vec<f64>,
+    pub(crate) min_x: f64,
+    pub(crate) max_x: f64,
+    pub(crate) min_y: f64,
+    pub(crate) max_y: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SeamBaselines {
+    pub(crate) h_lim_sq: f64,
+    pub(crate) v_lim_sq: f64,
+    pub(crate) inv_span_x: f64,
+    pub(crate) inv_span_y: f64,
+}
+
+/// Reduce display-edge chunk statistics into inverse viewport spans and horizontal/vertical
+/// lower-half median seam baselines.
+pub(crate) fn compute_seam_baselines<F>(
+    ny: usize,
+    use_parallel: bool,
+    seam_ratio_limit: f64,
+    min_limit: f64,
+    collect_chunk: F,
+) -> SeamBaselines
+where
+    F: Fn(usize, usize) -> EdgeChunkStats + Sync,
+{
+    let (h_limit_sq, v_limit_sq, min_x, max_x, min_y, max_y) = if use_parallel {
+        const ROW_CHUNK: usize = 16;
+        let n_chunks = ny.div_ceil(ROW_CHUNK);
+        let chunk_stats: Vec<EdgeChunkStats> = (0..n_chunks)
+            .into_par_iter()
+            .map(|chunk_idx| {
+                let y_start = chunk_idx * ROW_CHUNK;
+                let y_end = (y_start + ROW_CHUNK).min(ny);
+                collect_chunk(y_start, y_end)
+            })
+            .collect();
+
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for c in &chunk_stats {
+            if c.min_x < min_x {
+                min_x = c.min_x;
+            }
+            if c.max_x > max_x {
+                max_x = c.max_x;
+            }
+            if c.min_y < min_y {
+                min_y = c.min_y;
+            }
+            if c.max_y > max_y {
+                max_y = c.max_y;
+            }
+        }
+
+        let (h_lim, v_lim) = rayon::join(
+            || {
+                let total_h: usize = chunk_stats.iter().map(|c| c.h_sq.len()).sum();
+                let mut all_h = Vec::with_capacity(total_h);
+                for c in &chunk_stats {
+                    all_h.extend_from_slice(&c.h_sq);
+                }
+                lower_half_median_limit_sq(&mut all_h, seam_ratio_limit, min_limit)
+            },
+            || {
+                let total_v: usize = chunk_stats.iter().map(|c| c.v_sq.len()).sum();
+                let mut all_v = Vec::with_capacity(total_v);
+                for c in &chunk_stats {
+                    all_v.extend_from_slice(&c.v_sq);
+                }
+                lower_half_median_limit_sq(&mut all_v, seam_ratio_limit, min_limit)
+            },
+        );
+        (h_lim, v_lim, min_x, max_x, min_y, max_y)
+    } else {
+        let mut stats = collect_chunk(0, ny);
+        let h_lim = lower_half_median_limit_sq(&mut stats.h_sq, seam_ratio_limit, min_limit);
+        let v_lim = lower_half_median_limit_sq(&mut stats.v_sq, seam_ratio_limit, min_limit);
+        (
+            h_lim,
+            v_lim,
+            stats.min_x,
+            stats.max_x,
+            stats.min_y,
+            stats.max_y,
+        )
+    };
+
+    let span_x = max_x - min_x;
+    let span_y = max_y - min_y;
+    let inv_span_x = if span_x.is_finite() && span_x > 1e-9 {
+        1.0 / span_x
+    } else {
+        0.0
+    };
+    let inv_span_y = if span_y.is_finite() && span_y > 1e-9 {
+        1.0 / span_y
+    } else {
+        0.0
+    };
+    SeamBaselines {
+        h_lim_sq: h_limit_sq.unwrap_or(f64::INFINITY),
+        v_lim_sq: v_limit_sq.unwrap_or(f64::INFINITY),
+        inv_span_x,
+        inv_span_y,
+    }
 }
 
 fn collect_edge_chunk(
@@ -724,84 +930,18 @@ pub fn compute_display_cell_valid(
     let total_cells = cell_ny * cell_nx;
     let use_parallel = total_cells >= PARALLEL_CELL_VALID_THRESHOLD;
 
-    let (h_limit_sq, v_limit_sq, min_x, max_x, min_y, max_y) = if use_parallel {
-        const ROW_CHUNK: usize = 16;
-        let n_chunks = ny.div_ceil(ROW_CHUNK);
-        let chunk_stats: Vec<EdgeChunkStats> = (0..n_chunks)
-            .into_par_iter()
-            .map(|chunk_idx| {
-                let y_start = chunk_idx * ROW_CHUNK;
-                let y_end = (y_start + ROW_CHUNK).min(ny);
-                collect_edge_chunk(display_grid, ny, nx, y_start, y_end, cyclic_x)
-            })
-            .collect();
-
-        let mut min_x = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for c in &chunk_stats {
-            if c.min_x < min_x {
-                min_x = c.min_x;
-            }
-            if c.max_x > max_x {
-                max_x = c.max_x;
-            }
-            if c.min_y < min_y {
-                min_y = c.min_y;
-            }
-            if c.max_y > max_y {
-                max_y = c.max_y;
-            }
-        }
-
-        let (h_lim, v_lim) = rayon::join(
-            || {
-                let total_h: usize = chunk_stats.iter().map(|c| c.h_sq.len()).sum();
-                let mut all_h = Vec::with_capacity(total_h);
-                for c in &chunk_stats {
-                    all_h.extend_from_slice(&c.h_sq);
-                }
-                lower_half_median_limit_sq(&mut all_h)
-            },
-            || {
-                let total_v: usize = chunk_stats.iter().map(|c| c.v_sq.len()).sum();
-                let mut all_v = Vec::with_capacity(total_v);
-                for c in &chunk_stats {
-                    all_v.extend_from_slice(&c.v_sq);
-                }
-                lower_half_median_limit_sq(&mut all_v)
-            },
-        );
-        (h_lim, v_lim, min_x, max_x, min_y, max_y)
-    } else {
-        let mut stats = collect_edge_chunk(display_grid, ny, nx, 0, ny, cyclic_x);
-        let h_lim = lower_half_median_limit_sq(&mut stats.h_sq);
-        let v_lim = lower_half_median_limit_sq(&mut stats.v_sq);
-        (
-            h_lim,
-            v_lim,
-            stats.min_x,
-            stats.max_x,
-            stats.min_y,
-            stats.max_y,
-        )
-    };
-
-    let span_x = max_x - min_x;
-    let span_y = max_y - min_y;
-    let inv_span_x = if span_x.is_finite() && span_x > 1e-9 {
-        1.0 / span_x
-    } else {
-        0.0
-    };
-    let inv_span_y = if span_y.is_finite() && span_y > 1e-9 {
-        1.0 / span_y
-    } else {
-        0.0
-    };
-    let h_lim_sq = h_limit_sq.unwrap_or(f64::INFINITY);
-    let v_lim_sq = v_limit_sq.unwrap_or(f64::INFINITY);
+    let SeamBaselines {
+        h_lim_sq,
+        v_lim_sq,
+        inv_span_x,
+        inv_span_y,
+    } = compute_seam_baselines(
+        ny,
+        use_parallel,
+        SEAM_RATIO_LIMIT,
+        1e-6,
+        |y_start, y_end| collect_edge_chunk(display_grid, ny, nx, y_start, y_end, cyclic_x),
+    );
 
     let mut cell_valid = vec![false; total_cells];
 
@@ -984,17 +1124,11 @@ fn sample_display_point(
     let dfdx_y = ((p01y - p00y) * one_minus_sy + (p11y - p10y) * sy) * grid.inv_dx;
     let dfdy_x = ((p10x - p00x) * one_minus_sx + (p11x - p01x) * sx) * grid.inv_dy;
     let dfdy_y = ((p10y - p00y) * one_minus_sx + (p11y - p01y) * sx) * grid.inv_dy;
-    let det = dfdx_x * dfdy_y - dfdy_x * dfdx_y;
 
-    if !dfdx_x.is_finite()
-        || !dfdx_y.is_finite()
-        || !dfdy_x.is_finite()
-        || !dfdy_y.is_finite()
-        || !det.is_finite()
-        || det.abs() <= 1e-12
-    {
+    if !dfdx_x.is_finite() || !dfdx_y.is_finite() || !dfdy_x.is_finite() || !dfdy_y.is_finite() {
         return None;
     }
+    jacobian_det_is_valid(dfdx_x, dfdy_x, dfdx_y, dfdy_y)?;
 
     Some((display_x, display_y, [dfdx_x, dfdy_x, dfdx_y, dfdy_y]))
 }

@@ -43,8 +43,14 @@ impl<'py> StrictVertices<'py> {
                 "vertices must be float64 (np.float64) array",
             ));
         }
-        let arr2 = obj.extract::<PyReadonlyArray2<'py, f64>>()?;
         let nverts = shape[0];
+        if crate::is_masked_array(py, obj)? {
+            let arr_obj = crate::masked_to_f64_ndarray(py, obj)?;
+            let arr2 = arr_obj.extract::<PyReadonlyArray2<'py, f64>>()?;
+            let vec = crate::readonly_array_to_contig_vec(&arr2);
+            return Ok(Self::Owned(vec, nverts));
+        }
+        let arr2 = obj.extract::<PyReadonlyArray2<'py, f64>>()?;
         if arr2.is_c_contiguous() && arr2.as_slice().is_ok() {
             return Ok(Self::Borrowed(arr2, nverts));
         }
