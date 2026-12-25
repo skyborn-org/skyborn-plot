@@ -231,8 +231,7 @@ pub(super) fn sample_state(
     let j11 = ((p10y - p00y) * one_minus_sx + (p11y - p01y) * sx) * grid.inv_dy;
 
     let det = j00 * j11 - j01 * j10;
-    if !display_x.is_finite() || !display_y.is_finite() || !det.is_finite() || det.abs() <= 1e-12
-    {
+    if !display_x.is_finite() || !display_y.is_finite() || !det.is_finite() || det.abs() <= 1e-12 {
         return None;
     }
 
@@ -386,10 +385,7 @@ fn lower_half_median_limit_sq(edges_sq: &mut [f64]) -> Option<f64> {
     let median = if lower_count % 2 == 1 {
         edges_sq[mid].sqrt()
     } else {
-        let left_max = edges_sq[..mid]
-            .iter()
-            .copied()
-            .fold(0.0_f64, f64::max);
+        let left_max = edges_sq[..mid].iter().copied().fold(0.0_f64, f64::max);
         0.5 * (left_max.sqrt() + edges_sq[mid].sqrt())
     };
     let limit = (median * SEAM_RATIO_LIMIT).max(1e-6);
@@ -718,7 +714,9 @@ pub fn compute_display_cell_valid(
         .and_then(|n| n.checked_mul(2))
         .ok_or_else(|| NclCurlyError::new("display_grid dimensions overflow"))?;
     if display_grid.len() != expected {
-        return Err(NclCurlyError::new("display_grid must have shape (ny, nx, 2)"));
+        return Err(NclCurlyError::new(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
     }
 
     let cell_nx = if cyclic_x { nx } else { nx - 1 };
@@ -1024,7 +1022,9 @@ pub fn sample_display_grid(
         .and_then(|n| n.checked_mul(2))
         .ok_or_else(|| NclCurlyError::new("display_grid dimensions overflow"))?;
     if display_grid.len() != expected_display {
-        return Err(NclCurlyError::new("display_grid must have shape (ny, nx, 2)"));
+        return Err(NclCurlyError::new(
+            "display_grid must have shape (ny, nx, 2)",
+        ));
     }
     let cell_nx = if cyclic_x { nx } else { nx - 1 };
     let expected_cells = (ny - 1)

@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import matplotlib as mpl
+import matplotlib.collections as mcollections
+import matplotlib.colors as mcolors
 import numpy as np
+from matplotlib.artist import allow_rasterization
+
+from .._shared.coords import _coerce_matching_plot_field
 
 
 def _pack_display_curves(display_curves):
@@ -244,6 +250,7 @@ def _assemble_open_head_streamlines(
     source_positions,
     use_multicolor_lines,
     use_linewidth_field,
+    head_linewidths=None,
 ):
     """Merge shaft curves and batched open-head polylines into line-collection inputs.
 
@@ -264,6 +271,9 @@ def _assemble_open_head_streamlines(
         Whether a per-segment color array should be emitted.
     use_linewidth_field : bool
         Whether a per-segment linewidth array should be emitted.
+    head_linewidths : array-like of float, optional
+        Optional per-head linewidths aligned with ``head_segments``. Defaults
+        to reusing ``shaft_linewidths`` indexed by ``source_positions``.
 
     Returns
     -------
@@ -280,12 +290,22 @@ def _assemble_open_head_streamlines(
     if source_positions.shape != (len(head_segments),):
         raise ValueError("source_positions must match head_segments")
 
+    head_lw_arr = (
+        np.asarray(head_linewidths, dtype=float)
+        if head_linewidths is not None
+        else None
+    )
+    if head_lw_arr is not None and head_lw_arr.shape != (len(head_segments),):
+        raise ValueError("head_linewidths must match head_segments")
+
     if len(source_positions) > 1 and np.any(
         source_positions[1:] < source_positions[:-1]
     ):
         order = np.argsort(source_positions, kind="stable")
         source_positions = source_positions[order]
         head_segments = head_segments[order]
+        if head_lw_arr is not None:
+            head_lw_arr = head_lw_arr[order]
 
     if len(source_positions) == 0:
         counts = np.zeros(shaft_count, dtype=np.intp)
@@ -330,6 +350,10 @@ def _assemble_open_head_streamlines(
             line_colors[1::2] = shaft_colors
         if not use_linewidth_field:
             line_widths = None
+        elif head_lw_arr is not None:
+            line_widths = np.empty(total_streamlines, dtype=float)
+            line_widths[0::2] = shaft_linewidths
+            line_widths[1::2] = head_lw_arr
         elif widths_is_ndarray:
             line_widths = np.repeat(shaft_linewidths, 2, axis=0)
         else:
@@ -351,6 +375,8 @@ def _assemble_open_head_streamlines(
 
     if not use_linewidth_field:
         line_widths = None
+    elif head_lw_arr is not None:
+        line_widths = np.empty(total_streamlines, dtype=float)
     elif widths_is_ndarray:
         line_widths = np.repeat(shaft_linewidths, repeat_counts, axis=0)
     else:
@@ -374,10 +400,17 @@ def _assemble_open_head_streamlines(
         style_span = 1 + seg_count
         if line_colors is not None and not colors_is_ndarray:
             line_colors[cursor : cursor + style_span] = [shaft_colors[idx]] * style_span
-        if line_widths is not None and not widths_is_ndarray:
-            line_widths[cursor : cursor + style_span] = [
-                shaft_linewidths[idx]
-            ] * style_span
+        if line_widths is not None:
+            if head_lw_arr is not None:
+                line_widths[cursor] = shaft_linewidths[idx]
+                if seg_count > 0:
+                    line_widths[cursor + 1 : cursor + 1 + seg_count] = head_lw_arr[
+                        seg_start:seg_end
+                    ]
+            elif not widths_is_ndarray:
+                line_widths[cursor : cursor + style_span] = [
+                    shaft_linewidths[idx]
+                ] * style_span
 
         cursor += style_span
 
@@ -583,3 +616,434 @@ def _assemble_filled_head_artists(
         polygon_edgecolors,
         polygon_linewidths,
     )
+
+
+class _DynamicGeometry:
+    """Rebuild existing artists when a draw changes their display transform or size."""
+
+    def __init__(self, result, transform, rebuild) -> None:
+        self.result = result
+        self.transform = transform
+        self.rebuild = rebuild
+        self.view = self._view()
+
+    def _view(self):
+        axes = self.result.axes
+        dpi = (
+            float(axes.figure.dpi)
+            if getattr(axes, "figure", None) is not None
+            else 0.0
+        )
+        return (
+            tuple(axes.bbox.bounds),
+            tuple(axes.viewLim.bounds),
+            tuple(self.transform.get_affine().get_matrix().flat),
+            axes.get_xscale(),
+            axes.get_yscale(),
+            dpi,
+        )
+
+    def refresh(self) -> None:
+        view = self._view()
+        if view != self.view:
+            self.view = view
+            self.rebuild(existing_result=self.result)
+
+
+class _DynamicGeometryOnDraw:
+    geometry = None
+
+    @allow_rasterization
+    def draw(self, renderer) -> None:
+        if self.geometry is not None:
+            self.geometry.refresh()
+        super().draw(renderer)
+
+
+class _DynamicLineCollection(_DynamicGeometryOnDraw, mcollections.LineCollection):
+    pass
+
+
+class _DynamicPolyCollection(_DynamicGeometryOnDraw, mcollections.PolyCollection):
+    pass
+
+
+def _resolve_cmap(cmap, *, allow_none=False):
+    if cmap is None:
+        return None if allow_none else mpl.colormaps.get_cmap(None)
+    if isinstance(cmap, mcolors.Colormap):
+        return cmap
+    return mpl.colormaps.get_cmap(cmap)
+
+
+def _finite_plot_field_values(field, field_name):
+    """Return finite values from a style field or fail fast with a clear error."""
+    finite_values = np.asarray(field, dtype=float)
+    finite_values = finite_values[np.isfinite(finite_values)]
+    if finite_values.size == 0:
+        raise ValueError(
+            f"{field_name} field must contain at least one finite value after masking"
+        )
+    return finite_values
+
+
+def _coerce_style_fields(
+    color,
+    linewidth,
+    grid_shape,
+    *,
+    existing_result=None,
+    cmap=None,
+    norm=None,
+    vmin=None,
+    vmax=None,
+):
+    """Validate and resolve 2D color/linewidth fields plus colormap/norm defaults."""
+    color_field, color_is_field = _coerce_matching_plot_field(color, grid_shape)
+    if color_field is None and color_is_field:
+        raise ValueError(
+            "If 'color' is given, it must match the shape of the (x, y) grid"
+        )
+    line_width_field, linewidth_is_field = _coerce_matching_plot_field(
+        linewidth, grid_shape
+    )
+    if line_width_field is None and linewidth_is_field:
+        raise ValueError(
+            "If 'linewidth' is given, it must match the shape of the (x, y) grid"
+        )
+
+    use_multicolor_lines = color_field is not None
+    color_default = None
+    line_width_default = linewidth
+    if use_multicolor_lines:
+        finite_color_values = _finite_plot_field_values(color_field, "color")
+        color_default = float(np.mean(finite_color_values))
+        if existing_result is not None:
+            norm = existing_result.lines.norm
+            cmap = existing_result.lines.cmap
+        else:
+            if norm is None:
+                norm = mcolors.Normalize(
+                    float(np.min(finite_color_values))
+                    if vmin is None
+                    else float(vmin),
+                    float(np.max(finite_color_values))
+                    if vmax is None
+                    else float(vmax),
+                )
+            cmap = _resolve_cmap(cmap)
+    if line_width_field is not None:
+        finite_line_width_values = _finite_plot_field_values(
+            line_width_field, "linewidth"
+        )
+        line_width_default = float(np.mean(finite_line_width_values))
+
+    return (
+        color_field,
+        line_width_field,
+        use_multicolor_lines,
+        color_default,
+        line_width_default,
+        cmap,
+        norm,
+    )
+
+
+def _update_axes_datalim_for_grid(
+    axes,
+    x_min,
+    y_min,
+    x_max,
+    y_max,
+    transform,
+    *,
+    existing_result=None,
+):
+    """Update axes data limits on initial creation and apply aspect ratio."""
+    if existing_result is None and transform is axes.transData:
+        axes.update_datalim(np.array([[x_min, y_min], [x_max, y_max]]))
+        axes.autoscale_view()
+    if existing_result is None:
+        axes.apply_aspect()
+
+
+def _sync_zero_field_text(axes, existing_text, label_text, *, has_vectors, zorder):
+    """Create, update, or remove the centered zero-field axes label artist."""
+    if has_vectors or label_text is None:
+        if existing_text is not None:
+            if hasattr(existing_text, "set_visible"):
+                existing_text.set_visible(False)
+            if hasattr(existing_text, "remove"):
+                try:
+                    existing_text.remove()
+                except (ValueError, NotImplementedError):
+                    pass
+        return None
+
+    if existing_text is not None:
+        existing_text.set_text(label_text)
+        existing_text.set_visible(True)
+        return existing_text
+
+    return axes.text(
+        0.5,
+        0.5,
+        label_text,
+        transform=axes.transAxes,
+        ha="center",
+        va="center",
+        zorder=zorder,
+    )
+
+
+def _handle_empty_magnitude_result(
+    axes,
+    *,
+    existing_result,
+    artist_transform,
+    zorder,
+    alpha,
+    rasterized,
+    resolved_zero_label,
+    build_result_fn,
+):
+    """Update or construct an empty artist container when no finite vectors exist."""
+    if existing_result is not None:
+        existing_result.lines.set_segments([])
+        if existing_result.arrows:
+            existing_result.arrows[0].set_verts([])
+        existing_result.zero_field_text = _sync_zero_field_text(
+            axes,
+            getattr(existing_result, "zero_field_text", None),
+            resolved_zero_label,
+            has_vectors=False,
+            zorder=zorder,
+        )
+        return existing_result
+
+    lc = _DynamicLineCollection(
+        [],
+        transform=artist_transform,
+        zorder=zorder,
+        alpha=alpha,
+        capstyle="butt",
+        joinstyle="round",
+    )
+    if rasterized is not None:
+        lc.set_rasterized(bool(rasterized))
+    axes.add_collection(lc, autolim=False)
+    zero_field_text = _sync_zero_field_text(
+        axes,
+        None,
+        resolved_zero_label,
+        has_vectors=False,
+        zorder=zorder,
+    )
+    return build_result_fn(lc, zero_field_text)
+
+
+def _prepare_filled_head_artists_with_style(
+    *,
+    shafts,
+    shaft_colors,
+    shaft_linewidths,
+    filled_polygons,
+    polygon_sources,
+    head_scalars,
+    facecolor,
+    edgecolor,
+    cmap,
+    norm,
+    use_multicolor_lines,
+    use_linewidth_field,
+    color,
+    head_source_count,
+    head_linewidths,
+):
+    """Resolve filled-head colors/edges and assemble shaft + polygon payloads."""
+    head_rgba = (
+        np.asarray(cmap(norm(head_scalars)), dtype=float)
+        if use_multicolor_lines and len(filled_polygons) > 0
+        else None
+    )
+    if facecolor is None:
+        filled_facecolors_arg = head_rgba if use_multicolor_lines else color
+    else:
+        filled_facecolors_arg = facecolor
+
+    if edgecolor is None:
+        filled_edgecolors_arg = head_rgba if use_multicolor_lines else color
+    elif isinstance(edgecolor, str) and edgecolor.strip().lower() == "face":
+        filled_edgecolors_arg = filled_facecolors_arg
+    else:
+        filled_edgecolors_arg = edgecolor
+
+    return _assemble_filled_head_artists(
+        shafts=shafts,
+        shaft_colors=shaft_colors,
+        shaft_linewidths=shaft_linewidths,
+        filled_polygons=filled_polygons,
+        polygon_sources=polygon_sources,
+        facecolors=filled_facecolors_arg,
+        edgecolors=filled_edgecolors_arg,
+        use_multicolor_lines=use_multicolor_lines,
+        use_linewidth_field=use_linewidth_field,
+        head_source_count=head_source_count,
+        head_linewidths=head_linewidths,
+    )
+
+
+def _sync_or_create_stream_artists(
+    axes,
+    *,
+    existing_result,
+    streamlines,
+    line_scalars,
+    line_widths,
+    filled_polygons,
+    polygon_facecolors,
+    polygon_edgecolors,
+    polygon_linewidths,
+    use_multicolor_lines,
+    use_filled_heads,
+    use_linewidth_field,
+    color,
+    linewidth,
+    cmap,
+    norm,
+    alpha,
+    facecolor,
+    edgecolor,
+    zorder,
+    rasterized,
+    artist_transform,
+    resolved_zero_label,
+    has_vectors,
+):
+    """Update existing line/arrow collections or create and register new ones."""
+    if existing_result is not None:
+        existing_result.lines.set_segments(streamlines)
+        if use_multicolor_lines:
+            existing_result.lines.set_array(
+                np.asarray(line_scalars, dtype=float)
+                if line_scalars is not None
+                else np.empty(0, dtype=float)
+            )
+            existing_result.lines.update_scalarmappable()
+        if use_linewidth_field:
+            existing_result.lines.set_linewidth(
+                line_widths if line_widths is not None else np.empty(0, dtype=float)
+            )
+        if use_filled_heads:
+            if existing_result.arrows:
+                heads = existing_result.arrows[0]
+                heads.set_verts(filled_polygons)
+                if len(filled_polygons) > 0:
+                    if use_multicolor_lines:
+                        if facecolor is None:
+                            heads.set_facecolor(polygon_facecolors)
+                        if edgecolor is None or edgecolor == "face":
+                            heads.set_edgecolor(polygon_edgecolors)
+                    if use_linewidth_field:
+                        heads.set_linewidth(polygon_linewidths)
+            elif len(filled_polygons) > 0:
+                heads = _DynamicPolyCollection(
+                    filled_polygons,
+                    closed=True,
+                    transform=artist_transform,
+                    facecolors=polygon_facecolors,
+                    edgecolors=polygon_edgecolors,
+                    linewidths=polygon_linewidths,
+                    alpha=alpha,
+                    zorder=zorder,
+                )
+                if rasterized is not None:
+                    heads.set_rasterized(bool(rasterized))
+                heads.geometry = getattr(existing_result.lines, "geometry", None)
+                axes.add_collection(heads, autolim=False)
+                existing_result.arrows = (heads,)
+        existing_result.zero_field_text = _sync_zero_field_text(
+            axes,
+            getattr(existing_result, "zero_field_text", None),
+            resolved_zero_label,
+            has_vectors=has_vectors,
+            zorder=zorder,
+        )
+        return None
+
+    arrows = []
+    if use_filled_heads:
+        # Keep the collection even when the current viewport has no glyphs.
+        # A later pan can reveal them without replacing the user's artist.
+        if len(filled_polygons) > 0:
+            head_face = polygon_facecolors
+            head_edge = polygon_edgecolors
+            head_widths = polygon_linewidths
+        else:
+            head_face = (
+                facecolor
+                if facecolor is not None
+                else ([] if use_multicolor_lines else color)
+            )
+            head_edge = (
+                edgecolor
+                if edgecolor is not None
+                else ([] if use_multicolor_lines else color)
+            )
+            head_widths = (
+                [] if use_linewidth_field else max(float(linewidth) * 0.5, 0.5)
+            )
+        arrows.append(
+            _DynamicPolyCollection(
+                filled_polygons,
+                closed=True,
+                transform=artist_transform,
+                facecolors=head_face,
+                edgecolors=head_edge,
+                linewidths=head_widths,
+                alpha=alpha,
+                zorder=zorder,
+            )
+        )
+
+    line_kw = {"zorder": zorder, "capstyle": "butt", "joinstyle": "round"}
+    if use_multicolor_lines:
+        line_kw["cmap"] = cmap
+        line_kw["norm"] = norm
+    else:
+        line_kw["color"] = color
+
+    if use_linewidth_field:
+        line_kw["linewidths"] = (
+            line_widths if line_widths is not None else np.empty(0, dtype=float)
+        )
+    else:
+        line_kw["linewidth"] = linewidth
+    if alpha is not None:
+        line_kw["alpha"] = alpha
+
+    lc = _DynamicLineCollection(streamlines, transform=artist_transform, **line_kw)
+    if use_multicolor_lines:
+        lc.set_array(
+            np.asarray(line_scalars, dtype=float)
+            if line_scalars is not None
+            else np.empty(0, dtype=float)
+        )
+        lc.update_scalarmappable()
+    if rasterized is not None:
+        lc.set_rasterized(bool(rasterized))
+    axes.add_collection(lc, autolim=False)
+
+    for artist in arrows:
+        if rasterized is not None:
+            artist.set_rasterized(bool(rasterized))
+        axes.add_collection(artist, autolim=False)
+
+    zero_field_text = _sync_zero_field_text(
+        axes,
+        None,
+        resolved_zero_label,
+        has_vectors=has_vectors,
+        zorder=zorder,
+    )
+    return lc, tuple(arrows), zero_field_text

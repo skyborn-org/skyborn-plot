@@ -706,10 +706,10 @@ impl DisplayCellIndex {
         let ah = (aabb_ymax - aabb_ymin).max(1e-12);
         let target_buckets = (candidates.len().saturating_mul(4)).clamp(16, MAX_PATTERN_BUCKETS);
         let aspect = (aw / ah).clamp(1e-3, 1e3);
-        let mut nx_buckets = ((target_buckets as f64 * aspect).sqrt().round() as usize)
-            .clamp(1, MAX_FLAT_GRID_SIDE);
-        let mut ny_buckets = ((target_buckets as f64 / aspect).sqrt().round() as usize)
-            .clamp(1, MAX_FLAT_GRID_SIDE);
+        let mut nx_buckets =
+            ((target_buckets as f64 * aspect).sqrt().round() as usize).clamp(1, MAX_FLAT_GRID_SIDE);
+        let mut ny_buckets =
+            ((target_buckets as f64 / aspect).sqrt().round() as usize).clamp(1, MAX_FLAT_GRID_SIDE);
         while nx_buckets * ny_buckets > MAX_PATTERN_BUCKETS {
             if nx_buckets >= ny_buckets {
                 nx_buckets = (nx_buckets - 1).max(1);
@@ -857,10 +857,10 @@ fn emit_hex_pattern(
             {
                 continue;
             }
-            let c0 = clamp_f64_to_i64((index.aabb_xmin * inv_spacing - shift).floor())
-                .saturating_sub(1);
-            let c1 = clamp_f64_to_i64((index.aabb_xmax * inv_spacing - shift).ceil())
-                .saturating_add(1);
+            let c0 =
+                clamp_f64_to_i64((index.aabb_xmin * inv_spacing - shift).floor()).saturating_sub(1);
+            let c1 =
+                clamp_f64_to_i64((index.aabb_xmax * inv_spacing - shift).ceil()).saturating_add(1);
             for col in c0..=c1 {
                 let px = (col as f64 + shift) * spacing;
                 if let Some((xd, yd, pos)) = index.clip_point(px, py) {

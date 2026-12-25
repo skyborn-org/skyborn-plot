@@ -168,11 +168,7 @@ fn try_accept_point(
     let grid_side_u64 = buckets.grid_side_u64;
     let gx = bx.wrapping_add(1) as u64;
     let gy = by.wrapping_add(1) as u64;
-    if grid_side_u64 >= 3
-        && gx >= 1
-        && gx < grid_side_u64 - 1
-        && gy >= 1
-        && gy < grid_side_u64 - 1
+    if grid_side_u64 >= 3 && gx >= 1 && gx < grid_side_u64 - 1 && gy >= 1 && gy < grid_side_u64 - 1
     {
         let center_cell = (gy as usize) * grid_side + (gx as usize);
         let gs = grid_side;

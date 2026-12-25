@@ -250,8 +250,22 @@ fn test_generate_cell_candidates_parity() {
         2.0, 0.0, 3.0, 0.0, 3.0, 1.0, 2.0, 1.0, // cell 1 (invalid mapped)
     ];
     let mapped_corners = vec![
-        0.0, 0.0, 0.05, 0.0, 0.05, 0.02, 0.0, 0.02, // ceil(0.05/0.03)=2, ceil(0.02/0.03)=1
-        0.1, 0.0, f64::NAN, 0.0, 0.2, 0.1, 0.1, 0.1, // invalid corner
+        0.0,
+        0.0,
+        0.05,
+        0.0,
+        0.05,
+        0.02,
+        0.0,
+        0.02, // ceil(0.05/0.03)=2, ceil(0.02/0.03)=1
+        0.1,
+        0.0,
+        f64::NAN,
+        0.0,
+        0.2,
+        0.1,
+        0.1,
+        0.1, // invalid corner
     ];
     let source_points = vec![0.5, 0.5, 2.5, 0.5];
     let res = generate_cell_candidates(&corners, &mapped_corners, &source_points, 0.03).unwrap();
@@ -279,9 +293,7 @@ fn test_validate_display_curve_thresholds() {
     assert!(!validate_display_curve(&sharp, 500.0, 500.0).unwrap());
 
     // S-curve with sign change and total_turn > 70 deg
-    let s_curve = vec![
-        0.0, 0.0, 10.0, 0.0, 17.0, 7.0, 27.0, 7.0,
-    ];
+    let s_curve = vec![0.0, 0.0, 10.0, 0.0, 17.0, 7.0, 27.0, 7.0];
     assert!(!validate_display_curve(&s_curve, 500.0, 500.0).unwrap());
 }
 
@@ -296,13 +308,9 @@ fn test_arrow_geometry_builders() {
     let head_lengths = vec![4.0, 4.0, 6.0];
     let head_widths = vec![2.0, 2.0, 4.0];
 
-    let open = build_open_arrow_segments(
-        &display_points,
-        &curve_offsets,
-        &head_lengths,
-        &head_widths,
-    )
-    .unwrap();
+    let open =
+        build_open_arrow_segments(&display_points, &curve_offsets, &head_lengths, &head_widths)
+            .unwrap();
     assert_eq!(open.source_positions, vec![0, 2]);
     // Curve 0 open head: base at (16, 0), normal=(0, 1) -> left=(16, 1), tip=(20, 0), right=(16, -1)
     assert!((open.vertices[0] - 16.0).abs() < 1e-12);
@@ -312,13 +320,9 @@ fn test_arrow_geometry_builders() {
     assert!((open.vertices[4] - 16.0).abs() < 1e-12);
     assert!((open.vertices[5] - (-1.0)).abs() < 1e-12);
 
-    let filled = build_filled_arrow_polygons(
-        &display_points,
-        &curve_offsets,
-        &head_lengths,
-        &head_widths,
-    )
-    .unwrap();
+    let filled =
+        build_filled_arrow_polygons(&display_points, &curve_offsets, &head_lengths, &head_widths)
+            .unwrap();
     assert_eq!(filled.source_positions, vec![0, 2]);
     // Curve 0 filled head: tip=(20, 0), left=(16, 1), right=(16, -1)
     assert!((filled.vertices[0] - 20.0).abs() < 1e-12);
@@ -369,7 +373,10 @@ fn test_trace_ncl_direction_and_batch_parity() {
     .unwrap();
     let n_pts = single.curve.len() / 2;
     assert!(n_pts >= 4);
-    assert_eq!(single.display_curve.as_ref().unwrap().len(), single.curve.len());
+    assert_eq!(
+        single.display_curve.as_ref().unwrap().len(),
+        single.curve.len()
+    );
 
     // Batch trace 16 centers across all three anchor modes and verify exact match with sequential single-branch calls
     let mut centers = Vec::new();
@@ -502,12 +509,8 @@ fn test_trace_ncl_direction_and_batch_parity() {
 fn test_trace_ncl_glyphs_batch_truncation_count() {
     let ny = 10;
     let nx = 10;
-    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
-        ny,
-        nx,
-        |_x, _y| (1.0, 0.0),
-        |x, y| (x * 1000.0, y * 1000.0),
-    );
+    let (u, v, display_grid, cell_valid) =
+        make_uniform_flow_fixture(ny, nx, |_x, _y| (1.0, 0.0), |x, y| (x * 1000.0, y * 1000.0));
     // With 1/3 backward correction, steady-state net step is ~(2/3)*step_px.
     // Using step_px=0.36 gives net step ~0.24 > 0.2, so 4096 steps reach ~983 px < 2000.0.
     let batch = trace_ncl_glyphs_batch(
@@ -541,12 +544,8 @@ fn test_trace_ncl_glyphs_batch_truncation_count() {
 fn test_trace_viewport_clipping_and_edge_cases() {
     let ny = 6;
     let nx = 6;
-    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
-        ny,
-        nx,
-        |_x, _y| (1.0, 0.0),
-        |x, y| (x * 100.0, y * 100.0),
-    );
+    let (u, v, display_grid, cell_valid) =
+        make_uniform_flow_fixture(ny, nx, |_x, _y| (1.0, 0.0), |x, y| (x * 100.0, y * 100.0));
     // Viewport right boundary at x=250.0, starting at x=2.0 (display 200.0)
     let clipped = trace_ncl_direction(
         &u,
@@ -757,12 +756,8 @@ fn test_bug3_compute_display_cell_valid_anisotropic_and_log_pressure() {
 fn test_bug10_out_of_viewport_starts_rejected_without_stubs() {
     let ny = 10;
     let nx = 10;
-    let (u, v, display_grid, cell_valid) = make_uniform_flow_fixture(
-        ny,
-        nx,
-        |_x, _y| (1.0, 0.0),
-        |x, y| (x * 100.0, y * 100.0),
-    );
+    let (u, v, display_grid, cell_valid) =
+        make_uniform_flow_fixture(ny, nx, |_x, _y| (1.0, 0.0), |x, y| (x * 100.0, y * 100.0));
 
     // Viewport covers x in [300, 600], y in [300, 600].
     // Seed at (1.0, 4.5) -> display (100, 450) is outside viewport stepping RIGHT toward it.
@@ -791,7 +786,10 @@ fn test_bug10_out_of_viewport_starts_rejected_without_stubs() {
         true,
     )
     .unwrap();
-    assert!(stub.is_none(), "out-of-viewport start must not emit 1-step stub");
+    assert!(
+        stub.is_none(),
+        "out-of-viewport start must not emit 1-step stub"
+    );
 
     // Seed just outside left boundary (2.98 -> display 298) stepping INTO viewport must also be rejected.
     let crossing_in = trace_ncl_direction(
@@ -991,12 +989,10 @@ fn test_cyclic_x_sampling_cell_valid_and_polar_ring_trace() {
         210.0, 220.0, 230.0, 240.0, // y=2
     ];
     // At x = 35.0 (halfway between col 3 = 40 and col 0 = 10), y = 0.0 -> 25.0
-    let wrap_val =
-        sample_grid_field(&field, ny, nx, 0.0, 0.0, 10.0, 1.0, 35.0, 0.0, true).unwrap();
+    let wrap_val = sample_grid_field(&field, ny, nx, 0.0, 0.0, 10.0, 1.0, 35.0, 0.0, true).unwrap();
     assert!((wrap_val.unwrap() - 25.0).abs() < 1e-12);
     // Negative and past-period coordinates wrap identically
-    let neg_val =
-        sample_grid_field(&field, ny, nx, 0.0, 0.0, 10.0, 1.0, -5.0, 0.0, true).unwrap();
+    let neg_val = sample_grid_field(&field, ny, nx, 0.0, 0.0, 10.0, 1.0, -5.0, 0.0, true).unwrap();
     assert!((neg_val.unwrap() - 25.0).abs() < 1e-12);
     let arr = sample_grid_field_array(
         &field,
@@ -1277,9 +1273,7 @@ fn test_filter_non_overlapping_curves_validation_and_degenerate_inputs() {
     );
     assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, -0.01).is_err());
     assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, f64::NAN).is_err());
-    assert!(
-        filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, f64::INFINITY).is_err()
-    );
+    assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 10.0, 10.0, f64::INFINITY).is_err());
     assert!(filter_non_overlapping_curves(&[], &[], 0.0, 0.0, 10.0, 10.0, 0.02).is_err());
     assert!(filter_non_overlapping_curves(
         &[0.0, 0.0, 1.0, 1.0],
@@ -1294,9 +1288,16 @@ fn test_filter_non_overlapping_curves_validation_and_degenerate_inputs() {
 
     // Empty curves, single-point curve, and NaN curve are skipped safely
     let pts = vec![
-        1.0, 1.0, // curve 0: 1 point (skipped)
-        2.0, 2.0, f64::NAN, 3.0, // curve 1: non-finite (skipped)
-        4.0, 4.0, 8.0, 4.0, // curve 2: valid
+        1.0,
+        1.0, // curve 0: 1 point (skipped)
+        2.0,
+        2.0,
+        f64::NAN,
+        3.0, // curve 1: non-finite (skipped)
+        4.0,
+        4.0,
+        8.0,
+        4.0, // curve 2: valid
     ];
     let offsets = vec![0, 1, 3, 5];
     let kept = filter_non_overlapping_curves(&pts, &offsets, 0.0, 0.0, 10.0, 10.0, 0.05).unwrap();
@@ -1471,11 +1472,16 @@ fn test_stagnation_cutoff_stops_cleanly_at_sink_and_source() {
     .unwrap();
     let end_x = traced.curve[traced.curve.len() - 2];
     let end_y = traced.curve[traced.curve.len() - 1];
-    assert!(end_x < 0.0, "trace must stop before crossing sink (end_x={end_x})");
+    assert!(
+        end_x < 0.0,
+        "trace must stop before crossing sink (end_x={end_x})"
+    );
     let (ue, ve) = sink_uv(end_x, end_y);
     let end_speed = fast_hypot(ue, ve);
     assert!(end_speed / seed_speed >= DEFAULT_MIN_SPEED_RATIO - 1e-4);
-    assert!(validate_display_curve(traced.display_curve.as_ref().unwrap(), 1000.0, 1000.0).unwrap());
+    assert!(
+        validate_display_curve(traced.display_curve.as_ref().unwrap(), 1000.0, 1000.0).unwrap()
+    );
 
     // Disabling min_speed_ratio (0.0) lets the trace advance closer to the sink
     let no_ratio = TraceControlConfig {
@@ -1510,7 +1516,10 @@ fn test_stagnation_cutoff_stops_cleanly_at_sink_and_source() {
     .unwrap()
     .unwrap();
     let closer_end_x = closer.curve[closer.curve.len() - 2];
-    assert!(closer_end_x > end_x, "min_speed_ratio=0 should step closer to (0,0)");
+    assert!(
+        closer_end_x > end_x,
+        "min_speed_ratio=0 should step closer to (0,0)"
+    );
 
     // Backward trace into a divergence source must likewise stop before crossing (0, 0)
     let src_u: Vec<f64> = u.iter().map(|val| -val).collect();
@@ -2217,7 +2226,10 @@ fn test_pattern_bilinear_inversion_seam_guard_and_budget_error() {
         PatternConfig::default(),
     )
     .unwrap();
-    assert_eq!(res_cw.source_positions.len(), res_ccw.source_positions.len());
+    assert_eq!(
+        res_cw.source_positions.len(),
+        res_ccw.source_positions.len()
+    );
 
     // Seam-torn quad among 4 small quads must be dropped.
     let mut corners = Vec::new();
@@ -2289,7 +2301,10 @@ fn test_pattern_bilinear_inversion_seam_guard_and_budget_error() {
             + u * v * vtrap_disp[5]
             + (1.0 - u) * v * vtrap_disp[7];
         let row_rem = (disp_y / dy_px) - (disp_y / dy_px).round();
-        assert!(row_rem.abs() < 1e-10, "vertical trapezoid round-trip err {row_rem}");
+        assert!(
+            row_rem.abs() < 1e-10,
+            "vertical trapezoid round-trip err {row_rem}"
+        );
     }
 
     // Concave quad (reflex vertex at d1) must not leak dots into the exterior cutout below d1-d2.
@@ -2321,7 +2336,10 @@ fn test_pattern_bilinear_inversion_seam_guard_and_budget_error() {
         // Exterior cutout sits below edge d1=(20,20) -- d2=(200,0) when disp_x > 20.
         if disp_x > 20.0 {
             let edge_y = 20.0 * (200.0 - disp_x) / 180.0;
-            assert!(disp_y >= edge_y - 1e-6, "leaked exterior point ({disp_x}, {disp_y})");
+            assert!(
+                disp_y >= edge_y - 1e-6,
+                "leaked exterior point ({disp_x}, {disp_y})"
+            );
         }
     }
 

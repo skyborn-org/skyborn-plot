@@ -575,3 +575,16 @@ def _normalize_regular_grid_orientation(
         linewidth = linewidth_field
 
     return x_norm, y_norm, u_norm, v_norm, color, linewidth
+
+
+def _filled_array_preserving_float32(values: Any) -> np.ndarray:
+    """Return a plain float ndarray (preserving float32) with masks filled to NaN."""
+    if np.ma.isMaskedArray(values):
+        dtype = np.float32 if values.dtype == np.float32 else float
+        return np.asarray(
+            np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype
+        )
+    arr = np.asarray(values)
+    if arr.dtype in (np.float32, np.float64):
+        return arr
+    return np.asarray(arr, dtype=float)

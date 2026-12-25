@@ -1,18 +1,26 @@
-"""Internal entry orchestration for the public curly-vector facade."""
+"""Internal entry orchestration for public curly-vector and streamline facades."""
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Hashable
 from typing import Any
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from .._core.vector_engine import _convert_polar_to_cartesian
+from .._shared.axes import _is_cartopy_crs_like, _looks_like_axes
+from .._shared.coords import _filled_array_preserving_float32
+from .._shared.style import _resolve_curly_style_aliases
+from . import cartopy_vector as _cartopy_adapter
+from . import dataset_vector as _dataset_adapter
+from . import grid_prepare as _grid_prepare_adapter
 from .grid_prepare import _is_curvilinear_grid
 
 
 def _transform_regridded_start_points(start_points, *, src_crs, target_proj):
-    """Transform source-CRS start_points into target_proj coordinates after regridding."""
+    """Transform source-CRS start_points into target_proj after regridding."""
     if start_points is None:
         return None
     points = np.asanyarray(start_points, dtype=float)
@@ -38,15 +46,19 @@ def _prepare_curly_vector_dataset_inputs_impl(
     linewidth,
     density,
     *,
-    is_cartopy_crs_like_fn,
-    maybe_as_scalar_field_fn,
-    is_curvilinear_grid_fn,
-    normalize_regrid_shape_fn,
-    default_curvilinear_regrid_shape_fn,
-    regrid_curvilinear_vectors_fn,
-    regrid_cartopy_vectors_fn,
-    default_cartopy_target_extent_fn,
-    extract_regular_grid_from_regridded_vectors_fn,
+    is_cartopy_crs_like_fn=_is_cartopy_crs_like,
+    maybe_as_scalar_field_fn=_grid_prepare_adapter._maybe_as_scalar_field,
+    is_curvilinear_grid_fn=_grid_prepare_adapter._is_curvilinear_grid,
+    normalize_regrid_shape_fn=_grid_prepare_adapter._normalize_regrid_shape,
+    default_curvilinear_regrid_shape_fn=(
+        _grid_prepare_adapter._default_curvilinear_regrid_shape
+    ),
+    regrid_curvilinear_vectors_fn=_grid_prepare_adapter._regrid_curvilinear_vectors,
+    regrid_cartopy_vectors_fn=_cartopy_adapter._regrid_cartopy_vectors,
+    default_cartopy_target_extent_fn=_cartopy_adapter._default_cartopy_target_extent,
+    extract_regular_grid_from_regridded_vectors_fn=(
+        _cartopy_adapter._extract_regular_grid_from_regridded_vectors
+    ),
 ):
     src_crs = transform if is_cartopy_crs_like_fn(transform) else None
     color_field = maybe_as_scalar_field_fn(color, u.shape)
@@ -115,13 +127,13 @@ def _prepare_curly_vector_dataset_inputs_impl(
         scalar_keys.append("linewidth")
 
     regrid_result = regrid_cartopy_vectors_fn(
-        src_crs=src_crs,
-        target_proj=ax.projection,
-        regrid_shape=regrid_shape,
-        x=x,
-        y=y,
-        u=u,
-        v=v,
+        src_crs,
+        ax.projection,
+        regrid_shape,
+        x,
+        y,
+        u,
+        v,
         *scalar_fields,
         target_extent=default_cartopy_target_extent_fn(ax, target_extent),
     )
@@ -142,6 +154,318 @@ def _prepare_curly_vector_dataset_inputs_impl(
             linewidth = scalar_grid
 
     return x, y, u, v, color, linewidth, None
+
+
+def _prepare_vector_inputs(
+    ax,
+    x,
+    y,
+    u,
+    v,
+    transform,
+    regrid_shape,
+    curvilinear_regrid_shape,
+    target_extent,
+    color,
+    linewidth,
+    density,
+    **overrides,
+):
+    """Prepare rectilinear, curvilinear, or Cartopy-regridded grid inputs."""
+    return _prepare_curly_vector_dataset_inputs_impl(
+        ax,
+        x,
+        y,
+        u,
+        v,
+        transform,
+        regrid_shape,
+        curvilinear_regrid_shape,
+        target_extent,
+        color,
+        linewidth,
+        density,
+        **overrides,
+    )
+
+
+def _finalize_prepared_inputs(
+    *,
+    ax,
+    x,
+    y,
+    u,
+    v,
+    color,
+    linewidth,
+    transform,
+    regrid_shape,
+    curvilinear_regrid_shape,
+    target_extent,
+    density,
+    start_points,
+    polar,
+    cyclic,
+    prepare_inputs_fn,
+):
+    if polar and (regrid_shape is not None or _is_curvilinear_grid(x, y)):
+        u, v = _convert_polar_to_cartesian(u, v)
+        polar = False
+
+    source_transform = transform
+    x, y, u, v, color, linewidth, transform = prepare_inputs_fn(
+        ax=ax,
+        x=x,
+        y=y,
+        u=u,
+        v=v,
+        transform=transform,
+        regrid_shape=regrid_shape,
+        curvilinear_regrid_shape=curvilinear_regrid_shape,
+        target_extent=target_extent,
+        color=color,
+        linewidth=linewidth,
+        density=density,
+    )
+    if regrid_shape is not None and start_points is not None:
+        start_points = _transform_regridded_start_points(
+            start_points,
+            src_crs=source_transform,
+            target_proj=ax.projection,
+        )
+
+    return (
+        x,
+        y,
+        u,
+        v,
+        color,
+        linewidth,
+        transform,
+        start_points,
+        False if regrid_shape is not None else bool(cyclic),
+        bool(polar),
+    )
+
+
+def _dispatch_plot_from_dataset(
+    ds,
+    x: Hashable,
+    y: Hashable,
+    u: Hashable,
+    v: Hashable,
+    *,
+    ax=None,
+    style_aliases: dict[str, Any],
+    forward_kwargs: dict[str, Any],
+    target_fn,
+    regrid_shape: Any = None,
+    curvilinear_regrid_shape: Any = None,
+    target_extent: Any = None,
+    isel: Any = None,
+    pass_regridded: bool = False,
+    resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
+    extract_curly_vector_dataset_source_fn=(
+        _dataset_adapter._extract_curly_vector_dataset_source
+    ),
+    prepare_dataset_style_field_fn=_dataset_adapter._prepare_dataset_style_field,
+    gca_fn=plt.gca,
+    prepare_inputs_fn=_prepare_vector_inputs,
+):
+    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
+        **style_aliases
+    )
+
+    x_arr, y_arr, u_arr, v_arr, source_metadata = (
+        extract_curly_vector_dataset_source_fn(
+            ds,
+            x,
+            y,
+            u,
+            v,
+            isel=isel,
+            return_metadata=True,
+        )
+    )
+    color = prepare_dataset_style_field_fn(
+        color,
+        isel=isel,
+        expected_shape=u_arr.shape,
+        vector_dims=source_metadata["vector_dims"],
+        x_descending=bool(source_metadata["x_descending"]),
+        y_descending=bool(source_metadata["y_descending"]),
+        role="color",
+    )
+    linewidth = prepare_dataset_style_field_fn(
+        linewidth,
+        isel=isel,
+        expected_shape=u_arr.shape,
+        vector_dims=source_metadata["vector_dims"],
+        x_descending=bool(source_metadata["x_descending"]),
+        y_descending=bool(source_metadata["y_descending"]),
+        role="linewidth",
+    )
+
+    if ax is None:
+        ax = gca_fn()
+
+    (
+        x_arr,
+        y_arr,
+        u_arr,
+        v_arr,
+        color,
+        linewidth,
+        transform,
+        start_points,
+        cyclic,
+        polar,
+    ) = _finalize_prepared_inputs(
+        ax=ax,
+        x=x_arr,
+        y=y_arr,
+        u=u_arr,
+        v=v_arr,
+        color=color,
+        linewidth=linewidth,
+        transform=forward_kwargs["transform"],
+        regrid_shape=regrid_shape,
+        curvilinear_regrid_shape=curvilinear_regrid_shape,
+        target_extent=target_extent,
+        density=forward_kwargs["density"],
+        start_points=forward_kwargs["start_points"],
+        polar=forward_kwargs["polar"],
+        cyclic=forward_kwargs["cyclic"],
+        prepare_inputs_fn=prepare_inputs_fn,
+    )
+
+    call_kwargs = dict(forward_kwargs)
+    call_kwargs.update(
+        linewidth=linewidth,
+        color=color,
+        vmin=vmin,
+        vmax=vmax,
+        facecolor=facecolor,
+        edgecolor=edgecolor,
+        transform=transform,
+        start_points=start_points,
+        cyclic=cyclic,
+        polar=polar,
+    )
+    if pass_regridded:
+        call_kwargs["regridded"] = regrid_shape is not None
+    return target_fn(ax, x_arr, y_arr, u_arr, v_arr, **call_kwargs)
+
+
+def _dispatch_plot_from_arrays(
+    ax,
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    *,
+    style_aliases: dict[str, Any],
+    forward_kwargs: dict[str, Any],
+    target_fn,
+    regrid_shape: Any = None,
+    curvilinear_regrid_shape: Any = None,
+    target_extent: Any = None,
+    pass_regridded: bool = False,
+    resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
+    asarray_fn=_filled_array_preserving_float32,
+    prepare_inputs_fn=_prepare_vector_inputs,
+):
+    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
+        **style_aliases
+    )
+
+    x_arr = asarray_fn(x)
+    y_arr = asarray_fn(y)
+    u_arr = asarray_fn(u)
+    v_arr = asarray_fn(v)
+
+    (
+        x_arr,
+        y_arr,
+        u_arr,
+        v_arr,
+        color,
+        linewidth,
+        transform,
+        start_points,
+        cyclic,
+        polar,
+    ) = _finalize_prepared_inputs(
+        ax=ax,
+        x=x_arr,
+        y=y_arr,
+        u=u_arr,
+        v=v_arr,
+        color=color,
+        linewidth=linewidth,
+        transform=forward_kwargs["transform"],
+        regrid_shape=regrid_shape,
+        curvilinear_regrid_shape=curvilinear_regrid_shape,
+        target_extent=target_extent,
+        density=forward_kwargs["density"],
+        start_points=forward_kwargs["start_points"],
+        polar=forward_kwargs["polar"],
+        cyclic=forward_kwargs["cyclic"],
+        prepare_inputs_fn=prepare_inputs_fn,
+    )
+
+    call_kwargs = dict(forward_kwargs)
+    call_kwargs.update(
+        linewidth=linewidth,
+        color=color,
+        vmin=vmin,
+        vmax=vmax,
+        facecolor=facecolor,
+        edgecolor=edgecolor,
+        transform=transform,
+        start_points=start_points,
+        cyclic=cyclic,
+        polar=polar,
+    )
+    if pass_regridded:
+        call_kwargs["regridded"] = regrid_shape is not None
+    return target_fn(ax, x_arr, y_arr, u_arr, v_arr, **call_kwargs)
+
+
+def _dispatch_grid_plot(
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    api_name: str,
+    from_arrays_fn,
+    from_dataset_fn,
+):
+    """Route `(ax, x, y, u, v)`, `(x, y, u, v, ax=...)`, and `(ds, ...)` call styles."""
+    if not args:
+        raise TypeError(
+            f"{api_name}() expects either (ax, x, y, u, v, ...) or "
+            "(ds, x='...', y='...', u='...', v='...', ...)"
+        )
+
+    first = args[0]
+    if _looks_like_axes(first):
+        return from_arrays_fn(*args, **kwargs)
+
+    xr = sys.modules.get("xarray")
+    if xr is not None and isinstance(first, xr.Dataset):
+        return from_dataset_fn(*args, **kwargs)
+
+    if len(args) >= 4:
+        ax = kwargs.pop("ax", None)
+        if ax is None:
+            ax = plt.gca()
+        return from_arrays_fn(ax, *args, **kwargs)
+
+    raise TypeError(
+        f"Unsupported arguments for {api_name}(). Expected either "
+        "(ax, x, y, u, v, ...), (x, y, u, v, ...), or "
+        "(ds, x='...', y='...', u='...', v='...', ...)."
+    )
 
 
 def _curly_vector_from_dataset_impl(
@@ -205,120 +529,43 @@ def _curly_vector_from_dataset_impl(
     array_curly_vector_kwarg_names,
     array_curly_vector_fn,
 ):
-    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
-        color=color,
-        c=c,
-        linewidth=linewidth,
-        linewidths=linewidths,
-        facecolor=facecolor,
-        facecolors=facecolors,
-        edgecolor=edgecolor,
-        edgecolors=edgecolors,
-        norm=norm,
-        vmin=vmin,
-        vmax=vmax,
-    )
-
-    x, y, u, v, source_metadata = extract_curly_vector_dataset_source_fn(
+    scope = locals()
+    style_aliases = {
+        name: scope[name]
+        for name in (
+            "color",
+            "c",
+            "linewidth",
+            "linewidths",
+            "facecolor",
+            "facecolors",
+            "edgecolor",
+            "edgecolors",
+            "norm",
+            "vmin",
+            "vmax",
+        )
+    }
+    forward_kwargs = collect_named_kwargs_fn(scope, array_curly_vector_kwarg_names)
+    return _dispatch_plot_from_dataset(
         ds,
         x,
         y,
         u,
         v,
-        isel=isel,
-        return_metadata=True,
-    )
-    color = prepare_dataset_style_field_fn(
-        color,
-        isel=isel,
-        expected_shape=u.shape,
-        vector_dims=source_metadata["vector_dims"],
-        x_descending=bool(source_metadata["x_descending"]),
-        y_descending=bool(source_metadata["y_descending"]),
-        role="color",
-    )
-    linewidth = prepare_dataset_style_field_fn(
-        linewidth,
-        isel=isel,
-        expected_shape=u.shape,
-        vector_dims=source_metadata["vector_dims"],
-        x_descending=bool(source_metadata["x_descending"]),
-        y_descending=bool(source_metadata["y_descending"]),
-        role="linewidth",
-    )
-
-    if ax is None:
-        ax = gca_fn()
-    if polar and (regrid_shape is not None or _is_curvilinear_grid(x, y)):
-        u, v = _convert_polar_to_cartesian(u, v)
-        polar = False
-    source_transform = transform
-    x, y, u, v, color, linewidth, transform = prepare_curly_vector_dataset_inputs_fn(
         ax=ax,
-        x=x,
-        y=y,
-        u=u,
-        v=v,
-        transform=transform,
+        style_aliases=style_aliases,
+        forward_kwargs=forward_kwargs,
+        target_fn=array_curly_vector_fn,
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
-        color=color,
-        linewidth=linewidth,
-        density=density,
-    )
-    if regrid_shape is not None and start_points is not None:
-        start_points = _transform_regridded_start_points(
-            start_points,
-            src_crs=source_transform,
-            target_proj=ax.projection,
-        )
-
-    scope = {
-        "density": density,
-        "linewidth": linewidth,
-        "color": color,
-        "vmin": vmin,
-        "vmax": vmax,
-        "cmap": cmap,
-        "norm": norm,
-        "alpha": alpha,
-        "facecolor": facecolor,
-        "edgecolor": edgecolor,
-        "rasterized": rasterized,
-        "arrowsize": arrowsize,
-        "arrowstyle": arrowstyle,
-        "transform": transform,
-        "zorder": zorder,
-        "start_points": start_points,
-        "integration_direction": integration_direction,
-        "grains": grains,
-        "broken_streamlines": broken_streamlines,
-        "anchor": anchor,
-        "pivot": pivot,
-        "ref_magnitude": ref_magnitude,
-        "ref_length": ref_length,
-        "ref_length_px": ref_length_px,
-        "min_frac_length": min_frac_length,
-        "min_distance": min_distance,
-        "avoid_overlap": avoid_overlap,
-        "min_path_distance": min_path_distance,
-        "allow_non_uniform_grid": allow_non_uniform_grid,
-        "ncl_preset": ncl_preset,
-        "min_magnitude": min_magnitude,
-        "max_magnitude": max_magnitude,
-        "cyclic": False if regrid_shape is not None else bool(cyclic),
-        "polar": bool(polar),
-        "zero_field_label": zero_field_label,
-        "color_along_curve": color_along_curve,
-    }
-    return array_curly_vector_fn(
-        ax,
-        x,
-        y,
-        u,
-        v,
-        **collect_named_kwargs_fn(scope, array_curly_vector_kwarg_names),
+        isel=isel,
+        resolve_curly_style_aliases_fn=resolve_curly_style_aliases_fn,
+        extract_curly_vector_dataset_source_fn=extract_curly_vector_dataset_source_fn,
+        prepare_dataset_style_field_fn=prepare_dataset_style_field_fn,
+        gca_fn=gca_fn,
+        prepare_inputs_fn=prepare_curly_vector_dataset_inputs_fn,
     )
 
 
@@ -379,92 +626,37 @@ def _curly_vector_from_arrays_impl(
     array_curly_vector_kwarg_names,
     array_curly_vector_fn,
 ):
-    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
-        color=color,
-        c=c,
-        linewidth=linewidth,
-        linewidths=linewidths,
-        facecolor=facecolor,
-        facecolors=facecolors,
-        edgecolor=edgecolor,
-        edgecolors=edgecolors,
-        norm=norm,
-        vmin=vmin,
-        vmax=vmax,
-    )
-
-    source_transform = transform
-    x_arr = asarray_fn(x)
-    y_arr = asarray_fn(y)
-    u_arr = asarray_fn(u)
-    v_arr = asarray_fn(v)
-    if polar and (regrid_shape is not None or _is_curvilinear_grid(x_arr, y_arr)):
-        u_arr, v_arr = _convert_polar_to_cartesian(u_arr, v_arr)
-        polar = False
-    x, y, u, v, color, linewidth, transform = prepare_curly_vector_dataset_inputs_fn(
-        ax=ax,
-        x=x_arr,
-        y=y_arr,
-        u=u_arr,
-        v=v_arr,
-        transform=transform,
-        regrid_shape=regrid_shape,
-        curvilinear_regrid_shape=curvilinear_regrid_shape,
-        target_extent=target_extent,
-        color=color,
-        linewidth=linewidth,
-        density=density,
-    )
-    if regrid_shape is not None and start_points is not None:
-        start_points = _transform_regridded_start_points(
-            start_points,
-            src_crs=source_transform,
-            target_proj=ax.projection,
+    scope = locals()
+    style_aliases = {
+        name: scope[name]
+        for name in (
+            "color",
+            "c",
+            "linewidth",
+            "linewidths",
+            "facecolor",
+            "facecolors",
+            "edgecolor",
+            "edgecolors",
+            "norm",
+            "vmin",
+            "vmax",
         )
-
-    scope = {
-        "density": density,
-        "linewidth": linewidth,
-        "color": color,
-        "vmin": vmin,
-        "vmax": vmax,
-        "cmap": cmap,
-        "norm": norm,
-        "alpha": alpha,
-        "facecolor": facecolor,
-        "edgecolor": edgecolor,
-        "rasterized": rasterized,
-        "arrowsize": arrowsize,
-        "arrowstyle": arrowstyle,
-        "transform": transform,
-        "zorder": zorder,
-        "start_points": start_points,
-        "integration_direction": integration_direction,
-        "grains": grains,
-        "broken_streamlines": broken_streamlines,
-        "anchor": anchor,
-        "pivot": pivot,
-        "ref_magnitude": ref_magnitude,
-        "ref_length": ref_length,
-        "ref_length_px": ref_length_px,
-        "min_frac_length": min_frac_length,
-        "min_distance": min_distance,
-        "avoid_overlap": avoid_overlap,
-        "min_path_distance": min_path_distance,
-        "allow_non_uniform_grid": allow_non_uniform_grid,
-        "ncl_preset": ncl_preset,
-        "min_magnitude": min_magnitude,
-        "max_magnitude": max_magnitude,
-        "cyclic": False if regrid_shape is not None else bool(cyclic),
-        "polar": bool(polar),
-        "zero_field_label": zero_field_label,
-        "color_along_curve": color_along_curve,
     }
-    return array_curly_vector_fn(
+    forward_kwargs = collect_named_kwargs_fn(scope, array_curly_vector_kwarg_names)
+    return _dispatch_plot_from_arrays(
         ax,
         x,
         y,
         u,
         v,
-        **collect_named_kwargs_fn(scope, array_curly_vector_kwarg_names),
+        style_aliases=style_aliases,
+        forward_kwargs=forward_kwargs,
+        target_fn=array_curly_vector_fn,
+        regrid_shape=regrid_shape,
+        curvilinear_regrid_shape=curvilinear_regrid_shape,
+        target_extent=target_extent,
+        resolve_curly_style_aliases_fn=resolve_curly_style_aliases_fn,
+        asarray_fn=asarray_fn,
+        prepare_inputs_fn=prepare_curly_vector_dataset_inputs_fn,
     )

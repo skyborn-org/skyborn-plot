@@ -3,7 +3,10 @@
 use rayon::prelude::*;
 
 use super::grid::{sample_state, GridInfo, SampleState};
-use super::{fast_hypot, BatchTraceResult, NclCurlyError, TraceAnchor, TraceDirectionResult};
+use super::{
+    clip_display_step_to_viewport, fast_hypot, viewport_contains, BatchTraceResult, NclCurlyError,
+    TraceAnchor, TraceDirectionResult,
+};
 
 const PARALLEL_BATCH_TRACE_THRESHOLD: usize = 8;
 const TRACE_BATCH_CHUNK_SIZE: usize = 64;
@@ -248,87 +251,6 @@ fn display_step_to_data(
     } else {
         None
     }
-}
-
-#[inline]
-fn viewport_contains(x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64) -> bool {
-    x.is_finite() && y.is_finite() && x0 <= x && x <= x1 && y0 <= y && y <= y1
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn clip_display_step_to_viewport(
-    start_x: f64,
-    start_y: f64,
-    end_x: &mut f64,
-    end_y: &mut f64,
-    viewport_x0: f64,
-    viewport_y0: f64,
-    viewport_x1: f64,
-    viewport_y1: f64,
-) -> bool {
-    // Reject out-of-viewport starts so zoomed plots never emit 1-step stubs outside axes bbox.
-    if !viewport_contains(
-        viewport_x0,
-        viewport_y0,
-        viewport_x1,
-        viewport_y1,
-        start_x,
-        start_y,
-    ) {
-        *end_x = start_x;
-        *end_y = start_y;
-        return true;
-    }
-
-    if viewport_contains(
-        viewport_x0,
-        viewport_y0,
-        viewport_x1,
-        viewport_y1,
-        *end_x,
-        *end_y,
-    ) {
-        return false;
-    }
-
-    let delta_x = *end_x - start_x;
-    let delta_y = *end_y - start_y;
-    if !delta_x.is_finite() || !delta_y.is_finite() {
-        *end_x = start_x;
-        *end_y = start_y;
-        return true;
-    }
-
-    let mut factor = 1.0;
-    if delta_x < -1e-12 {
-        let candidate = (viewport_x0 - start_x) / delta_x;
-        if candidate < factor {
-            factor = candidate;
-        }
-    } else if delta_x > 1e-12 {
-        let candidate = (viewport_x1 - start_x) / delta_x;
-        if candidate < factor {
-            factor = candidate;
-        }
-    }
-
-    if delta_y < -1e-12 {
-        let candidate = (viewport_y0 - start_y) / delta_y;
-        if candidate < factor {
-            factor = candidate;
-        }
-    } else if delta_y > 1e-12 {
-        let candidate = (viewport_y1 - start_y) / delta_y;
-        if candidate < factor {
-            factor = candidate;
-        }
-    }
-
-    factor = factor.clamp(0.0, 1.0);
-    *end_x = start_x + delta_x * factor;
-    *end_y = start_y + delta_y * factor;
-    true
 }
 
 struct ProposedStep {

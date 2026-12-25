@@ -8,6 +8,9 @@ from typing import Any
 import numpy as np
 
 _SUPPORTED_CURLY_ARROWSTYLES = ("->", "-|>")
+_PROFILE_PRESET_NAMES = frozenset(
+    {"profile", "vertical_profile", "vertical-profile", "lat_pressure"}
+)
 _OPEN_ARROW_HALF_ANGLE = 0.5
 _OPEN_ARROW_COS_HALF = math.cos(_OPEN_ARROW_HALF_ANGLE)
 _OPEN_ARROW_TWO_SIN_HALF = 2.0 * math.sin(_OPEN_ARROW_HALF_ANGLE)
@@ -20,13 +23,41 @@ def _collect_named_kwargs(
     return {name: scope[name] for name in names}
 
 
+def _normalize_choice(
+    value: Any,
+    name: str,
+    choices: tuple[str, ...],
+    *,
+    case_insensitive: bool = True,
+) -> str:
+    """Validate and normalize a string option against supported choices."""
+    normalized = str(value).strip()
+    if case_insensitive:
+        normalized = normalized.lower()
+    if normalized not in choices:
+        supported = ", ".join(repr(item) for item in choices)
+        raise ValueError(f"{name} must be one of {supported}; got {value!r}")
+    return normalized
+
+
+def _normalize_ncl_preset(ncl_preset: Any) -> str | None:
+    """Normalize supported NCL-like preset names."""
+    if ncl_preset is None:
+        return None
+    preset = str(ncl_preset).strip().lower()
+    if preset in _PROFILE_PRESET_NAMES:
+        return "profile"
+    raise ValueError(f"Unsupported ncl_preset {ncl_preset!r}")
+
+
 def _normalize_supported_arrowstyle(arrowstyle: Any) -> str:
     """Validate and normalize the supported curly-vector arrow styles."""
-    normalized = str(arrowstyle).strip()
-    if normalized not in _SUPPORTED_CURLY_ARROWSTYLES:
-        supported = ", ".join(repr(value) for value in _SUPPORTED_CURLY_ARROWSTYLES)
-        raise ValueError(f"arrowstyle must be one of {supported}; got {arrowstyle!r}")
-    return normalized
+    return _normalize_choice(
+        arrowstyle,
+        "arrowstyle",
+        _SUPPORTED_CURLY_ARROWSTYLES,
+        case_insensitive=False,
+    )
 
 
 def _normalize_artist_alpha(alpha: Any) -> float | None:
@@ -111,7 +142,7 @@ def _curly_head_axes_dimensions(
     try:
         axes_width_px = max(float(axes.bbox.width), 1.0)
         axes_height_px = max(float(axes.bbox.height), 1.0)
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         return 0.0, 0.0
 
     try:
