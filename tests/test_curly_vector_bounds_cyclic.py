@@ -485,3 +485,90 @@ def test_combined_cyclic_bounds_collision_and_continuous_color_polar_stereo():
         assert np.all(np.isfinite(arr))
     finally:
         plt.close(fig)
+
+
+def test_cyclic_closed_right_edge_coverage_and_unstripped_period_x():
+    from skybornplot._core.vector_engine import Grid
+
+    lon_closed = np.linspace(0.0, 360.0, 37)
+    lat = np.linspace(-60.0, 60.0, 13)
+    u = np.full((len(lat), len(lon_closed)), 6.0, dtype=float)
+    v = np.zeros_like(u)
+
+    # 1. Closed cyclic grid on Cartesian covers right-edge [350, 360] band
+    fig1, ax1 = plt.subplots(figsize=(8, 4), dpi=100)
+    try:
+        res = curly_vector(ax1, lon_closed, lat, u, v, cyclic=True, density=1.2)
+        fig1.canvas.draw()
+        segs = res.lines.get_segments()
+        assert len(segs) > 0
+        max_x = max(float(np.max(np.asarray(s)[:, 0])) for s in segs)
+        assert max_x > 352.0
+    finally:
+        plt.close(fig1)
+
+    # 2. Unstripped closed 0..360 (u[:, -1] != u[:, 0]) uses period_x=360.0,
+    #    xlim ~ (-18, 378), and wraps start_points=[[-10, 0]] to 350.0.
+    grid_closed = Grid(lon_closed, lat, cyclic_x=True)
+    assert grid_closed.period_x == pytest.approx(360.0)
+
+    u_mismatch = u.copy()
+    u_mismatch[:, -1] = u_mismatch[:, 0] + 0.5
+    fig2, ax2 = plt.subplots(figsize=(8, 4), dpi=100)
+    try:
+        res_m = curly_vector(
+            ax2,
+            lon_closed,
+            lat,
+            u_mismatch,
+            v,
+            cyclic=True,
+            start_points=np.array([[-10.0, 0.0]]),
+            anchor="center",
+            ref_length=0.05,
+        )
+        fig2.canvas.draw()
+        assert ax2.get_xlim() == pytest.approx((-18.0, 378.0), abs=0.5)
+        segs_m = res_m.lines.get_segments()
+        assert len(segs_m) >= 1
+        shaft = np.asarray(segs_m[0], dtype=float)
+        mid_x = float(np.median(shaft[:, 0]))
+        assert mid_x == pytest.approx(350.0, abs=3.0)
+    finally:
+        plt.close(fig2)
+
+
+def test_cyclic_closed_2pi_polar_grid_period_and_curly_vector():
+    from skybornplot._core.vector_engine import Grid
+
+    theta_closed = np.linspace(0.0, 2.0 * np.pi, 37)
+    theta_open = np.linspace(0.0, 2.0 * np.pi, 36, endpoint=False)
+    r = np.linspace(0.5, 4.0, 9)
+
+    grid_closed = Grid(theta_closed, r, cyclic_x=True)
+    assert grid_closed.has_closed_cyclic_endpoint is True
+    assert grid_closed.period_x == pytest.approx(2.0 * np.pi)
+
+    grid_open = Grid(theta_open, r, cyclic_x=True)
+    assert grid_open.has_closed_cyclic_endpoint is False
+    assert grid_open.period_x == pytest.approx(2.0 * np.pi)
+
+    u_closed = np.full((len(r), len(theta_closed)), 1.0, dtype=float)
+    v_closed = np.zeros_like(u_closed)
+    u_open = np.full((len(r), len(theta_open)), 1.0, dtype=float)
+    v_open = np.zeros_like(u_open)
+
+    fig, (ax_c, ax_o) = plt.subplots(
+        1, 2, figsize=(8, 4), dpi=100, subplot_kw={"projection": "polar"}
+    )
+    try:
+        res_c = curly_vector(ax_c, theta_closed, r, u_closed, v_closed, cyclic=True)
+        res_o = curly_vector(ax_o, theta_open, r, u_open, v_open, cyclic=True)
+        fig.canvas.draw()
+        # Stripped closed 0..2*pi matches open 0..2*pi without duplicate seam glyphs
+        assert len(res_c.lines.get_segments()) == len(res_o.lines.get_segments()) > 0
+        for seg in res_c.lines.get_segments():
+            arr = np.asarray(seg, dtype=float)
+            assert np.all(np.abs(np.diff(arr[:, 0])) < np.pi)
+    finally:
+        plt.close(fig)

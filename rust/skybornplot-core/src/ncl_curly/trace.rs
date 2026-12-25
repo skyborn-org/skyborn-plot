@@ -2,7 +2,7 @@
 
 use rayon::prelude::*;
 
-use super::grid::{sample_state, GridInfo, SampleState};
+use super::grid::{jacobian_det_is_valid, sample_state, GridInfo, SampleState};
 use super::{
     clip_display_step_to_viewport, fast_hypot, viewport_contains, BatchTraceResult, NclCurlyError,
     TraceAnchor, TraceDirectionResult,
@@ -30,6 +30,8 @@ pub const DEFAULT_MAX_INFLECTION_MINOR_TURN_DEG: f64 = 10.0;
 const INFLECTION_MINOR_EPSILON_DEG: f64 = 2.0;
 /// Default maximum display arc-to-chord tortuosity ratio.
 pub const DEFAULT_MAX_TORTUOSITY: f64 = 1.18;
+/// Default polar latitude stop limit in degrees when `geographic_cos_lat` is enabled.
+pub const DEFAULT_POLAR_LAT_LIMIT_DEG: f64 = 89.5;
 
 const DEFAULT_COS_MAX_FIELD_TURN: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const DEFAULT_COS_MAX_STEP_TURN_LOWER: f64 = 0.809_016_994_374_947_5 - 1e-12;
@@ -192,6 +194,10 @@ pub struct TraceControlConfig {
     pub max_step_field_turn_deg: f64,
     /// Whether the horizontal x-axis wraps periodically (`0..360` or open global longitude).
     pub cyclic_x: bool,
+    /// Whether to apply `1 / cos(lat)` zonal metric scaling when mapping `(u, v)` through the display Jacobian.
+    pub geographic_cos_lat: bool,
+    /// Polar latitude stop limit in degrees when `geographic_cos_lat` is enabled (`(0, 90]`).
+    pub polar_lat_limit_deg: f64,
     /// Validation thresholds applied to assembled curves.
     pub validation: CurveValidationConfig,
 }
@@ -202,6 +208,8 @@ impl Default for TraceControlConfig {
             min_speed_ratio: DEFAULT_MIN_SPEED_RATIO,
             max_step_field_turn_deg: DEFAULT_MAX_STEP_FIELD_TURN_DEG,
             cyclic_x: false,
+            geographic_cos_lat: false,
+            polar_lat_limit_deg: DEFAULT_POLAR_LAT_LIMIT_DEG,
             validation: CurveValidationConfig::default(),
         }
     }
@@ -226,6 +234,14 @@ impl TraceControlConfig {
                 "max_step_field_turn_deg must be finite and in (0, 180]",
             ));
         }
+        if !self.polar_lat_limit_deg.is_finite()
+            || self.polar_lat_limit_deg <= 0.0
+            || self.polar_lat_limit_deg > 90.0
+        {
+            return Err(NclCurlyError::new(
+                "polar_lat_limit_deg must be finite and in (0, 90]",
+            ));
+        }
         self.validation.validate()
     }
 }
@@ -239,10 +255,7 @@ fn display_step_to_data(
     step_x: f64,
     step_y: f64,
 ) -> Option<(f64, f64)> {
-    let det = j00 * j11 - j01 * j10;
-    if !det.is_finite() || det.abs() <= 1e-12 {
-        return None;
-    }
+    let det = jacobian_det_is_valid(j00, j01, j10, j11)?;
     let inv_det = 1.0 / det;
     let data_x = (j11 * step_x - j01 * step_y) * inv_det;
     let data_y = (-j10 * step_x + j00 * step_y) * inv_det;
@@ -693,6 +706,9 @@ pub fn trace_ncl_direction_with_config(
     config: TraceControlConfig,
 ) -> Result<Option<TraceDirectionResult>, NclCurlyError> {
     config.validate()?;
+    if !step_px.is_finite() || step_px <= 0.0 {
+        return Err(NclCurlyError::new("step_px must be finite and positive"));
+    }
     if !validate_trace_grid_inputs(u, v, display_grid, cell_valid, ny, nx, config.cyclic_x)? {
         return Ok(None);
     }
@@ -700,6 +716,7 @@ pub fn trace_ncl_direction_with_config(
     let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, config.cyclic_x) else {
         return Ok(None);
     };
+    let grid = grid.with_geographic(config.geographic_cos_lat, config.polar_lat_limit_deg)?;
     let Some(initial_state) = sample_state(&grid, u, v, display_grid, cell_valid, start_x, start_y)
     else {
         return Ok(None);
@@ -1498,6 +1515,9 @@ pub fn trace_ncl_glyphs_batch_with_config(
     config: TraceControlConfig,
 ) -> Result<BatchTraceResult, NclCurlyError> {
     config.validate()?;
+    if !step_px.is_finite() || step_px <= 0.0 {
+        return Err(NclCurlyError::new("step_px must be finite and positive"));
+    }
     if centers.len() % 2 != 0 {
         return Err(NclCurlyError::new("centers must have shape (M, 2)"));
     }
@@ -1524,6 +1544,7 @@ pub fn trace_ncl_glyphs_batch_with_config(
     let Some(grid) = GridInfo::new(ny, nx, x_origin, y_origin, dx, dy, config.cyclic_x) else {
         return Ok(empty_result());
     };
+    let grid = grid.with_geographic(config.geographic_cos_lat, config.polar_lat_limit_deg)?;
     let viewport_width = viewport_x1 - viewport_x0;
     let viewport_height = viewport_y1 - viewport_y0;
     let control = PreparedTraceControl::new(config);

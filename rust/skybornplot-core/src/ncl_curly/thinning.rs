@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use rayon::prelude::*;
 
 use super::spatial_hash::{
-    clamp_f64_to_i64, hash_point_seed, viewport_inv_scales, SpatialBuckets, EMPTY, SQRT_3_OVER_2,
+    clamp_f64_to_i64, hash_point_seed, validate_viewport_bounds, viewport_inv_scales,
+    SpatialBuckets, EMPTY, SQRT_3_OVER_2,
 };
 use super::NclCurlyError;
 
@@ -568,6 +569,11 @@ pub fn thin_mapped_candidates(
     if mapped_points.len() % 2 != 0 {
         return Err(NclCurlyError::new("mapped_points must have shape (N, 2)"));
     }
+    if !spacing_frac.is_finite() || spacing_frac < 0.0 {
+        return Err(NclCurlyError::new(
+            "spacing_frac must be a finite non-negative number",
+        ));
+    }
     Ok(thin_scaled_points_with_order(
         mapped_points,
         None,
@@ -591,6 +597,12 @@ pub fn thin_display_candidates_with_aspect(
 ) -> Result<Vec<usize>, NclCurlyError> {
     if display_points.len() % 2 != 0 {
         return Err(NclCurlyError::new("display_points must have shape (N, 2)"));
+    }
+    validate_viewport_bounds(viewport_x0, viewport_y0, viewport_width, viewport_height)?;
+    if !spacing_frac.is_finite() || spacing_frac < 0.0 {
+        return Err(NclCurlyError::new(
+            "spacing_frac must be a finite non-negative number",
+        ));
     }
     let (inv_x, inv_y) = viewport_inv_scales(viewport_width, viewport_height, isotropic);
     Ok(thin_scaled_points_with_order(
@@ -642,6 +654,7 @@ pub fn thin_display_candidates_ordered(
     if display_points.len() % 2 != 0 {
         return Err(NclCurlyError::new("display_points must have shape (N, 2)"));
     }
+    validate_viewport_bounds(viewport_x0, viewport_y0, viewport_width, viewport_height)?;
     if !spacing_frac.is_finite() || spacing_frac < 0.0 {
         return Err(NclCurlyError::new(
             "spacing_frac must be a finite non-negative number",

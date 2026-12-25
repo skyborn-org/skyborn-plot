@@ -2365,3 +2365,637 @@ fn test_pattern_bilinear_inversion_seam_guard_and_budget_error() {
         }
     }
 }
+
+#[test]
+fn test_geographic_cos_lat_metric_polar_cutoff_and_validation() {
+    // PlateCarree lon in [0, 20] (dx=1), lat in [50, 90] (dy=1), mapped 20 px/deg.
+    let ny = 41;
+    let nx = 21;
+    let x_origin = 0.0;
+    let y_origin = 50.0;
+    let dx = 1.0;
+    let dy = 1.0;
+    let mut u = Vec::with_capacity(ny * nx);
+    let mut v = Vec::with_capacity(ny * nx);
+    let mut display_grid = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        let lat = y_origin + iy as f64 * dy;
+        for ix in 0..nx {
+            let lon = x_origin + ix as f64 * dx;
+            u.push(5.0);
+            v.push(5.0);
+            display_grid.push(lon * 20.0);
+            display_grid.push((lat - y_origin) * 20.0);
+        }
+    }
+    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx, false).unwrap();
+
+    // At lat=60 deg (cos=0.5), geographic_cos_lat=false gives slope 1.0 while true gives slope ~0.5 (u_eff=2*u).
+    let plain = trace_ncl_direction_with_config(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        5.0,
+        60.0,
+        40.0,
+        1.0,
+        4.0,
+        1.0,
+        0.0,
+        0.0,
+        400.0,
+        800.0,
+        64,
+        true,
+        TraceControlConfig::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let geo_cfg = TraceControlConfig {
+        geographic_cos_lat: true,
+        polar_lat_limit_deg: 89.5,
+        ..TraceControlConfig::default()
+    };
+    let geo = trace_ncl_direction_with_config(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        5.0,
+        60.0,
+        40.0,
+        1.0,
+        4.0,
+        1.0,
+        0.0,
+        0.0,
+        400.0,
+        800.0,
+        64,
+        true,
+        geo_cfg,
+    )
+    .unwrap()
+    .unwrap();
+    let plain_disp = plain.display_curve.unwrap();
+    let geo_disp = geo.display_curve.unwrap();
+    let plain_ratio = (plain_disp[2] - plain_disp[0]) / (plain_disp[3] - plain_disp[1]);
+    let geo_ratio = (geo_disp[2] - geo_disp[0]) / (geo_disp[3] - geo_disp[1]);
+    assert!(
+        (plain_ratio - 1.0).abs() < 1e-6,
+        "expected plain dx/dy ~ 1.0, got {plain_ratio}"
+    );
+    assert!(
+        (geo_ratio - 2.0).abs() < 0.05,
+        "expected geographic cos(60) dx/dy ~ 2.0, got {geo_ratio}"
+    );
+
+    // Batch tracer applies the same geographic metric and rejects seeds at |lat| >= polar_lat_limit_deg.
+    let batch = trace_ncl_glyphs_batch_with_config(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        &[5.0, 60.0, 5.0, 89.5, 5.0, 89.8],
+        &[30.0, 30.0, 30.0],
+        TraceAnchor::Tail,
+        4.0,
+        1.0,
+        0.0,
+        0.0,
+        400.0,
+        800.0,
+        geo_cfg,
+    )
+    .unwrap();
+    assert_eq!(batch.valid_indices, vec![0]);
+
+    // Near-pole trace starting at lat=88.5 heading north stops strictly below polar_lat_limit_deg=89.5.
+    let near_pole = trace_ncl_direction_with_config(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        5.0,
+        88.5,
+        80.0,
+        1.0,
+        3.0,
+        1.0,
+        0.0,
+        0.0,
+        400.0,
+        800.0,
+        64,
+        false,
+        geo_cfg,
+    )
+    .unwrap()
+    .unwrap();
+    for pair in near_pole.curve.chunks_exact(2) {
+        assert!(
+            pair[1] < 89.5,
+            "trace crossed polar_lat_limit_deg=89.5 at lat={}",
+            pair[1]
+        );
+    }
+
+    // Physical speed_sq (not u_eff^2 + v^2) governs min_speed_ratio stagnation cutoff.
+    // Start at lat=75 (cos~0.2588) with (u=0, v=10, speed=10), dropping northward to (u=2, v=0.1, speed~2.0 < 0.25*10)
+    // where u_eff ~ 7.7 > 2.5 would falsely pass if speed_sq used u_eff.
+    let mut u_stag = Vec::with_capacity(ny * nx);
+    let mut v_stag = Vec::with_capacity(ny * nx);
+    for iy in 0..ny {
+        let lat = y_origin + iy as f64 * dy;
+        let t = ((lat - 75.0) / 3.0).clamp(0.0, 1.0);
+        for _ix in 0..nx {
+            u_stag.push(2.0 * t);
+            v_stag.push(10.0 * (1.0 - t) + 0.1 * t);
+        }
+    }
+    let stag_traced = trace_ncl_direction_with_config(
+        &u_stag,
+        &v_stag,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        x_origin,
+        y_origin,
+        dx,
+        dy,
+        5.0,
+        75.0,
+        200.0,
+        1.0,
+        3.0,
+        1.0,
+        0.0,
+        0.0,
+        400.0,
+        800.0,
+        128,
+        false,
+        TraceControlConfig {
+            geographic_cos_lat: true,
+            polar_lat_limit_deg: 89.5,
+            min_speed_ratio: 0.25,
+            max_step_field_turn_deg: 90.0,
+            ..TraceControlConfig::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let final_lat = stag_traced.curve[stag_traced.curve.len() - 1];
+    assert!(
+        final_lat < 78.0,
+        "physical min_speed_ratio must stop trace before low-speed zone at lat=78 (got {final_lat})"
+    );
+
+    // Invalid polar_lat_limit_deg values must be rejected with Err.
+    for bad_limit in [0.0, -5.0, 90.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_cfg = TraceControlConfig {
+            geographic_cos_lat: true,
+            polar_lat_limit_deg: bad_limit,
+            ..TraceControlConfig::default()
+        };
+        assert!(trace_ncl_direction_with_config(
+            &u,
+            &v,
+            &display_grid,
+            &cell_valid,
+            ny,
+            nx,
+            x_origin,
+            y_origin,
+            dx,
+            dy,
+            5.0,
+            60.0,
+            20.0,
+            1.0,
+            3.0,
+            1.0,
+            0.0,
+            0.0,
+            400.0,
+            800.0,
+            32,
+            false,
+            bad_cfg,
+        )
+        .is_err());
+        assert!(trace_ncl_glyphs_batch_with_config(
+            &u,
+            &v,
+            &display_grid,
+            &cell_valid,
+            ny,
+            nx,
+            x_origin,
+            y_origin,
+            dx,
+            dy,
+            &[5.0, 60.0],
+            &[20.0],
+            TraceAnchor::Center,
+            3.0,
+            1.0,
+            0.0,
+            0.0,
+            400.0,
+            800.0,
+            bad_cfg,
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn test_scale_invariant_jacobian_and_velocity_floors() {
+    // 1) Huge coordinate span (dx=dy=4e8, display span=1000 px => j00=j11=2.5e-7, det=6.25e-14 << 1e-12).
+    let ny = 11;
+    let nx = 11;
+    let step_coord = 4.0e8;
+    let mut u = vec![1.0; ny * nx];
+    let mut v = vec![0.5; ny * nx];
+    let mut display_grid = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            display_grid.push(ix as f64 * 100.0);
+            display_grid.push(iy as f64 * 100.0);
+        }
+    }
+    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx, false).unwrap();
+
+    let sampled = sample_display_grid(
+        &display_grid,
+        ny,
+        nx,
+        &cell_valid,
+        0.0,
+        0.0,
+        step_coord,
+        step_coord,
+        &[5.0 * step_coord, 5.0 * step_coord],
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(sampled.valid[0]);
+    let jac = sampled.jacobians.unwrap();
+    assert!((jac[0] - 2.5e-7).abs() < 1e-18);
+    assert!((jac[3] - 2.5e-7).abs() < 1e-18);
+
+    let traced_large = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        step_coord,
+        step_coord,
+        5.0 * step_coord,
+        5.0 * step_coord,
+        80.0,
+        1.0,
+        5.0,
+        1.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        64,
+        true,
+    )
+    .unwrap();
+    assert!(
+        traced_large.is_some(),
+        "scale-invariant Jacobian floor must trace large-coordinate projected grids"
+    );
+
+    // 2) Tiny velocity field (u=v=1e-14) must trace cleanly instead of hitting hardcoded 1e-12 floor.
+    u.fill(1.0e-14);
+    v.fill(1.0e-14);
+    let traced_tiny = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        5.0,
+        5.0,
+        60.0,
+        1.0,
+        5.0,
+        1.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        64,
+        true,
+    )
+    .unwrap();
+    assert!(
+        traced_tiny.is_some(),
+        "scale-invariant tangent norm floor must trace tiny-magnitude vector fields"
+    );
+
+    // 3) Truly singular Jacobian (rank-1 map: display_y == display_x, det == 0) must still be rejected.
+    let mut singular_disp = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let s = (ix + iy) as f64 * 50.0;
+            singular_disp.push(s);
+            singular_disp.push(s);
+        }
+    }
+    let singular_valid = vec![true; (ny - 1) * (nx - 1)];
+    let sampled_sing = sample_display_grid(
+        &singular_disp,
+        ny,
+        nx,
+        &singular_valid,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        &[5.0, 5.0],
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(!sampled_sing.valid[0]);
+    let traced_sing = trace_ncl_direction(
+        &vec![1.0; ny * nx],
+        &vec![0.0; ny * nx],
+        &singular_disp,
+        &singular_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        5.0,
+        5.0,
+        60.0,
+        1.0,
+        5.0,
+        1.0,
+        0.0,
+        0.0,
+        1000.0,
+        1000.0,
+        64,
+        false,
+    )
+    .unwrap();
+    assert!(traced_sing.is_none());
+}
+
+#[test]
+fn test_scalar_param_validation_and_empty_display_grid() {
+    let u = vec![1.0; 9];
+    let v = vec![0.0; 9];
+    let mut disp = Vec::with_capacity(18);
+    for iy in 0..3 {
+        for ix in 0..3 {
+            disp.push(ix as f64 * 20.0);
+            disp.push(iy as f64 * 20.0);
+        }
+    }
+    let cv = vec![true; 4];
+
+    for bad_step in [0.0, -2.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(trace_ncl_direction(
+            &u, &v, &disp, &cv, 3, 3, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 20.0, 1.0, bad_step, 1.0, 0.0,
+            0.0, 40.0, 40.0, 32, false,
+        )
+        .is_err());
+        assert!(trace_ncl_glyphs_batch(
+            &u,
+            &v,
+            &disp,
+            &cv,
+            3,
+            3,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            &[1.0, 1.0],
+            &[20.0],
+            TraceAnchor::Center,
+            bad_step,
+            1.0,
+            0.0,
+            0.0,
+            40.0,
+            40.0,
+        )
+        .is_err());
+    }
+
+    let pts = vec![10.0, 10.0, 20.0, 20.0];
+    for bad_spacing in [-0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(thin_mapped_candidates(&pts, bad_spacing).is_err());
+        assert!(thin_display_candidates(&pts, 0.0, 0.0, 100.0, 100.0, bad_spacing).is_err());
+        assert!(thin_display_candidates_with_aspect(
+            &pts,
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            bad_spacing,
+            false
+        )
+        .is_err());
+        assert!(thin_display_candidates_ordered(
+            &pts,
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            bad_spacing,
+            ThinMethod::Greedy,
+            None,
+            DEFAULT_THIN_SEED,
+            true,
+            HexBinConfig::default(),
+        )
+        .is_err());
+    }
+
+    for (vx0, vy0, vw, vh) in [
+        (0.0, 0.0, 0.0, 100.0),
+        (0.0, 0.0, -10.0, 100.0),
+        (0.0, 0.0, f64::NAN, 100.0),
+        (0.0, 0.0, f64::INFINITY, 100.0),
+        (0.0, 0.0, 100.0, 0.0),
+        (0.0, 0.0, 100.0, -5.0),
+        (0.0, 0.0, 100.0, f64::NAN),
+        (0.0, 0.0, 100.0, f64::INFINITY),
+        (f64::NAN, 0.0, 100.0, 100.0),
+        (0.0, f64::INFINITY, 100.0, 100.0),
+    ] {
+        assert!(thin_display_candidates(&pts, vx0, vy0, vw, vh, 0.05).is_err());
+        assert!(thin_display_candidates_with_aspect(&pts, vx0, vy0, vw, vh, 0.05, false).is_err());
+        assert!(thin_display_candidates_ordered(
+            &pts,
+            vx0,
+            vy0,
+            vw,
+            vh,
+            0.05,
+            ThinMethod::Hexbin,
+            None,
+            DEFAULT_THIN_SEED,
+            true,
+            HexBinConfig::default(),
+        )
+        .is_err());
+    }
+
+    // Zero-dimension display_grid must return Err without underflow.
+    assert!(
+        sample_display_grid(&[], 2, 0, &[], 0.0, 0.0, 1.0, 1.0, &[0.5, 0.5], true, false).is_err()
+    );
+    assert!(
+        sample_display_grid(&[], 0, 2, &[], 0.0, 0.0, 1.0, 1.0, &[0.5, 0.5], true, false).is_err()
+    );
+}
+
+#[test]
+fn test_anisotropic_axis_rescaling_jacobian_conditioning() {
+    // Strongly anisotropic axes: dx = 2e-7, dy = 2e6 mapped to display [0, 200] x [0, 200]
+    // over 10 cells (20 px per cell): j00 = 1e8, j11 = 1e-5, det = 1e3, c1*c2 = 1e3.
+    // A naive max(c1^2, c2^2) floor (= 1e16 * 1e-12 = 1e4 > det) falsely rejected every cell.
+    let ny = 11;
+    let nx = 11;
+    let dx = 2.0e-7;
+    let dy = 2.0e6;
+    let u = vec![1.0e-7; ny * nx];
+    let v = vec![1.0e6; ny * nx];
+    let mut display_grid = Vec::with_capacity(ny * nx * 2);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            display_grid.push(ix as f64 * 20.0);
+            display_grid.push(iy as f64 * 20.0);
+        }
+    }
+    let cell_valid = compute_display_cell_valid(&display_grid, ny, nx, false).unwrap();
+
+    let center_x = 5.0 * dx;
+    let center_y = 5.0 * dy;
+    let sampled = sample_display_grid(
+        &display_grid,
+        ny,
+        nx,
+        &cell_valid,
+        0.0,
+        0.0,
+        dx,
+        dy,
+        &[center_x, center_y],
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(
+        sampled.valid[0],
+        "anisotropic Jacobian must pass column-norm-product conditioning"
+    );
+    let jac = sampled.jacobians.unwrap();
+    assert!((jac[0] - 20.0 / dx).abs() / (20.0 / dx) < 1e-12);
+    assert!((jac[3] - 20.0 / dy).abs() / (20.0 / dy) < 1e-12);
+
+    let traced = trace_ncl_direction(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        dx,
+        dy,
+        center_x,
+        center_y,
+        40.0,
+        1.0,
+        4.0,
+        1.0,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+        64,
+        true,
+    )
+    .unwrap();
+    assert!(
+        traced.is_some(),
+        "trace_ncl_direction must succeed on strongly anisotropic grid"
+    );
+
+    let batch = trace_ncl_glyphs_batch(
+        &u,
+        &v,
+        &display_grid,
+        &cell_valid,
+        ny,
+        nx,
+        0.0,
+        0.0,
+        dx,
+        dy,
+        &[center_x, center_y],
+        &[40.0],
+        TraceAnchor::Center,
+        4.0,
+        1.0,
+        0.0,
+        0.0,
+        200.0,
+        200.0,
+    )
+    .unwrap();
+    assert_eq!(batch.valid_indices, vec![0]);
+    assert!(batch.curve_offsets[1] >= 3);
+}

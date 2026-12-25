@@ -11,7 +11,11 @@ import numpy as np
 
 from .._core.vector_engine import _convert_polar_to_cartesian
 from .._shared.axes import _is_cartopy_crs_like, _looks_like_axes
-from .._shared.coords import _filled_array_preserving_float32
+from .._shared.coords import (
+    _filled_array_preserving_float32,
+    _is_geographic_crs,
+    _is_xarray_dataarray,
+)
 from .._shared.style import _resolve_curly_style_aliases
 from . import cartopy_vector as _cartopy_adapter
 from . import dataset_vector as _dataset_adapter
@@ -87,9 +91,12 @@ def _prepare_curly_vector_dataset_inputs_impl(
         effective_crs = (
             src_crs if src_crs is not None else getattr(ax, "projection", None)
         )
-        is_geographic = getattr(effective_crs, "is_geographic", None)
-        if isinstance(is_geographic, bool):
-            curvilinear_kwargs["unwrap_longitudes"] = is_geographic
+        if effective_crs is not None and (
+            hasattr(effective_crs, "is_geographic")
+            or hasattr(effective_crs, "is_geodetic")
+            or hasattr(effective_crs, "proj4_params")
+        ):
+            curvilinear_kwargs["unwrap_longitudes"] = _is_geographic_crs(effective_crs)
         regrid_result = regrid_curvilinear_vectors_fn(
             x,
             y,
@@ -357,6 +364,43 @@ def _dispatch_plot_from_dataset(
     return target_fn(ax, x_arr, y_arr, u_arr, v_arr, **call_kwargs)
 
 
+def _align_dataarray_fields_for_axes(
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    color: Any,
+    linewidth: Any,
+) -> tuple[Any, Any, Any, Any, Any, Any]:
+    """Transpose 2D xarray.DataArray fields from ``(x_dim, y_dim)`` to ``(y_dim, x_dim)``."""
+    if (
+        _is_xarray_dataarray(x)
+        and _is_xarray_dataarray(y)
+        and x.ndim == 1
+        and y.ndim == 1
+    ):
+        x_dim = x.dims[0]
+        y_dim = y.dims[0]
+        if x_dim != y_dim:
+            source_dims = (x_dim, y_dim)
+            target_dims = (y_dim, x_dim)
+
+            def _align(field: Any) -> Any:
+                if (
+                    _is_xarray_dataarray(field)
+                    and field.ndim == 2
+                    and field.dims == source_dims
+                ):
+                    return field.transpose(*target_dims)
+                return field
+
+            u = _align(u)
+            v = _align(v)
+            color = _align(color)
+            linewidth = _align(linewidth)
+    return x, y, u, v, color, linewidth
+
+
 def _dispatch_plot_from_arrays(
     ax,
     x: Any,
@@ -377,6 +421,10 @@ def _dispatch_plot_from_arrays(
 ):
     color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
         **style_aliases
+    )
+
+    x, y, u, v, color, linewidth = _align_dataarray_fields_for_axes(
+        x, y, u, v, color, linewidth
     )
 
     x_arr = asarray_fn(x)
@@ -442,6 +490,16 @@ def _dispatch_grid_plot(
 ):
     """Route `(ax, x, y, u, v)`, `(x, y, u, v, ax=...)`, and `(ds, ...)` call styles."""
     if not args:
+        if "ds" in kwargs:
+            call_kwargs = dict(kwargs)
+            ds = call_kwargs.pop("ds")
+            return from_dataset_fn(ds, **call_kwargs)
+        if all(key in kwargs for key in ("x", "y", "u", "v")):
+            call_kwargs = dict(kwargs)
+            ax = call_kwargs.pop("ax", None)
+            if ax is None:
+                ax = plt.gca()
+            return from_arrays_fn(ax, **call_kwargs)
         raise TypeError(
             f"{api_name}() expects either (ax, x, y, u, v, ...) or "
             "(ds, x='...', y='...', u='...', v='...', ...)"
@@ -561,6 +619,7 @@ def _curly_vector_from_dataset_impl(
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
         isel=isel,
+        pass_regridded=True,
         resolve_curly_style_aliases_fn=resolve_curly_style_aliases_fn,
         extract_curly_vector_dataset_source_fn=extract_curly_vector_dataset_source_fn,
         prepare_dataset_style_field_fn=prepare_dataset_style_field_fn,
@@ -656,6 +715,7 @@ def _curly_vector_from_arrays_impl(
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
+        pass_regridded=True,
         resolve_curly_style_aliases_fn=resolve_curly_style_aliases_fn,
         asarray_fn=asarray_fn,
         prepare_inputs_fn=prepare_curly_vector_dataset_inputs_fn,

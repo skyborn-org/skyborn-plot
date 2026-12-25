@@ -1,8 +1,35 @@
 //! Shared flat-grid + open-addressing overflow spatial hash primitives.
 
+use super::NclCurlyError;
+
 pub(crate) const EMPTY: u32 = u32::MAX;
 pub(super) const MAX_FLAT_GRID_SIDE: usize = 256;
 pub(super) const SQRT_3_OVER_2: f64 = 0.866_025_403_784_438_6;
+
+#[inline]
+pub(super) fn validate_viewport_bounds(
+    viewport_x0: f64,
+    viewport_y0: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+) -> Result<(), NclCurlyError> {
+    if !viewport_x0.is_finite() || !viewport_y0.is_finite() {
+        return Err(NclCurlyError::new(
+            "viewport_x0 and viewport_y0 must be finite",
+        ));
+    }
+    if !viewport_width.is_finite() || viewport_width <= 0.0 {
+        return Err(NclCurlyError::new(
+            "viewport_width must be finite and positive",
+        ));
+    }
+    if !viewport_height.is_finite() || viewport_height <= 0.0 {
+        return Err(NclCurlyError::new(
+            "viewport_height must be finite and positive",
+        ));
+    }
+    Ok(())
+}
 
 #[inline]
 pub(crate) fn normalize_viewport_dims(viewport_width: f64, viewport_height: f64) -> (f64, f64) {

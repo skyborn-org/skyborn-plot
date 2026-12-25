@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import matplotlib as mpl
 import matplotlib.collections as mcollections
 import matplotlib.colors as mcolors
@@ -467,11 +469,22 @@ def _build_filled_arrow_polygons_batch(
         return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
 
     display_polygons, source_positions = native_result
-    data_points = display_points_to_data_fn(
-        transform,
-        np.asarray(display_polygons, dtype=float).reshape(-1, 2),
-        inverse_transform=inverse_transform,
-    )
+    flat_polygons = np.asarray(display_polygons, dtype=float).reshape(-1, 2)
+    try:
+        data_points = display_points_to_data_fn(
+            transform,
+            flat_polygons,
+            inverse_transform=inverse_transform,
+            allow_partial=True,
+        )
+    except TypeError as err:
+        if "allow_partial" not in str(err):
+            raise
+        data_points = display_points_to_data_fn(
+            transform,
+            flat_polygons,
+            inverse_transform=inverse_transform,
+        )
     if data_points is None:
         return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
 
@@ -749,6 +762,15 @@ def _coerce_style_fields(
     )
 
 
+def _min_positive_finite(values) -> float | None:
+    """Return the smallest strictly positive finite coordinate value, or ``None``."""
+    arr = np.asarray(values, dtype=float)
+    pos = arr[np.isfinite(arr) & (arr > 0.0)]
+    if pos.size == 0:
+        return None
+    return float(np.min(pos))
+
+
 def _update_axes_datalim_for_grid(
     axes,
     x_min,
@@ -758,10 +780,18 @@ def _update_axes_datalim_for_grid(
     transform,
     *,
     existing_result=None,
+    x_minpos=None,
+    y_minpos=None,
 ):
     """Update axes data limits on initial creation and apply aspect ratio."""
     if existing_result is None and transform is axes.transData:
-        axes.update_datalim(np.array([[x_min, y_min], [x_max, y_max]]))
+        pts = [[float(x_min), float(y_min)], [float(x_max), float(y_max)]]
+        if x_minpos is not None or y_minpos is not None:
+            px = float(x_minpos) if x_minpos is not None else float(x_max)
+            py = float(y_minpos) if y_minpos is not None else float(y_max)
+            if np.isfinite(px) and np.isfinite(py):
+                pts.append([px, py])
+        axes.update_datalim(np.asarray(pts, dtype=float))
         axes.autoscale_view()
     if existing_result is None:
         axes.apply_aspect()
@@ -796,6 +826,24 @@ def _sync_zero_field_text(axes, existing_text, label_text, *, has_vectors, zorde
     )
 
 
+def _should_use_empty_colormapping(
+    color,
+    grid_shape,
+    *,
+    cmap=None,
+    norm=None,
+    vmin=None,
+    vmax=None,
+    color_is_magnitude: bool = False,
+) -> bool:
+    """Return whether an empty/all-NaN plot should still configure colormapping."""
+    if color_is_magnitude or cmap is not None or norm is not None:
+        return True
+    if vmin is not None or vmax is not None:
+        return True
+    return _coerce_matching_plot_field(color, grid_shape)[0] is not None
+
+
 def _handle_empty_magnitude_result(
     axes,
     *,
@@ -806,12 +854,20 @@ def _handle_empty_magnitude_result(
     rasterized,
     resolved_zero_label,
     build_result_fn,
+    cmap=None,
+    norm=None,
+    vmin=None,
+    vmax=None,
+    use_colormapping=False,
 ):
     """Update or construct an empty artist container when no finite vectors exist."""
     if existing_result is not None:
         existing_result.lines.set_segments([])
+        if existing_result.lines.get_array() is not None:
+            existing_result.lines.set_array(np.empty(0, dtype=float))
         if existing_result.arrows:
             existing_result.arrows[0].set_verts([])
+            existing_result.arrows[0]._skyborn_head_scalars = np.empty(0, dtype=float)
         existing_result.zero_field_text = _sync_zero_field_text(
             axes,
             getattr(existing_result, "zero_field_text", None),
@@ -821,14 +877,26 @@ def _handle_empty_magnitude_result(
         )
         return existing_result
 
-    lc = _DynamicLineCollection(
-        [],
-        transform=artist_transform,
-        zorder=zorder,
-        alpha=alpha,
-        capstyle="butt",
-        joinstyle="round",
-    )
+    lc_kwargs = {
+        "transform": artist_transform,
+        "zorder": zorder,
+        "alpha": alpha,
+        "capstyle": "butt",
+        "joinstyle": "round",
+    }
+    if use_colormapping:
+        resolved_cmap = _resolve_cmap(cmap)
+        resolved_norm = (
+            norm if norm is not None else mcolors.Normalize(vmin=vmin, vmax=vmax)
+        )
+        lc_kwargs["cmap"] = resolved_cmap
+        lc_kwargs["norm"] = resolved_norm
+
+    lc = _DynamicLineCollection([], **lc_kwargs)
+    if use_colormapping:
+        lc.set_array(np.empty(0, dtype=float))
+        if vmin is not None or vmax is not None:
+            lc.set_clim(vmin, vmax)
     if rasterized is not None:
         lc.set_rasterized(bool(rasterized))
     axes.add_collection(lc, autolim=False)
@@ -840,6 +908,45 @@ def _handle_empty_magnitude_result(
         zorder=zorder,
     )
     return build_result_fn(lc, zero_field_text)
+
+
+def _bind_filled_head_colormap_sync(
+    lines,
+    heads,
+    *,
+    sync_face: bool,
+    sync_edge: bool,
+) -> None:
+    """Keep filled arrowhead RGBA colors synced with LineCollection colormap edits."""
+    prev_cid = getattr(lines, "_skyborn_head_sync_cid", None)
+    if prev_cid is not None:
+        with suppress(AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+            lines.callbacks.disconnect(prev_cid)
+        lines._skyborn_head_sync_cid = None
+
+    if heads is None or not (sync_face or sync_edge):
+        return
+
+    def _on_lines_changed(mappable) -> None:
+        scalars = getattr(heads, "_skyborn_head_scalars", None)
+        if scalars is None or len(scalars) == 0:
+            return
+        if mappable.norm is not None and not mappable.norm.scaled():
+            arr = mappable.get_array()
+            if arr is not None and len(arr) > 0:
+                finite = np.asarray(arr, dtype=float)
+                finite = finite[np.isfinite(finite)]
+                if finite.size > 0:
+                    mappable.norm.autoscale_None(finite)
+        rgba = np.asarray(mappable.to_rgba(scalars, alpha=None), dtype=float)
+        if sync_face:
+            heads.set_facecolor(rgba)
+        if sync_edge:
+            heads.set_edgecolor(rgba)
+
+    lines._skyborn_head_sync_cid = lines.callbacks.connect(
+        "changed", _on_lines_changed
+    )
 
 
 def _prepare_filled_head_artists_with_style(
@@ -861,11 +968,24 @@ def _prepare_filled_head_artists_with_style(
     head_linewidths,
 ):
     """Resolve filled-head colors/edges and assemble shaft + polygon payloads."""
-    head_rgba = (
-        np.asarray(cmap(norm(head_scalars)), dtype=float)
-        if use_multicolor_lines and len(filled_polygons) > 0
-        else None
-    )
+    if use_multicolor_lines and len(filled_polygons) > 0:
+        if norm is not None and not norm.scaled():
+            scale_values = []
+            if shaft_colors is not None:
+                shaft_arr = np.asarray(shaft_colors, dtype=float)
+                finite_shaft = shaft_arr[np.isfinite(shaft_arr)]
+                if finite_shaft.size > 0:
+                    scale_values.append(finite_shaft)
+            if head_scalars is not None:
+                head_arr = np.asarray(head_scalars, dtype=float)
+                finite_head = head_arr[np.isfinite(head_arr)]
+                if finite_head.size > 0:
+                    scale_values.append(finite_head)
+            if scale_values:
+                norm.autoscale_None(np.concatenate(scale_values))
+        head_rgba = np.asarray(cmap(norm(head_scalars)), dtype=float)
+    else:
+        head_rgba = None
     if facecolor is None:
         filled_facecolors_arg = head_rgba if use_multicolor_lines else color
     else:
@@ -919,8 +1039,21 @@ def _sync_or_create_stream_artists(
     artist_transform,
     resolved_zero_label,
     has_vectors,
+    polygon_scalars=None,
 ):
     """Update existing line/arrow collections or create and register new ones."""
+    sync_head_face = bool(use_filled_heads and use_multicolor_lines and facecolor is None)
+    sync_head_edge = bool(
+        use_filled_heads
+        and use_multicolor_lines
+        and (edgecolor is None or (edgecolor == "face" and facecolor is None))
+    )
+    resolved_poly_scalars = (
+        np.asarray(polygon_scalars, dtype=float)
+        if polygon_scalars is not None
+        else (np.empty(0, dtype=float) if use_multicolor_lines else None)
+    )
+
     if existing_result is not None:
         existing_result.lines.set_segments(streamlines)
         if use_multicolor_lines:
@@ -938,14 +1071,23 @@ def _sync_or_create_stream_artists(
             if existing_result.arrows:
                 heads = existing_result.arrows[0]
                 heads.set_verts(filled_polygons)
+                heads._skyborn_head_scalars = resolved_poly_scalars
                 if len(filled_polygons) > 0:
                     if use_multicolor_lines:
                         if facecolor is None:
                             heads.set_facecolor(polygon_facecolors)
-                        if edgecolor is None or edgecolor == "face":
+                        if edgecolor is None or (
+                            edgecolor == "face" and facecolor is None
+                        ):
                             heads.set_edgecolor(polygon_edgecolors)
                     if use_linewidth_field:
                         heads.set_linewidth(polygon_linewidths)
+                _bind_filled_head_colormap_sync(
+                    existing_result.lines,
+                    heads,
+                    sync_face=sync_head_face,
+                    sync_edge=sync_head_edge,
+                )
             elif len(filled_polygons) > 0:
                 heads = _DynamicPolyCollection(
                     filled_polygons,
@@ -957,11 +1099,18 @@ def _sync_or_create_stream_artists(
                     alpha=alpha,
                     zorder=zorder,
                 )
+                heads._skyborn_head_scalars = resolved_poly_scalars
                 if rasterized is not None:
                     heads.set_rasterized(bool(rasterized))
                 heads.geometry = getattr(existing_result.lines, "geometry", None)
                 axes.add_collection(heads, autolim=False)
                 existing_result.arrows = (heads,)
+                _bind_filled_head_colormap_sync(
+                    existing_result.lines,
+                    heads,
+                    sync_face=sync_head_face,
+                    sync_edge=sync_head_edge,
+                )
         existing_result.zero_field_text = _sync_zero_field_text(
             axes,
             getattr(existing_result, "zero_field_text", None),
@@ -993,18 +1142,18 @@ def _sync_or_create_stream_artists(
             head_widths = (
                 [] if use_linewidth_field else max(float(linewidth) * 0.5, 0.5)
             )
-        arrows.append(
-            _DynamicPolyCollection(
-                filled_polygons,
-                closed=True,
-                transform=artist_transform,
-                facecolors=head_face,
-                edgecolors=head_edge,
-                linewidths=head_widths,
-                alpha=alpha,
-                zorder=zorder,
-            )
+        heads = _DynamicPolyCollection(
+            filled_polygons,
+            closed=True,
+            transform=artist_transform,
+            facecolors=head_face,
+            edgecolors=head_edge,
+            linewidths=head_widths,
+            alpha=alpha,
+            zorder=zorder,
         )
+        heads._skyborn_head_scalars = resolved_poly_scalars
+        arrows.append(heads)
 
     line_kw = {"zorder": zorder, "capstyle": "butt", "joinstyle": "round"}
     if use_multicolor_lines:
@@ -1038,6 +1187,13 @@ def _sync_or_create_stream_artists(
         if rasterized is not None:
             artist.set_rasterized(bool(rasterized))
         axes.add_collection(artist, autolim=False)
+    if arrows:
+        _bind_filled_head_colormap_sync(
+            lc,
+            arrows[0],
+            sync_face=sync_head_face,
+            sync_edge=sync_head_edge,
+        )
 
     zero_field_text = _sync_zero_field_text(
         axes,

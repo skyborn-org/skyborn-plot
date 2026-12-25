@@ -5,11 +5,103 @@ mod contour_py;
 mod nclcurly_py;
 mod nclstream_py;
 
-use numpy::{PyArray1, PyReadonlyArrayDyn, PyUntypedArray, PyUntypedArrayMethods};
+use numpy::{
+    ndarray::Dimension, Element, PyArray1, PyReadonlyArray, PyReadonlyArrayDyn, PyUntypedArray,
+    PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::PyType;
 
 const PAR_DETACH_THRESHOLD: usize = 2048;
+
+static NUMPY_NDARRAY_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static NUMPY_MASKED_ARRAY_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static NUMPY_MA_FILLED: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static NUMPY_MA_IS_MASKED: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+/// Check whether `obj` is a `numpy.ma.MaskedArray` (or subclass), taking a
+/// zero-overhead exact-type pointer comparison fast path for plain `numpy.ndarray`.
+#[inline]
+pub(crate) fn is_masked_array<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<bool> {
+    let ndarray_ty = NUMPY_NDARRAY_TYPE.import(py, "numpy", "ndarray")?;
+    if obj.get_type().as_any().is(ndarray_ty) {
+        return Ok(false);
+    }
+    let masked_ty = NUMPY_MASKED_ARRAY_TYPE.import(py, "numpy.ma", "MaskedArray")?;
+    obj.is_instance(masked_ty.as_any())
+}
+
+/// Convert a `numpy.ma.MaskedArray` to a C-contiguous `float64` `numpy.ndarray`
+/// with masked entries replaced by `NaN`.
+pub(crate) fn masked_to_f64_ndarray<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let filled_fn = NUMPY_MA_FILLED
+        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            Ok(py.import("numpy.ma")?.getattr("filled")?.unbind())
+        })?
+        .bind(py);
+    let arr_f64 = obj.call_method1("astype", ("float64",))?;
+    let filled = filled_fn.call1((arr_f64, f64::NAN))?;
+    let np = py.import("numpy")?;
+    np.call_method1("asarray", (filled, np.getattr("float64")?, "C"))
+}
+
+/// Convert a `numpy.ma.MaskedArray` to a C-contiguous `bool` `numpy.ndarray`
+/// with masked entries replaced by `False`.
+fn masked_to_bool_ndarray<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let filled_fn = NUMPY_MA_FILLED
+        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            Ok(py.import("numpy.ma")?.getattr("filled")?.unbind())
+        })?
+        .bind(py);
+    let filled = filled_fn.call1((obj, false))?;
+    let np = py.import("numpy")?;
+    np.call_method1("asarray", (filled, np.getattr("bool_")?, "C"))
+}
+
+/// Extract a contiguous `Vec<T>` from any `PyReadonlyArray`, copying directly when already C-contiguous.
+#[inline]
+pub(crate) fn readonly_array_to_contig_vec<T, D>(arr: &PyReadonlyArray<'_, T, D>) -> Vec<T>
+where
+    T: Element + Copy,
+    D: Dimension,
+{
+    if arr.is_c_contiguous() {
+        if let Ok(slice) = arr.as_slice() {
+            return slice.to_vec();
+        }
+    }
+    arr.as_array()
+        .as_standard_layout()
+        .into_owned()
+        .into_raw_vec_and_offset()
+        .0
+}
+
+/// Reject masked integer `MaskedArray`s with `PyValueError`; otherwise unwrap `.data`.
+fn unwrap_unmasked_int_array<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let is_masked_fn = NUMPY_MA_IS_MASKED
+        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            Ok(py.import("numpy.ma")?.getattr("is_masked")?.unbind())
+        })?
+        .bind(py);
+    if is_masked_fn.call1((obj,))?.is_truthy()? {
+        return Err(PyValueError::new_err(
+            "masked integer arrays are not supported",
+        ));
+    }
+    obj.getattr("data")
+}
 
 /// Release the Python GIL when `work_elems >= PAR_DETACH_THRESHOLD`.
 #[inline]
@@ -75,6 +167,13 @@ pub(crate) enum F64Buffer<'py> {
 
 impl<'py> F64Buffer<'py> {
     pub(crate) fn extract(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if is_masked_array(py, obj)? {
+            let arr_obj = masked_to_f64_ndarray(py, obj)?;
+            let arr64 = arr_obj.extract::<PyReadonlyArrayDyn<'py, f64>>()?;
+            let shape = ShapeBuf::from_slice(arr64.shape());
+            let vec = readonly_array_to_contig_vec(&arr64);
+            return Ok(Self::Owned(vec, shape));
+        }
         if let Ok(arr64) = obj.extract::<PyReadonlyArrayDyn<'py, f64>>() {
             let shape = ShapeBuf::from_slice(arr64.shape());
             // The kernels index flat buffers in row-major order.
@@ -134,6 +233,13 @@ pub(crate) enum BoolBuffer<'py> {
 
 impl<'py> BoolBuffer<'py> {
     pub(crate) fn extract(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if is_masked_array(py, obj)? {
+            let arr_obj = masked_to_bool_ndarray(py, obj)?;
+            let arr = arr_obj.extract::<PyReadonlyArrayDyn<'py, bool>>()?;
+            let shape = ShapeBuf::from_slice(arr.shape());
+            let vec = readonly_array_to_contig_vec(&arr);
+            return Ok(Self::Owned(vec, shape));
+        }
         if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, bool>>() {
             let shape = ShapeBuf::from_slice(arr.shape());
             if arr.is_c_contiguous() && arr.as_slice().is_ok() {
@@ -171,38 +277,56 @@ impl<'py> BoolBuffer<'py> {
     }
 }
 
-/// Contiguous 1D `isize` (`intp`) buffer coerced from any NumPy array or Python sequence.
-pub(crate) enum Isize1DBuffer<'py> {
-    Borrowed(PyReadonlyArrayDyn<'py, isize>),
-    Owned(Vec<isize>),
+/// Mapping from Rust integer element type to its NumPy dtype attribute name.
+pub(crate) trait NumPyIntDtype: Element + Copy + 'static {
+    const NUMPY_DTYPE_ATTR: &'static str;
 }
 
-impl<'py> Isize1DBuffer<'py> {
+impl NumPyIntDtype for isize {
+    const NUMPY_DTYPE_ATTR: &'static str = "intp";
+}
+
+impl NumPyIntDtype for i8 {
+    const NUMPY_DTYPE_ATTR: &'static str = "int8";
+}
+
+/// Contiguous 1D integer buffer coerced from any NumPy array or Python sequence.
+pub(crate) enum Int1DBuffer<'py, T: NumPyIntDtype> {
+    Borrowed(PyReadonlyArrayDyn<'py, T>),
+    Owned(Vec<T>),
+}
+
+impl<'py, T: NumPyIntDtype> Int1DBuffer<'py, T> {
     pub(crate) fn extract(
         py: Python<'py>,
         obj: &Bound<'py, PyAny>,
         ndim_err: &str,
     ) -> PyResult<Self> {
-        if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, isize>>() {
+        let unmasked;
+        let src = if is_masked_array(py, obj)? {
+            unmasked = unwrap_unmasked_int_array(py, obj)?;
+            &unmasked
+        } else {
+            obj
+        };
+        if let Ok(arr) = src.extract::<PyReadonlyArrayDyn<'py, T>>() {
             if arr.ndim() != 1 {
                 return Err(PyValueError::new_err(ndim_err.to_string()));
             }
             if arr.as_slice().is_ok() {
                 return Ok(Self::Borrowed(arr));
             }
-            let contig = arr.as_array().as_standard_layout().into_owned();
-            let (vec, _offset) = contig.into_raw_vec_and_offset();
-            return Ok(Self::Owned(vec));
+            return Ok(Self::Owned(readonly_array_to_contig_vec(&arr)));
         }
-        if let Ok(untyped) = obj.cast::<PyUntypedArray>() {
+        if let Ok(untyped) = src.cast::<PyUntypedArray>() {
             if untyped.ndim() != 1 {
                 return Err(PyValueError::new_err(ndim_err.to_string()));
             }
         }
         let np = py.import("numpy")?;
-        let arr_obj = np.call_method1("asarray", (obj, np.getattr("intp")?))?;
+        let arr_obj = np.call_method1("asarray", (src, np.getattr(T::NUMPY_DTYPE_ATTR)?))?;
         let arr = arr_obj
-            .extract::<PyReadonlyArrayDyn<'py, isize>>()
+            .extract::<PyReadonlyArrayDyn<'py, T>>()
             .map_err(|_| PyValueError::new_err(ndim_err.to_string()))?;
         if arr.ndim() != 1 {
             return Err(PyValueError::new_err(ndim_err.to_string()));
@@ -210,72 +334,23 @@ impl<'py> Isize1DBuffer<'py> {
         if arr.as_slice().is_ok() {
             return Ok(Self::Borrowed(arr));
         }
-        let contig = arr.as_array().as_standard_layout().into_owned();
-        let (vec, _offset) = contig.into_raw_vec_and_offset();
-        Ok(Self::Owned(vec))
+        Ok(Self::Owned(readonly_array_to_contig_vec(&arr)))
     }
 
     #[inline]
-    pub(crate) fn as_slice(&self) -> &[isize] {
+    pub(crate) fn as_slice(&self) -> &[T] {
         match self {
             Self::Borrowed(arr) => arr.as_slice().unwrap_or(&[]),
             Self::Owned(vec) => vec.as_slice(),
         }
     }
 }
+
+/// Contiguous 1D `isize` (`intp`) buffer coerced from any NumPy array or Python sequence.
+pub(crate) type Isize1DBuffer<'py> = Int1DBuffer<'py, isize>;
 
 /// Contiguous 1D `i8` (`int8`) buffer coerced from any NumPy array or Python sequence.
-pub(crate) enum I81DBuffer<'py> {
-    Borrowed(PyReadonlyArrayDyn<'py, i8>),
-    Owned(Vec<i8>),
-}
-
-impl<'py> I81DBuffer<'py> {
-    pub(crate) fn extract(
-        py: Python<'py>,
-        obj: &Bound<'py, PyAny>,
-        ndim_err: &str,
-    ) -> PyResult<Self> {
-        if let Ok(arr) = obj.extract::<PyReadonlyArrayDyn<'py, i8>>() {
-            if arr.ndim() != 1 {
-                return Err(PyValueError::new_err(ndim_err.to_string()));
-            }
-            if arr.as_slice().is_ok() {
-                return Ok(Self::Borrowed(arr));
-            }
-            let contig = arr.as_array().as_standard_layout().into_owned();
-            let (vec, _offset) = contig.into_raw_vec_and_offset();
-            return Ok(Self::Owned(vec));
-        }
-        if let Ok(untyped) = obj.cast::<PyUntypedArray>() {
-            if untyped.ndim() != 1 {
-                return Err(PyValueError::new_err(ndim_err.to_string()));
-            }
-        }
-        let np = py.import("numpy")?;
-        let arr_obj = np.call_method1("asarray", (obj, np.getattr("int8")?))?;
-        let arr = arr_obj
-            .extract::<PyReadonlyArrayDyn<'py, i8>>()
-            .map_err(|_| PyValueError::new_err(ndim_err.to_string()))?;
-        if arr.ndim() != 1 {
-            return Err(PyValueError::new_err(ndim_err.to_string()));
-        }
-        if arr.as_slice().is_ok() {
-            return Ok(Self::Borrowed(arr));
-        }
-        let contig = arr.as_array().as_standard_layout().into_owned();
-        let (vec, _offset) = contig.into_raw_vec_and_offset();
-        Ok(Self::Owned(vec))
-    }
-
-    #[inline]
-    pub(crate) fn as_slice(&self) -> &[i8] {
-        match self {
-            Self::Borrowed(arr) => arr.as_slice().unwrap_or(&[]),
-            Self::Owned(vec) => vec.as_slice(),
-        }
-    }
-}
+pub(crate) type I81DBuffer<'py> = Int1DBuffer<'py, i8>;
 
 /// Validate `(N, 2)` or `(2,)` point array shapes and return the point count `N`.
 pub(crate) fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {

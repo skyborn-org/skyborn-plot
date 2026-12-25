@@ -6,6 +6,7 @@ import sys
 
 import numpy as np
 
+from .._shared.coords import _is_geographic_crs
 from .grid_prepare import (
     _normalize_regrid_shape,
     _prepare_source_vector_grid,
@@ -112,13 +113,18 @@ def _regrid_cartopy_vectors(
     y_source = source_points[..., 1]
     valid = np.isfinite(x_source) & np.isfinite(y_source)
 
+    src_is_geographic = _is_geographic_crs(src_crs)
+    target_is_geographic = _is_geographic_crs(target_proj)
+
     u_sampled = np.full(x_target.shape, np.nan, dtype=float)
     v_sampled = np.full(y_target.shape, np.nan, dtype=float)
     scalar_targets = [
         np.full(x_target.shape, np.nan, dtype=float) for _ in scalar_list
     ]
     if np.any(valid):
-        x_query = _wrap_periodic_grid_queries(x_source, x_1d)
+        x_query = _wrap_periodic_grid_queries(
+            x_source, x_1d, is_geographic=src_is_geographic
+        )
         sample_points = np.column_stack([y_source[valid], x_query[valid]])
         fields = (u, v, *scalar_list)
         n_fields = len(fields)
@@ -160,14 +166,45 @@ def _regrid_cartopy_vectors(
     u_target = np.full_like(u_sampled, np.nan)
     v_target = np.full_like(v_sampled, np.nan)
     if np.any(valid_vectors):
-        ut, vt = target_proj.transform_vectors(
-            src_crs,
-            x_source[valid_vectors],
-            y_source[valid_vectors],
-            u_sampled[valid_vectors],
-            v_sampled[valid_vectors],
-        )
-        u_target[valid_vectors] = ut
-        v_target[valid_vectors] = vt
+        if src_is_geographic and not target_is_geographic:
+            valid_vectors = valid_vectors & (np.abs(y_source) < 89.5)
+        if np.any(valid_vectors):
+            x_s = x_source[valid_vectors]
+            y_s = y_source[valid_vectors]
+            u_s = u_sampled[valid_vectors]
+            v_s = v_sampled[valid_vectors]
+            if src_is_geographic and not target_is_geographic:
+                cos_lat = np.cos(np.deg2rad(y_s))
+                u_geo = u_s / cos_lat
+                ut, vt = target_proj.transform_vectors(
+                    src_crs,
+                    x_s,
+                    y_s,
+                    u_geo,
+                    v_s,
+                )
+                ut = np.asarray(ut, dtype=float)
+                vt = np.asarray(vt, dtype=float)
+                finite_uv = np.isfinite(ut) & np.isfinite(vt)
+                phys_mag = np.hypot(u_s, v_s)
+                proj_mag = np.hypot(ut, vt)
+                nonzero = finite_uv & (proj_mag > 0.0)
+                scale = np.where(
+                    nonzero,
+                    phys_mag / np.where(nonzero, proj_mag, 1.0),
+                    0.0,
+                )
+                ut = np.where(finite_uv, ut * scale, np.nan)
+                vt = np.where(finite_uv, vt * scale, np.nan)
+            else:
+                ut, vt = target_proj.transform_vectors(
+                    src_crs,
+                    x_s,
+                    y_s,
+                    u_s,
+                    v_s,
+                )
+            u_target[valid_vectors] = ut
+            v_target[valid_vectors] = vt
 
     return (x_target, y_target, u_target, v_target, *scalar_targets)

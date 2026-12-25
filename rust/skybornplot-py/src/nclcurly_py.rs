@@ -126,7 +126,9 @@ fn to_py_err(err: NclCurlyError) -> PyErr {
     max_steps=512,
     return_display=None,
     cyclic_x=false,
-    min_speed_ratio=0.25
+    min_speed_ratio=0.25,
+    geographic_cos_lat=false,
+    polar_lat_limit_deg=89.5
 ))]
 #[allow(clippy::too_many_arguments)]
 fn trace_ncl_direction<'py>(
@@ -153,13 +155,20 @@ fn trace_ncl_direction<'py>(
     return_display: Option<&Bound<'py, PyAny>>,
     cyclic_x: bool,
     min_speed_ratio: f64,
+    geographic_cos_lat: bool,
+    polar_lat_limit_deg: f64,
 ) -> PyResult<Py<PyAny>> {
     let config = TraceControlConfig {
         min_speed_ratio,
         cyclic_x,
+        geographic_cos_lat,
+        polar_lat_limit_deg,
         ..TraceControlConfig::default()
     };
     config.validate().map_err(to_py_err)?;
+    if !step_px.is_finite() || step_px <= 0.0 {
+        return Err(PyValueError::new_err("step_px must be finite and positive"));
+    }
 
     let ret_display = match return_display {
         Some(obj) => obj.is_truthy()?,
@@ -369,8 +378,13 @@ fn sample_display_grid<'py>(
     let n_pts = validate_points_shape(pts_buf.shape())?;
     let ny = disp_shape[0];
     let nx = disp_shape[1];
+    if ny == 0 || nx == 0 {
+        return Err(PyValueError::new_err(
+            "display_grid must have non-zero shape",
+        ));
+    }
     let expected_cell_nx = if cyclic_x { nx } else { nx - 1 };
-    if ny == 0 || nx == 0 || valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx {
+    if valid_shape[0] != ny - 1 || valid_shape[1] != expected_cell_nx {
         return Err(PyValueError::new_err(if cyclic_x {
             "cell_valid must have shape (ny-1, nx)"
         } else {
@@ -914,7 +928,9 @@ fn build_filled_arrow_polygons<'py>(
     max_total_turn=95.0,
     max_inflection_total_turn=45.0,
     max_inflection_minor_turn=10.0,
-    max_tortuosity=1.18
+    max_tortuosity=1.18,
+    geographic_cos_lat=false,
+    polar_lat_limit_deg=89.5
 ))]
 #[allow(clippy::too_many_arguments)]
 fn trace_ncl_glyphs_batch<'py>(
@@ -943,6 +959,8 @@ fn trace_ncl_glyphs_batch<'py>(
     max_inflection_total_turn: f64,
     max_inflection_minor_turn: f64,
     max_tortuosity: f64,
+    geographic_cos_lat: bool,
+    polar_lat_limit_deg: f64,
 ) -> PyResult<(
     Py<PyArray2<f64>>,
     Py<PyArray2<f64>>,
@@ -953,6 +971,8 @@ fn trace_ncl_glyphs_batch<'py>(
     let config = TraceControlConfig {
         min_speed_ratio,
         cyclic_x,
+        geographic_cos_lat,
+        polar_lat_limit_deg,
         validation: CurveValidationConfig {
             max_step_turn_deg: max_step_turn,
             max_total_turn_deg: max_total_turn,
@@ -963,6 +983,9 @@ fn trace_ncl_glyphs_batch<'py>(
         ..TraceControlConfig::default()
     };
     config.validate().map_err(to_py_err)?;
+    if !step_px.is_finite() || step_px <= 0.0 {
+        return Err(PyValueError::new_err("step_px must be finite and positive"));
+    }
     let parsed_anchor = TraceAnchor::parse(anchor).map_err(to_py_err)?;
 
     let grid_bufs = extract_trace_grid_buffers(py, u, v, display_grid, cell_valid, true, cyclic_x)?;

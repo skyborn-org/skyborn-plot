@@ -490,10 +490,19 @@ def _coerce_matching_plot_field(
     if values is None or isinstance(values, str) or np.isscalar(values):
         return None, False
 
-    array = np.asarray(values)
-    if array.shape == expected_shape:
-        return _filled_float_array(array), True
-    return None, array.ndim >= 2
+    if _is_xarray_dataarray(values):
+        values = values.data
+    if np.ma.isMaskedArray(values):
+        shape = values.shape
+        ndim = values.ndim
+    else:
+        array = np.asarray(values)
+        shape = array.shape
+        ndim = array.ndim
+        values = array
+    if shape == expected_shape:
+        return _filled_float_array(values), True
+    return None, ndim >= 2
 
 
 def _extract_meshgrid_axes(x: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
