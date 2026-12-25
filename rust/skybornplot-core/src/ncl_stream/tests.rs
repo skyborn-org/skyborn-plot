@@ -823,3 +823,291 @@ fn seed_hysteresis_stub_filter_and_parallel_arrow_placement() {
         }
     }
 }
+
+#[test]
+fn map_direction_false_raw_tangent_suppresses_weak_noise_and_is_scale_invariant() {
+    // 1. Verify fused Bessel weights match exact fbesl/fquad reference on a non-trivial cubic field.
+    let nx = 6usize;
+    let ny = 6usize;
+    let gx: Vec<f64> = (0..nx).map(|i| i as f64).collect();
+    let gy: Vec<f64> = (0..ny).map(|j| j as f64).collect();
+    let disp = build_rectilinear_display_grid(&gx, &gy, [0.0, 0.0, 100.0, 100.0], false, false);
+    let valid = vec![true; (nx - 1) * (ny - 1)];
+    let grid = RectilinearDisplayGrid::new(&gx, &gy, &disp, &valid, false, 360.0).unwrap();
+
+    let mut u_cubic = vec![0.0; nx * ny];
+    let mut v_cubic = vec![0.0; nx * ny];
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let x = ix as f64;
+            let y = iy as f64;
+            u_cubic[iy * nx + ix] = 1.5 + 0.2 * x - 0.1 * x * x + 0.05 * x * x * x + 0.3 * y;
+            v_cubic[iy * nx + ix] = -0.8 + 0.4 * y + 0.06 * y * y * y - 0.15 * x;
+        }
+    }
+    let cfg_def = StreamlineConfig::default();
+    let field_c = VectorField2D::new(&u_cubic, &v_cubic, &grid, &cfg_def).unwrap();
+    let sx = 0.37;
+    let sy = 0.61;
+    let ((du, dv), (us, vs), raw_scale) = field_c
+        .interp_norm_and_raw_cell(2, 3, sx, 2, sy, InterpolationMode::Bessel)
+        .unwrap();
+    assert!(raw_scale > 0.0 && raw_scale <= 1.0 + 1e-12);
+    let max_mag = u_cubic
+        .iter()
+        .zip(v_cubic.iter())
+        .map(|(&ux, &vy)| ux.hypot(vy))
+        .fold(0.0_f64, f64::max);
+    let mut row_un = [0.0_f64; 4];
+    let mut row_vn = [0.0_f64; 4];
+    let mut row_us = [0.0_f64; 4];
+    let mut row_vs = [0.0_f64; 4];
+    for ry in 0..4 {
+        let iy = 1 + ry;
+        let idx = |ix: usize| iy * nx + ix;
+        let norm_at = |ix: usize| {
+            let m = u_cubic[idx(ix)].hypot(v_cubic[idx(ix)]);
+            (u_cubic[idx(ix)] / m, v_cubic[idx(ix)] / m)
+        };
+        let (un0, vn0) = norm_at(1);
+        let (un1, vn1) = norm_at(2);
+        let (un2, vn2) = norm_at(3);
+        let (un3, vn3) = norm_at(4);
+        row_un[ry] = fbesl(un0, un1, un2, un3, sx);
+        row_vn[ry] = fbesl(vn0, vn1, vn2, vn3, sx);
+        row_us[ry] = fbesl(
+            u_cubic[idx(1)] / max_mag,
+            u_cubic[idx(2)] / max_mag,
+            u_cubic[idx(3)] / max_mag,
+            u_cubic[idx(4)] / max_mag,
+            sx,
+        );
+        row_vs[ry] = fbesl(
+            v_cubic[idx(1)] / max_mag,
+            v_cubic[idx(2)] / max_mag,
+            v_cubic[idx(3)] / max_mag,
+            v_cubic[idx(4)] / max_mag,
+            sx,
+        );
+    }
+    let exp_du = fbesl(row_un[0], row_un[1], row_un[2], row_un[3], sy);
+    let exp_dv = fbesl(row_vn[0], row_vn[1], row_vn[2], row_vn[3], sy);
+    let exp_us = fbesl(row_us[0], row_us[1], row_us[2], row_us[3], sy);
+    let exp_vs = fbesl(row_vs[0], row_vs[1], row_vs[2], row_vs[3], sy);
+    assert!((du - exp_du).abs() < 1e-14);
+    assert!((dv - exp_dv).abs() < 1e-14);
+    assert!((us - exp_us).abs() < 1e-14);
+    assert!((vs - exp_vs).abs() < 1e-14);
+
+    // Also verify quadratic boundary stencil parity at left (ix = 0) and right (ix = 4) boundaries.
+    let ((du_l, _), (us_l, _), _) = field_c
+        .interp_norm_and_raw_cell(0, 1, 0.3, 2, sy, InterpolationMode::Bessel)
+        .unwrap();
+    let ((du_r, _), (us_r, _), _) = field_c
+        .interp_norm_and_raw_cell(4, 5, 0.4, 2, sy, InterpolationMode::Bessel)
+        .unwrap();
+    let mut row_ql_n = [0.0_f64; 4];
+    let mut row_ql_s = [0.0_f64; 4];
+    let mut row_qr_n = [0.0_f64; 4];
+    let mut row_qr_s = [0.0_f64; 4];
+    for ry in 0..4 {
+        let iy = 1 + ry;
+        let norm_u = |ix: usize| {
+            let k = iy * nx + ix;
+            u_cubic[k] / u_cubic[k].hypot(v_cubic[k])
+        };
+        let scal_u = |ix: usize| u_cubic[iy * nx + ix] / max_mag;
+        row_ql_n[ry] = fquad(norm_u(0), norm_u(1), norm_u(2), 0.3 - 1.0);
+        row_ql_s[ry] = fquad(scal_u(0), scal_u(1), scal_u(2), 0.3 - 1.0);
+        row_qr_n[ry] = fquad(norm_u(3), norm_u(4), norm_u(5), 0.4);
+        row_qr_s[ry] = fquad(scal_u(3), scal_u(4), scal_u(5), 0.4);
+    }
+    assert!((du_l - fbesl(row_ql_n[0], row_ql_n[1], row_ql_n[2], row_ql_n[3], sy)).abs() < 1e-14);
+    assert!((us_l - fbesl(row_ql_s[0], row_ql_s[1], row_ql_s[2], row_ql_s[3], sy)).abs() < 1e-14);
+    assert!((du_r - fbesl(row_qr_n[0], row_qr_n[1], row_qr_n[2], row_qr_n[3], sy)).abs() < 1e-14);
+    assert!((us_r - fbesl(row_qr_s[0], row_qr_s[1], row_qr_s[2], row_qr_s[3], sy)).abs() < 1e-14);
+
+    // Verify 2-point linear stencil when n == 2.
+    let gx2 = [0.0, 1.0];
+    let gy2 = [0.0, 1.0];
+    let disp2 = build_rectilinear_display_grid(&gx2, &gy2, [0.0, 0.0, 10.0, 10.0], false, false);
+    let grid2 = RectilinearDisplayGrid::new(&gx2, &gy2, &disp2, &[true], false, 360.0).unwrap();
+    let f2 = VectorField2D::new(
+        &[1.0, 3.0, 1.0, 3.0],
+        &[0.0, 0.0, 0.0, 0.0],
+        &grid2,
+        &cfg_def,
+    )
+    .unwrap();
+    let ((du2, dv2), (us2, _), _) = f2
+        .interp_norm_and_raw_cell(0, 1, 0.25, 0, 0.5, InterpolationMode::Bessel)
+        .unwrap();
+    assert!((du2 - 1.0).abs() < 1e-14 && dv2.abs() < 1e-14);
+    assert!((us2 - 1.5 / 3.0).abs() < 1e-14);
+
+    // 2. Weak opposing noise node adjacent to strong upward flow under map_direction=false:
+    // raw-vector tangent stays strongly upward (ty > 0.9) instead of being pulled by unit-inflated noise.
+    let mut u_noise = vec![0.0; nx * ny];
+    let mut v_noise = vec![2.0; nx * ny];
+    u_noise[2 * nx + 3] = 0.02;
+    v_noise[2 * nx + 3] = -0.02;
+    let res_noise = trace_ncl_streamlines(
+        &u_noise,
+        &v_noise,
+        &gx,
+        &gy,
+        &disp,
+        &valid,
+        0.0,
+        0.0,
+        100.0,
+        100.0,
+        Some(&[2.5, 2.0]),
+        StreamlineConfig {
+            step_px: 2.0,
+            min_line_spacing_px: 0.0,
+            map_direction: false,
+            integration_direction: IntegrationDirection::Forward,
+            ..StreamlineConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res_noise.curve_offsets.len(), 2);
+    let n_pts = res_noise.curve_offsets[1];
+    assert!(n_pts >= 3);
+    let dx0 = res_noise.display_points[2] - res_noise.display_points[0];
+    let dy0 = res_noise.display_points[3] - res_noise.display_points[1];
+    let ty0 = dy0 / dx0.hypot(dy0);
+    assert!(
+        ty0 > 0.9,
+        "weak noise node overly deflected map_direction=false tangent: ty0={ty0}"
+    );
+
+    // 3. Scale invariance across extreme scales (1e-200 .. 1e+200) under both map_direction modes.
+    let mut u_vort = vec![0.0; nx * ny];
+    let mut v_vort = vec![0.0; nx * ny];
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let dx = ix as f64 - 2.5;
+            let dy = iy as f64 - 2.5;
+            u_vort[iy * nx + ix] = -dy + 0.5;
+            v_vort[iy * nx + ix] = dx + 0.25;
+        }
+    }
+    for map_dir in [false, true] {
+        let cfg = StreamlineConfig {
+            step_px: 2.0,
+            min_line_spacing_px: 12.0,
+            map_direction: map_dir,
+            ..StreamlineConfig::default()
+        };
+        let base = trace_ncl_streamlines(
+            &u_vort, &v_vort, &gx, &gy, &disp, &valid, 0.0, 0.0, 100.0, 100.0, None, cfg,
+        )
+        .unwrap();
+        assert!(base.curve_offsets.len() > 2);
+        for scale in [1e-200_f64, 1e-18_f64, 1e18_f64, 1e200_f64] {
+            let us_arr: Vec<f64> = u_vort.iter().map(|&x| x * scale).collect();
+            let vs_arr: Vec<f64> = v_vort.iter().map(|&y| y * scale).collect();
+            let scaled = trace_ncl_streamlines(
+                &us_arr, &vs_arr, &gx, &gy, &disp, &valid, 0.0, 0.0, 100.0, 100.0, None, cfg,
+            )
+            .unwrap();
+            assert_eq!(scaled.curve_offsets, base.curve_offsets);
+            assert_eq!(scaled.display_points.len(), base.display_points.len());
+            let max_diff = scaled
+                .display_points
+                .iter()
+                .zip(base.display_points.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_diff < 1e-9,
+                "scale invariance broken for map_direction={map_dir}, scale={scale:e}: max_diff={max_diff:e}"
+            );
+        }
+    }
+
+    // 4. High dynamic range (1e7 localized peak + 1e-6 background) and meter-scale projected coordinates.
+    let mut u_hdr = vec![1e-6; nx * ny];
+    let v_hdr = vec![0.0; nx * ny];
+    u_hdr[0] = 1e7;
+    let gx_m: Vec<f64> = (0..nx).map(|i| i as f64 * 1e6).collect();
+    let gy_m: Vec<f64> = (0..ny).map(|j| j as f64 * 1e6).collect();
+    let disp_m =
+        build_rectilinear_display_grid(&gx_m, &gy_m, [0.0, 0.0, 100.0, 100.0], false, false);
+    for map_dir in [false, true] {
+        let res_hdr = trace_ncl_streamlines(
+            &u_hdr,
+            &v_hdr,
+            &gx_m,
+            &gy_m,
+            &disp_m,
+            &valid,
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            Some(&[3.5e6, 3.5e6]),
+            StreamlineConfig {
+                step_px: 2.0,
+                min_line_spacing_px: 0.0,
+                map_direction: map_dir,
+                ..StreamlineConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            res_hdr.curve_offsets.len(),
+            2,
+            "high dynamic range background erased for map_direction={map_dir}"
+        );
+        assert!(res_hdr.curve_offsets[1] >= 5);
+    }
+
+    // 5. Partial NaN, all-zero, and all-NaN safety.
+    let mut u_pnan = vec![1.0; nx * ny];
+    let mut v_pnan = vec![0.0; nx * ny];
+    u_pnan[2 * nx + 2] = f64::NAN;
+    v_pnan[3 * nx + 3] = f64::NAN;
+    let res_pnan = trace_ncl_streamlines(
+        &u_pnan, &v_pnan, &gx, &gy, &disp, &valid, 0.0, 0.0, 100.0, 100.0, None, cfg_def,
+    )
+    .unwrap();
+    assert!(res_pnan.curve_offsets.len() > 1);
+    assert!(res_pnan.display_points.iter().all(|v| v.is_finite()));
+
+    let res_zero = trace_ncl_streamlines(
+        &vec![0.0; nx * ny],
+        &vec![0.0; nx * ny],
+        &gx,
+        &gy,
+        &disp,
+        &valid,
+        0.0,
+        0.0,
+        100.0,
+        100.0,
+        None,
+        cfg_def,
+    )
+    .unwrap();
+    assert_eq!(res_zero.curve_offsets.len(), 1);
+
+    let res_nan = trace_ncl_streamlines(
+        &vec![f64::NAN; nx * ny],
+        &vec![f64::NAN; nx * ny],
+        &gx,
+        &gy,
+        &disp,
+        &valid,
+        0.0,
+        0.0,
+        100.0,
+        100.0,
+        None,
+        cfg_def,
+    )
+    .unwrap();
+    assert_eq!(res_nan.curve_offsets.len(), 1);
+}

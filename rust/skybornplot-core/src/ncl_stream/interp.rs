@@ -63,16 +63,21 @@ impl AxisStencil {
     }
 
     #[inline]
-    fn eval_values(&self, vals: &[f64]) -> f64 {
+    fn weights(&self) -> [f64; 4] {
         match *self {
-            Self::Four(_, x) => fbesl(vals[0], vals[1], vals[2], vals[3], x),
-            Self::Three(_, t) => fquad(vals[0], vals[1], vals[2], t),
-            Self::Two(_, s) => vals[0] + s * (vals[1] - vals[0]),
+            Self::Four(_, x) => {
+                let a = 0.25 * x * (x - 1.0);
+                let b = a * ((2.0 / 3.0) * (x - 0.5));
+                [a - b, (1.0 - x) - a + 3.0 * b, x - a - 3.0 * b, a + b]
+            }
+            Self::Three(_, t) => [0.5 * t * (t - 1.0), 1.0 - t * t, 0.5 * t * (t + 1.0), 0.0],
+            Self::Two(_, s) => [1.0 - s, s, 0.0, 0.0],
         }
     }
 }
 
 /// NCAR/NCL 4-point Bessel interpolation (`FBESL`).
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn fbesl(zm1: f64, z: f64, zp1: f64, zp2: f64, dz: f64) -> f64 {
     z + dz
@@ -84,18 +89,13 @@ pub(crate) fn fbesl(zm1: f64, z: f64, zp1: f64, zp2: f64, dz: f64) -> f64 {
 }
 
 /// NCAR/NCL 3-point quadratic interpolation (`FQUAD`).
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn fquad(a: f64, b: f64, c: f64, t: f64) -> f64 {
     b + t * (0.5 * (c - a) + t * (0.5 * (a + c) - b))
 }
 
-/// NCAR/NCL 4-point bilinear interpolation (`FDLI`).
-#[inline(always)]
-pub(crate) fn fdli(a00: f64, a01: f64, a10: f64, a11: f64, sx: f64, sy: f64) -> f64 {
-    (a00 * (1.0 - sx) + a01 * sx) * (1.0 - sy) + (a10 * (1.0 - sx) + a11 * sx) * sy
-}
-
-/// Pre-normalized nodal `(u, v)` vector field paired with raw vectors and per-cell bitmasks.
+/// Pre-normalized nodal `(u, v)` vector field paired with domain-max-scaled raw vectors and per-cell bitmasks.
 pub(crate) struct VectorField2D {
     pub(crate) nx: usize,
     pub(crate) ny: usize,
@@ -105,13 +105,14 @@ pub(crate) struct VectorField2D {
     pub(crate) has_open_wrap_cell: bool,
     u_norm: Vec<f64>,
     v_norm: Vec<f64>,
-    u_raw: Vec<f64>,
-    v_raw: Vec<f64>,
+    u_scaled: Vec<f64>,
+    v_scaled: Vec<f64>,
     cell_bits: Vec<u8>,
 }
 
 impl VectorField2D {
     /// Validate shapes, pre-normalize nodal `(u, v)` to unit direction (`VNML = 1.0`),
+    /// store scale-invariant raw vectors (`u / max_mag`, `v / max_mag`),
     /// apply `min_magnitude`/`max_magnitude` gates, and populate per-cell validity bits.
     pub(crate) fn new(
         u: &[f64],
@@ -130,11 +131,12 @@ impl VectorField2D {
 
         let mut u_norm = vec![f64::NAN; n_nodes];
         let mut v_norm = vec![f64::NAN; n_nodes];
-        let mut u_raw = vec![f64::NAN; n_nodes];
-        let mut v_raw = vec![f64::NAN; n_nodes];
+        let mut u_scaled = vec![f64::NAN; n_nodes];
+        let mut v_scaled = vec![f64::NAN; n_nodes];
 
         let min_mag = config.min_magnitude;
-        let max_mag = config.max_magnitude;
+        let max_mag_gate = config.max_magnitude;
+        let mut domain_max_mag = 0.0_f64;
 
         for idx in 0..n_nodes {
             let ux = u[idx];
@@ -151,24 +153,60 @@ impl VectorField2D {
                     continue;
                 }
             }
-            if let Some(hi) = max_mag {
+            if let Some(hi) = max_mag_gate {
                 if mag > hi {
                     continue;
                 }
             }
-            if mag <= ZERO_MAG_EPS {
-                // Finite zero node allowed when min_magnitude does not exclude zero:
-                // keeps duv smooth near vortex/saddle nodes without erasing neighboring cells.
-                u_norm[idx] = 0.0;
-                v_norm[idx] = 0.0;
-                u_raw[idx] = 0.0;
-                v_raw[idx] = 0.0;
+            u_scaled[idx] = ux;
+            v_scaled[idx] = vy;
+            if mag > domain_max_mag {
+                domain_max_mag = mag;
+            }
+        }
+
+        if domain_max_mag > 0.0 {
+            let zero_cutoff = ZERO_MAG_EPS * domain_max_mag;
+            let use_inv_max = (1e-300..=1e300).contains(&domain_max_mag);
+            let inv_max = if use_inv_max {
+                1.0 / domain_max_mag
             } else {
-                let inv = 1.0 / mag;
-                u_norm[idx] = ux * inv;
-                v_norm[idx] = vy * inv;
-                u_raw[idx] = ux;
-                v_raw[idx] = vy;
+                0.0
+            };
+            for idx in 0..n_nodes {
+                let ux = u_scaled[idx];
+                if !ux.is_finite() {
+                    continue;
+                }
+                let vy = v_scaled[idx];
+                let mag = fast_hypot(ux, vy);
+                if mag <= zero_cutoff {
+                    // Finite zero node allowed when min_magnitude does not exclude zero:
+                    // keeps duv smooth near vortex/saddle nodes without erasing neighboring cells.
+                    u_norm[idx] = 0.0;
+                    v_norm[idx] = 0.0;
+                    u_scaled[idx] = 0.0;
+                    v_scaled[idx] = 0.0;
+                } else {
+                    u_norm[idx] = ux / mag;
+                    v_norm[idx] = vy / mag;
+                    if use_inv_max {
+                        u_scaled[idx] = ux * inv_max;
+                        v_scaled[idx] = vy * inv_max;
+                    } else {
+                        u_scaled[idx] = ux / domain_max_mag;
+                        v_scaled[idx] = vy / domain_max_mag;
+                    }
+                }
+            }
+        } else {
+            for idx in 0..n_nodes {
+                if u_scaled[idx].is_finite() {
+                    u_norm[idx] = 0.0;
+                    v_norm[idx] = 0.0;
+                    u_scaled[idx] = 0.0;
+                    v_scaled[idx] = 0.0;
+                }
             }
         }
 
@@ -202,8 +240,8 @@ impl VectorField2D {
             has_open_wrap_cell: grid.cyclic.has_open_wrap_cell,
             u_norm,
             v_norm,
-            u_raw,
-            v_raw,
+            u_scaled,
+            v_scaled,
             cell_bits,
         })
     }
@@ -243,19 +281,18 @@ impl VectorField2D {
         }
     }
 
+    /// Fused single-pass interpolation of both pre-normalized `(du, dv)` and scale-invariant raw
+    /// `(u_scaled, v_scaled)` plus local stencil magnitude scale `raw_scale` at `(ix, ix_next, sx, iy, sy)`.
     #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn interp_pair_in_cell(
+    pub(crate) fn interp_norm_and_raw_cell(
         &self,
-        u_arr: &[f64],
-        v_arr: &[f64],
         ix: usize,
         ix_next: usize,
         sx: f64,
         iy: usize,
         sy: f64,
         mode: InterpolationMode,
-    ) -> Option<(f64, f64)> {
+    ) -> Option<((f64, f64), (f64, f64), f64)> {
         if !self.is_cell_valid(ix, iy) {
             return None;
         }
@@ -266,48 +303,66 @@ impl VectorField2D {
             let y_sten = AxisStencil::from_cell(iy, self.ny, false, false, sy);
             let x_idx = x_sten.indices();
             let y_idx = y_sten.indices();
+            let wx = x_sten.weights();
+            let wy = y_sten.weights();
 
             let mut all_finite = true;
-            let mut row_u = [0.0_f64; 4];
-            let mut row_v = [0.0_f64; 4];
-            let mut col_u = [0.0_f64; 4];
-            let mut col_v = [0.0_f64; 4];
+            let mut du = 0.0_f64;
+            let mut dv = 0.0_f64;
+            let mut us = 0.0_f64;
+            let mut vs = 0.0_f64;
+            let mut raw_scale = 0.0_f64;
 
             'stencil_check: for (ry, &ny_i) in y_idx.iter().enumerate() {
                 let row_base = ny_i * self.nx;
+                let mut ru_n = 0.0_f64;
+                let mut rv_n = 0.0_f64;
+                let mut ru_s = 0.0_f64;
+                let mut rv_s = 0.0_f64;
                 for (rx, &nx_i) in x_idx.iter().enumerate() {
-                    let u_val = u_arr[row_base + nx_i];
-                    let v_val = v_arr[row_base + nx_i];
-                    if !u_val.is_finite() || !v_val.is_finite() {
+                    let k = row_base + nx_i;
+                    let un = self.u_norm[k];
+                    let vn = self.v_norm[k];
+                    if !un.is_finite() || !vn.is_finite() {
                         all_finite = false;
                         break 'stencil_check;
                     }
-                    col_u[rx] = u_val;
-                    col_v[rx] = v_val;
+                    let us_k = self.u_scaled[k];
+                    let vs_k = self.v_scaled[k];
+                    raw_scale = raw_scale.max(us_k.abs()).max(vs_k.abs());
+                    let w = wx[rx];
+                    ru_n += w * un;
+                    rv_n += w * vn;
+                    ru_s += w * us_k;
+                    rv_s += w * vs_k;
                 }
-                row_u[ry] = x_sten.eval_values(&col_u[..x_idx.len()]);
-                row_v[ry] = x_sten.eval_values(&col_v[..x_idx.len()]);
+                let wy_r = wy[ry];
+                du += wy_r * ru_n;
+                dv += wy_r * rv_n;
+                us += wy_r * ru_s;
+                vs += wy_r * rv_s;
             }
 
-            if all_finite {
-                let u_out = y_sten.eval_values(&row_u[..y_idx.len()]);
-                let v_out = y_sten.eval_values(&row_v[..y_idx.len()]);
-                if u_out.is_finite() && v_out.is_finite() {
-                    return Some((u_out, v_out));
-                }
+            if all_finite && du.is_finite() && dv.is_finite() && us.is_finite() && vs.is_finite() {
+                return Some(((du, dv), (us, vs), raw_scale));
             }
         }
 
         let row0 = iy * self.nx;
         let row1 = row0 + self.nx;
-        let u00 = u_arr[row0 + ix];
-        let u01 = u_arr[row0 + ix_next];
-        let u10 = u_arr[row1 + ix];
-        let u11 = u_arr[row1 + ix_next];
-        let v00 = v_arr[row0 + ix];
-        let v01 = v_arr[row0 + ix_next];
-        let v10 = v_arr[row1 + ix];
-        let v11 = v_arr[row1 + ix_next];
+        let k00 = row0 + ix;
+        let k01 = row0 + ix_next;
+        let k10 = row1 + ix;
+        let k11 = row1 + ix_next;
+
+        let u00 = self.u_norm[k00];
+        let u01 = self.u_norm[k01];
+        let u10 = self.u_norm[k10];
+        let u11 = self.u_norm[k11];
+        let v00 = self.v_norm[k00];
+        let v01 = self.v_norm[k01];
+        let v10 = self.v_norm[k10];
+        let v11 = self.v_norm[k11];
         if !u00.is_finite()
             || !u01.is_finite()
             || !u10.is_finite()
@@ -319,16 +374,45 @@ impl VectorField2D {
         {
             return None;
         }
-        let u_lin = fdli(u00, u01, u10, u11, sx, sy);
-        let v_lin = fdli(v00, v01, v10, v11, sx, sy);
-        if u_lin.is_finite() && v_lin.is_finite() {
-            Some((u_lin, v_lin))
+
+        let us00 = self.u_scaled[k00];
+        let us01 = self.u_scaled[k01];
+        let us10 = self.u_scaled[k10];
+        let us11 = self.u_scaled[k11];
+        let vs00 = self.v_scaled[k00];
+        let vs01 = self.v_scaled[k01];
+        let vs10 = self.v_scaled[k10];
+        let vs11 = self.v_scaled[k11];
+        let raw_scale = us00
+            .abs()
+            .max(us01.abs())
+            .max(us10.abs())
+            .max(us11.abs())
+            .max(vs00.abs())
+            .max(vs01.abs())
+            .max(vs10.abs())
+            .max(vs11.abs());
+
+        let omsx = 1.0 - sx;
+        let omsy = 1.0 - sy;
+        let w00 = omsx * omsy;
+        let w01 = sx * omsy;
+        let w10 = omsx * sy;
+        let w11 = sx * sy;
+
+        let du = w00 * u00 + w01 * u01 + w10 * u10 + w11 * u11;
+        let dv = w00 * v00 + w01 * v01 + w10 * v10 + w11 * v11;
+        let us = w00 * us00 + w01 * us01 + w10 * us10 + w11 * us11;
+        let vs = w00 * vs00 + w01 * vs01 + w10 * vs10 + w11 * vs11;
+        if du.is_finite() && dv.is_finite() && us.is_finite() && vs.is_finite() {
+            Some(((du, dv), (us, vs), raw_scale))
         } else {
             None
         }
     }
 
     /// Interpolate pre-normalized `(du, dv)` at `(ix, ix_next, sx, iy, sy)`.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn interp_norm_cell(
         &self,
@@ -339,20 +423,7 @@ impl VectorField2D {
         sy: f64,
         mode: InterpolationMode,
     ) -> Option<(f64, f64)> {
-        self.interp_pair_in_cell(&self.u_norm, &self.v_norm, ix, ix_next, sx, iy, sy, mode)
-    }
-
-    /// Interpolate raw `(u_raw, v_raw)` at `(ix, ix_next, sx, iy, sy)`.
-    #[inline]
-    pub(crate) fn interp_raw_cell(
-        &self,
-        ix: usize,
-        ix_next: usize,
-        sx: f64,
-        iy: usize,
-        sy: f64,
-        mode: InterpolationMode,
-    ) -> Option<(f64, f64)> {
-        self.interp_pair_in_cell(&self.u_raw, &self.v_raw, ix, ix_next, sx, iy, sy, mode)
+        self.interp_norm_and_raw_cell(ix, ix_next, sx, iy, sy, mode)
+            .map(|(norm, _, _)| norm)
     }
 }

@@ -421,9 +421,14 @@ fn sample_point_state(
         return None;
     }
 
-    let (du, dv) = field.interp_norm_cell(ix, ix_next, sx, iy, sy, config.interpolation)?;
+    let ((du, dv), (u_scaled, v_scaled), raw_scale) =
+        field.interp_norm_and_raw_cell(ix, ix_next, sx, iy, sy, config.interpolation)?;
     let duv = du * du + dv * dv;
-    if !duv.is_finite() || duv <= config.min_duv_cutoff {
+    if !duv.is_finite()
+        || duv <= config.min_duv_cutoff
+        || !raw_scale.is_finite()
+        || raw_scale <= 0.0
+    {
         return None;
     }
 
@@ -431,36 +436,40 @@ fn sample_point_state(
         if eval.dx_cell <= 0.0 || eval.dy_cell <= 0.0 {
             return None;
         }
-        let (u_raw, v_raw) =
-            field.interp_raw_cell(ix, ix_next, sx, iy, sy, config.interpolation)?;
-        let u_eff = if config.geographic_cos_lat {
+        let (u_eff, u_scale) = if config.geographic_cos_lat {
             let cos_lat = data_y.to_radians().cos();
             if !cos_lat.is_finite() || cos_lat.abs() <= MIN_STEP_EPS {
                 return None;
             }
-            u_raw / cos_lat
+            (u_scaled / cos_lat, raw_scale / cos_lat.abs())
         } else {
-            u_raw
+            (u_scaled, raw_scale)
         };
         let j00_d = eval.j00_c / eval.dx_cell;
         let j01_d = eval.j01_c / eval.dy_cell;
         let j10_d = eval.j10_c / eval.dx_cell;
         let j11_d = eval.j11_c / eval.dy_cell;
-        let vx = j00_d * u_eff + j01_d * v_raw;
-        let vy = j10_d * u_eff + j11_d * v_raw;
+        let j_scale = j00_d
+            .abs()
+            .max(j01_d.abs())
+            .max(j10_d.abs())
+            .max(j11_d.abs());
+        if !j_scale.is_finite() || j_scale <= 0.0 {
+            return None;
+        }
+        let vx = j00_d * u_eff + j01_d * v_scaled;
+        let vy = j10_d * u_eff + j11_d * v_scaled;
         let norm = fast_hypot(vx, vy);
-        if !norm.is_finite() || norm <= TANGENT_EPS {
+        if !norm.is_finite() || norm <= TANGENT_EPS * j_scale * u_scale {
             return None;
         }
-        let inv = 1.0 / norm;
-        (vx * inv, vy * inv)
+        (vx / norm, vy / norm)
     } else {
-        let norm = fast_hypot(du, dv);
-        if !norm.is_finite() || norm <= TANGENT_EPS {
+        let norm = fast_hypot(u_scaled, v_scaled);
+        if !norm.is_finite() || norm <= TANGENT_EPS * raw_scale {
             return None;
         }
-        let inv = 1.0 / norm;
-        (du * inv, dv * inv)
+        (u_scaled / norm, v_scaled / norm)
     };
 
     Some(PointState {
