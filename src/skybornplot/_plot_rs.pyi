@@ -414,6 +414,111 @@ class nclstream:
         seam_viewport_frac: float = 0.15,
     ) -> NDArray[np.bool_]: ...
 
+class raster:
+    @staticmethod
+    def rasterize_rectilinear(
+        lon: ArrayLike,
+        lat: ArrayLike,
+        values: ArrayLike,
+        width: int,
+        height: int,
+        *,
+        extent: ArrayLike | None = None,
+        proj_name: str | None = None,
+        proj_params: ArrayLike | None = None,
+        lon_grid: ArrayLike | None = None,
+        lat_grid: ArrayLike | None = None,
+        sampling: str = "nearest",
+        cyclic_x: bool = True,
+        period_x: float | None = None,
+        return_cell_ids: bool = False,
+        newton_max_iter: int | None = None,
+        newton_tol: float | None = None,
+        polar_eps: float | None = None,
+        uniform_grid_tol: float | None = None,
+        parallel_min_pixels: int | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.int64] | None]: ...
+
+    @staticmethod
+    def rasterize_reduced_gg(
+        values: ArrayLike,
+        pl: ArrayLike,
+        latitudes: ArrayLike,
+        width: int,
+        height: int,
+        *,
+        lon_first_deg: float = 0.0,
+        lon_span_deg: float = 360.0,
+        extent: ArrayLike | None = None,
+        proj_name: str | None = None,
+        proj_params: ArrayLike | None = None,
+        lon_grid: ArrayLike | None = None,
+        lat_grid: ArrayLike | None = None,
+        sampling: str = "nearest",
+        return_cell_ids: bool = False,
+        newton_max_iter: int | None = None,
+        newton_tol: float | None = None,
+        polar_eps: float | None = None,
+        uniform_grid_tol: float | None = None,
+        parallel_min_pixels: int | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.int64] | None]: ...
+
+    @staticmethod
+    def rasterize_healpix(
+        values: ArrayLike,
+        nside: int,
+        ordering: str,
+        width: int,
+        height: int,
+        *,
+        extent: ArrayLike | None = None,
+        proj_name: str | None = None,
+        proj_params: ArrayLike | None = None,
+        lon_grid: ArrayLike | None = None,
+        lat_grid: ArrayLike | None = None,
+        return_cell_ids: bool = False,
+        newton_max_iter: int | None = None,
+        newton_tol: float | None = None,
+        polar_eps: float | None = None,
+        uniform_grid_tol: float | None = None,
+        parallel_min_pixels: int | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.int64] | None]: ...
+
+    @staticmethod
+    def build_cell_edge_rgba(
+        cell_ids: ArrayLike,
+        width: int,
+        height: int,
+        edge_rgba: tuple[int, int, int, int] = (0, 0, 0, 255),
+        parallel_min_pixels: int | None = None,
+    ) -> NDArray[np.uint8]: ...
+
+    @staticmethod
+    def values_to_rgba(
+        values: ArrayLike,
+        vmin: float,
+        vmax: float,
+        lut: ArrayLike,
+        alpha: float = 1.0,
+        parallel_min_pixels: int | None = None,
+    ) -> NDArray[np.uint8]: ...
+
+    @staticmethod
+    def healpix_ang2pix(
+        nside: int,
+        lon_deg: ArrayLike,
+        lat_deg: ArrayLike,
+        ordering: str = "ring",
+    ) -> NDArray[np.int64]: ...
+
+    @staticmethod
+    def healpix_pix2ang(
+        nside: int,
+        pix: ArrayLike,
+        ordering: str = "ring",
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+
 class repel:
     @staticmethod
     def solve_repel_labels(

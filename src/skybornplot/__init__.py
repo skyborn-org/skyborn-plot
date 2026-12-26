@@ -23,6 +23,13 @@ if TYPE_CHECKING:
         createFigure,
         gradient_fill_between,
     )
+    from .raster import (
+        ProjectedRasterPlotSet,
+        geo_raster,
+        healpix_plot,
+        raster_pcolormesh,
+        reduced_gg_plot,
+    )
     from .scatter import scatter
     from .streamline import StreamlinePlotSet, streamline
     from .text import RepelLabelSet, repel_labels
@@ -38,6 +45,7 @@ except PackageNotFoundError:  # pragma: no cover
 
 __all__ = [
     "GradientFillBetween",
+    "ProjectedRasterPlotSet",
     "RepelLabelSet",
     "StreamlinePlotSet",
     "__version__",
@@ -48,7 +56,11 @@ __all__ = [
     "createFigure",
     "curly_vector",
     "curly_vector_key",
+    "geo_raster",
     "gradient_fill_between",
+    "healpix_plot",
+    "raster_pcolormesh",
+    "reduced_gg_plot",
     "repel_labels",
     "scatter",
     "shadow_contourf",
@@ -57,6 +69,7 @@ __all__ = [
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "GradientFillBetween": (".plotting", "GradientFillBetween"),
+    "ProjectedRasterPlotSet": (".raster", "ProjectedRasterPlotSet"),
     "RepelLabelSet": (".text", "RepelLabelSet"),
     "StreamlinePlotSet": (".streamline", "StreamlinePlotSet"),
     "add_equal_axes": (".plotting", "add_equal_axes"),
@@ -66,7 +79,11 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "createFigure": (".plotting", "createFigure"),
     "curly_vector": (".vector", "curly_vector"),
     "curly_vector_key": (".vector", "curly_vector_key"),
+    "geo_raster": (".raster", "geo_raster"),
     "gradient_fill_between": (".plotting", "gradient_fill_between"),
+    "healpix_plot": (".raster", "healpix_plot"),
+    "raster_pcolormesh": (".raster", "raster_pcolormesh"),
+    "reduced_gg_plot": (".raster", "reduced_gg_plot"),
     "repel_labels": (".text", "repel_labels"),
     "scatter": (".scatter", "scatter"),
     "shadow_contourf": (".contour", "shadow_contourf"),
