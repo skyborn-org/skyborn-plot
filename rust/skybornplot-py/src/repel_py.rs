@@ -3,10 +3,12 @@
 use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBool;
 use skybornplot_core::repel::{repel_boxes as rs_repel_boxes, RepelConfig, RepelError};
 
-use crate::{maybe_detach, usize_vec_to_intp, F64Buffer};
+use crate::{
+    extract_f64_no_bool, extract_opt_f64_no_bool, maybe_detach, parse_opt_nonneg_usize,
+    parse_opt_positive_usize, reject_bool, usize_vec_to_intp, F64Buffer,
+};
 
 type RepelOutputs = (
     Py<PyArray2<f64>>,
@@ -22,74 +24,9 @@ fn to_py_err(err: RepelError) -> PyErr {
     PyValueError::new_err(err.message)
 }
 
-fn reject_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
-    if obj.is_instance_of::<PyBool>() {
-        return Err(PyValueError::new_err(format!(
-            "{name} must be numeric, not bool"
-        )));
-    }
-    Ok(())
-}
-
-fn extract_f64_no_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<f64> {
-    reject_bool(obj, name)?;
-    obj.extract::<f64>()
-}
-
-fn parse_nonneg_usize(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<usize> {
-    reject_bool(obj, name)?;
-    let value = obj.extract::<isize>()?;
-    if value < 0 {
-        return Err(PyValueError::new_err(format!("{name} must be >= 0")));
-    }
-    Ok(value as usize)
-}
-
-fn parse_positive_usize(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<usize> {
-    reject_bool(obj, name)?;
-    let value = obj.extract::<isize>()?;
-    if value < 1 {
-        return Err(PyValueError::new_err(format!("{name} must be >= 1")));
-    }
-    Ok(value as usize)
-}
-
 fn extract_u64_no_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<u64> {
     reject_bool(obj, name)?;
     obj.extract::<u64>()
-}
-
-fn extract_opt_f64_no_bool(
-    obj: Option<&Bound<'_, PyAny>>,
-    default: f64,
-    name: &str,
-) -> PyResult<f64> {
-    match obj {
-        Some(v) if !v.is_none() => extract_f64_no_bool(v, name),
-        _ => Ok(default),
-    }
-}
-
-fn parse_opt_nonneg_usize(
-    obj: Option<&Bound<'_, PyAny>>,
-    default: usize,
-    name: &str,
-) -> PyResult<usize> {
-    match obj {
-        Some(v) if !v.is_none() => parse_nonneg_usize(v, name),
-        _ => Ok(default),
-    }
-}
-
-fn parse_opt_positive_usize(
-    obj: Option<&Bound<'_, PyAny>>,
-    default: usize,
-    name: &str,
-) -> PyResult<usize> {
-    match obj {
-        Some(v) if !v.is_none() => parse_positive_usize(v, name),
-        _ => Ok(default),
-    }
 }
 
 fn extract_opt_u64_no_bool(

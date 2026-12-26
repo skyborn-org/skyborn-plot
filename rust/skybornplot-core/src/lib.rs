@@ -5,4 +5,5 @@ pub mod contour;
 pub mod contour_arrows;
 pub mod ncl_curly;
 pub mod ncl_stream;
+pub mod raster;
 pub mod repel;

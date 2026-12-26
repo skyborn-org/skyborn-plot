@@ -302,3 +302,135 @@ class RepelLabelSet(_PlotSetBase):
         """Re-solve label positions if axes bounds, limits, or DPI have changed."""
         if self._geometry is not None:
             self._geometry.refresh(renderer=renderer)
+
+
+class _ImagePlotSetBase(_PlotSetBase):
+    """Shared container for AxesImage-backed raster and flow plots supporting colorbar & lifecycle."""
+
+    def __init__(
+        self,
+        axes: Any,
+        image: Any,
+        *,
+        edge_image: Any = None,
+        geometry: Any = None,
+    ) -> None:
+        self.axes = axes
+        self.image = image
+        self.edge_image = edge_image
+        self._geometry = geometry
+
+    def _iter_artists(self) -> Iterable[Any]:
+        yield self.image
+        yield self.edge_image
+
+    @property
+    def cmap(self) -> Any:
+        return self.image.cmap
+
+    @cmap.setter
+    def cmap(self, value: Any) -> None:
+        self.image.set_cmap(value)
+
+    @property
+    def norm(self) -> Any:
+        return self.image.norm
+
+    @norm.setter
+    def norm(self, value: Any) -> None:
+        self.image.set_norm(value)
+
+    @property
+    def colorbar(self) -> Any:
+        return getattr(self.image, "colorbar", None)
+
+    @colorbar.setter
+    def colorbar(self, value: Any) -> None:
+        self.image.colorbar = value
+
+    @property
+    def callbacks(self) -> Any:
+        return self.image.callbacks
+
+    @property
+    def callbacksSM(self) -> Any:
+        return self.image.callbacks
+
+    def get_array(self) -> Any:
+        return self.image.get_array()
+
+    def set_array(self, array: Any) -> None:
+        self.image.set_array(array)
+
+    def get_cmap(self) -> Any:
+        return self.image.get_cmap()
+
+    def set_cmap(self, cmap: Any) -> None:
+        self.image.set_cmap(cmap)
+
+    def get_clim(self) -> tuple[float | None, float | None]:
+        return self.image.get_clim()
+
+    def set_clim(self, vmin: Any = None, vmax: Any = None) -> None:
+        self.image.set_clim(vmin, vmax)
+
+    def get_norm(self) -> Any:
+        return self.image.norm
+
+    def set_norm(self, norm: Any) -> None:
+        self.image.set_norm(norm)
+
+    def to_rgba(self, x: Any, alpha: Any = None, bytes: bool = False, norm: bool = True) -> Any:
+        return self.image.to_rgba(x, alpha=alpha, bytes=bytes, norm=norm)
+
+    def autoscale(self) -> None:
+        self.image.autoscale()
+
+    def autoscale_None(self) -> None:
+        self.image.autoscale_None()
+
+    def changed(self) -> None:
+        self.image.changed()
+
+    def get_alpha(self) -> float | None:
+        return self.image.get_alpha()
+
+    def set_alpha(self, alpha: float | None) -> None:
+        self.image.set_alpha(alpha)
+
+    def set_zorder(self, level: float) -> None:
+        z_val = float(level)
+        if self.image is not None:
+            self.image.set_zorder(z_val)
+        if self.edge_image is not None:
+            self.edge_image.set_zorder(z_val + 0.01)
+
+    def refresh(self, renderer: Any = None) -> None:
+        """Re-rasterize image data if axes bounds, limits, or DPI have changed."""
+        if self._geometry is not None:
+            self._geometry.refresh(renderer=renderer)
+
+
+class ProjectedRasterPlotSet(_ImagePlotSetBase):
+    """Container returned by ``raster_pcolormesh``, ``reduced_gg_plot``, ``healpix_plot``, and ``geo_raster``."""
+
+    def __init__(
+        self,
+        axes: Any,
+        image: Any,
+        *,
+        grid_kind: str,
+        sampling: str,
+        resolution: tuple[int, int],
+        uses_builtin_projection: bool,
+        projection_name: str,
+        edge_image: Any = None,
+        geometry: Any = None,
+    ) -> None:
+        super().__init__(axes, image, edge_image=edge_image, geometry=geometry)
+        self.grid_kind = grid_kind
+        self.sampling = sampling
+        self.resolution = tuple(resolution)
+        self.show_edges = edge_image is not None
+        self.uses_builtin_projection = bool(uses_builtin_projection)
+        self.projection_name = projection_name

@@ -60,10 +60,17 @@ def _normalize_supported_arrowstyle(arrowstyle: Any) -> str:
     )
 
 
+def _is_bool_like(value: Any) -> bool:
+    """Return True if *value* is a Python or NumPy boolean scalar."""
+    return isinstance(value, (bool, np.bool_))
+
+
 def _normalize_artist_alpha(alpha: Any) -> float | None:
     """Validate a Matplotlib-style artist alpha value."""
     if alpha is None:
         return None
+    if _is_bool_like(alpha):
+        raise ValueError("alpha must be a finite number between 0 and 1, not bool")
 
     alpha_value = float(alpha)
     if not np.isfinite(alpha_value) or not 0.0 <= alpha_value <= 1.0:

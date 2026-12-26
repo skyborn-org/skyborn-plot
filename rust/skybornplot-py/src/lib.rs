@@ -4,6 +4,7 @@ mod contour_arrows_py;
 mod contour_py;
 mod nclcurly_py;
 mod nclstream_py;
+mod raster_py;
 mod repel_py;
 
 use numpy::{
@@ -13,10 +14,11 @@ use numpy::{
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::PyType;
+use pyo3::types::{PyBool, PyFloat, PyInt, PyType};
 
 const PAR_DETACH_THRESHOLD: usize = 2048;
 
+static NUMPY_BOOL_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static NUMPY_NDARRAY_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static NUMPY_MASKED_ARRAY_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static NUMPY_MA_FILLED: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
@@ -388,6 +390,81 @@ pub(crate) fn extract_1d_usize_offsets<'py>(
     Ok(out)
 }
 
+/// Reject Python `bool` and `numpy.bool_` values passed to numeric parameters.
+pub(crate) fn reject_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+    if obj.is_instance_of::<PyBool>() {
+        return Err(PyValueError::new_err(format!(
+            "{name} must be numeric, not bool"
+        )));
+    }
+    if obj.is_instance_of::<PyInt>() || obj.is_instance_of::<PyFloat>() {
+        return Ok(());
+    }
+    let np_bool = NUMPY_BOOL_TYPE.import(obj.py(), "numpy", "bool_")?;
+    if obj.is_instance(np_bool.as_any())? {
+        return Err(PyValueError::new_err(format!(
+            "{name} must be numeric, not bool"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn extract_f64_no_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<f64> {
+    reject_bool(obj, name)?;
+    obj.extract::<f64>()
+}
+
+pub(crate) fn parse_nonneg_usize(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<usize> {
+    reject_bool(obj, name)?;
+    let value = obj.extract::<isize>()?;
+    if value < 0 {
+        return Err(PyValueError::new_err(format!("{name} must be >= 0")));
+    }
+    Ok(value as usize)
+}
+
+pub(crate) fn parse_positive_usize(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<usize> {
+    reject_bool(obj, name)?;
+    let value = obj.extract::<isize>()?;
+    if value < 1 {
+        return Err(PyValueError::new_err(format!("{name} must be >= 1")));
+    }
+    Ok(value as usize)
+}
+
+pub(crate) fn extract_opt_f64_no_bool(
+    obj: Option<&Bound<'_, PyAny>>,
+    default: f64,
+    name: &str,
+) -> PyResult<f64> {
+    match obj {
+        Some(v) if !v.is_none() => extract_f64_no_bool(v, name),
+        _ => Ok(default),
+    }
+}
+
+pub(crate) fn parse_opt_nonneg_usize(
+    obj: Option<&Bound<'_, PyAny>>,
+    default: usize,
+    name: &str,
+) -> PyResult<usize> {
+    match obj {
+        Some(v) if !v.is_none() => parse_nonneg_usize(v, name),
+        _ => Ok(default),
+    }
+}
+
+pub(crate) fn parse_opt_positive_usize(
+    obj: Option<&Bound<'_, PyAny>>,
+    default: usize,
+    name: &str,
+) -> PyResult<usize> {
+    match obj {
+        Some(v) if !v.is_none() => parse_positive_usize(v, name),
+        _ => Ok(default),
+    }
+}
+
 #[pymodule]
 fn _plot_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -395,6 +472,7 @@ fn _plot_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     nclstream_py::register(m)?;
     contour_arrows_py::register(m)?;
     contour_py::register(m)?;
+    raster_py::register(m)?;
     repel_py::register(m)?;
 
     // Register submodules in `sys.modules` so `from skybornplot._plot_rs.<sub> import ...` works.
@@ -404,6 +482,7 @@ fn _plot_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "nclstream",
         "contour_arrows",
         "contour",
+        "raster",
         "repel",
     ] {
         let sub = m.getattr(name)?;
