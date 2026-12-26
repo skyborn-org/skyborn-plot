@@ -1,0 +1,4 @@
+//! Shared low-level primitives reused across plotting kernels.
+
+pub(crate) mod prng;
+pub(crate) mod spatial_hash;
