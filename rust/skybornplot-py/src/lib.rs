@@ -2,6 +2,7 @@
 
 mod contour_arrows_py;
 mod contour_py;
+mod lic_py;
 mod nclcurly_py;
 mod nclstream_py;
 mod raster_py;
@@ -472,6 +473,7 @@ fn _plot_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     nclstream_py::register(m)?;
     contour_arrows_py::register(m)?;
     contour_py::register(m)?;
+    lic_py::register(m)?;
     raster_py::register(m)?;
     repel_py::register(m)?;
 
@@ -482,6 +484,7 @@ fn _plot_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "nclstream",
         "contour_arrows",
         "contour",
+        "lic",
         "raster",
         "repel",
     ] {

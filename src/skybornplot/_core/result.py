@@ -325,72 +325,85 @@ class _ImagePlotSetBase(_PlotSetBase):
         yield self.edge_image
 
     @property
+    def _mappable(self) -> Any:
+        return self.image
+
+    def _on_mappable_changed(self) -> None:
+        pass
+
+    @property
     def cmap(self) -> Any:
-        return self.image.cmap
+        return self._mappable.cmap
 
     @cmap.setter
     def cmap(self, value: Any) -> None:
-        self.image.set_cmap(value)
+        self.set_cmap(value)
 
     @property
     def norm(self) -> Any:
-        return self.image.norm
+        return self._mappable.norm
 
     @norm.setter
     def norm(self, value: Any) -> None:
-        self.image.set_norm(value)
+        self.set_norm(value)
 
     @property
     def colorbar(self) -> Any:
-        return getattr(self.image, "colorbar", None)
+        return getattr(self._mappable, "colorbar", None)
 
     @colorbar.setter
     def colorbar(self, value: Any) -> None:
-        self.image.colorbar = value
+        self._mappable.colorbar = value
 
     @property
     def callbacks(self) -> Any:
-        return self.image.callbacks
+        return self._mappable.callbacks
 
     @property
     def callbacksSM(self) -> Any:
-        return self.image.callbacks
+        return self._mappable.callbacks
 
     def get_array(self) -> Any:
-        return self.image.get_array()
+        return self._mappable.get_array()
 
     def set_array(self, array: Any) -> None:
-        self.image.set_array(array)
+        self._mappable.set_array(array)
 
     def get_cmap(self) -> Any:
-        return self.image.get_cmap()
+        return self._mappable.get_cmap()
 
     def set_cmap(self, cmap: Any) -> None:
-        self.image.set_cmap(cmap)
+        self._mappable.set_cmap(cmap)
+        self._on_mappable_changed()
 
     def get_clim(self) -> tuple[float | None, float | None]:
-        return self.image.get_clim()
+        return self._mappable.get_clim()
 
     def set_clim(self, vmin: Any = None, vmax: Any = None) -> None:
-        self.image.set_clim(vmin, vmax)
+        self._mappable.set_clim(vmin, vmax)
+        self._on_mappable_changed()
 
     def get_norm(self) -> Any:
-        return self.image.norm
+        return self._mappable.norm
 
     def set_norm(self, norm: Any) -> None:
-        self.image.set_norm(norm)
+        self._mappable.set_norm(norm)
+        self._on_mappable_changed()
 
     def to_rgba(self, x: Any, alpha: Any = None, bytes: bool = False, norm: bool = True) -> Any:
-        return self.image.to_rgba(x, alpha=alpha, bytes=bytes, norm=norm)
+        return self._mappable.to_rgba(x, alpha=alpha, bytes=bytes, norm=norm)
 
     def autoscale(self) -> None:
-        self.image.autoscale()
+        self._mappable.autoscale()
+        self._on_mappable_changed()
 
     def autoscale_None(self) -> None:
-        self.image.autoscale_None()
+        self._mappable.autoscale_None()
+        self._on_mappable_changed()
 
     def changed(self) -> None:
-        self.image.changed()
+        self._mappable.changed()
+        self._on_mappable_changed()
 
     def get_alpha(self) -> float | None:
         return self.image.get_alpha()
@@ -434,3 +447,63 @@ class ProjectedRasterPlotSet(_ImagePlotSetBase):
         self.show_edges = edge_image is not None
         self.uses_builtin_projection = bool(uses_builtin_projection)
         self.projection_name = projection_name
+
+
+class LicPlotSet(_ImagePlotSetBase):
+    """Container returned by :func:`skybornplot.lic_plot` with fast Rust re-blending."""
+
+    def __init__(
+        self,
+        axes: Any,
+        image: Any,
+        *,
+        scalar_mappable: Any,
+        lic_field: np.ndarray,
+        scalar_field: np.ndarray | None,
+        grayscale: bool,
+        blend_mode: str,
+        blend_strength: float,
+        contrast: tuple[float, float],
+        alpha: float,
+        resolution: tuple[int, int],
+        uses_builtin_projection: bool,
+        projection_name: str,
+        reblend_fn: Any,
+        geometry: Any = None,
+    ) -> None:
+        super().__init__(axes, image, geometry=geometry)
+        self._scalar_mappable = scalar_mappable
+        self.lic_field = lic_field
+        self.scalar_field = scalar_field
+        self.grayscale = bool(grayscale)
+        self.blend_mode = blend_mode
+        self.blend_strength = float(blend_strength)
+        self.contrast = (float(contrast[0]), float(contrast[1]))
+        self._alpha_value = float(alpha)
+        self.resolution = tuple(resolution)
+        self.uses_builtin_projection = bool(uses_builtin_projection)
+        self.projection_name = projection_name
+        self._reblend_fn = reblend_fn
+
+    @property
+    def _mappable(self) -> Any:
+        return self._scalar_mappable
+
+    def _on_mappable_changed(self) -> None:
+        if self._reblend_fn is not None and self.image is not None:
+            self.image.set_data(self._reblend_fn(self))
+
+    def get_array(self) -> Any:
+        if self.scalar_field is not None and not self.grayscale:
+            return self.scalar_field
+        return self.lic_field
+
+    def get_alpha(self) -> float | None:
+        return self._alpha_value
+
+    def set_alpha(self, alpha: float | None) -> None:
+        from .._shared.style import _normalize_artist_alpha
+
+        val = _normalize_artist_alpha(alpha)
+        self._alpha_value = 1.0 if val is None else val
+        self._on_mappable_changed()
