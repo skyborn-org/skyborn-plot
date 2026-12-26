@@ -13,8 +13,12 @@ from matplotlib.image import AxesImage
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path
 
+from ._split_axes import SplitVerticalAxes, split_vertical_axes
+
 __all__ = [
     "GradientFillBetween",
+    "SplitVerticalAxes",
+    "split_vertical_axes",
     "add_equal_axes",
     "add_centered_axes",
     "createFigure",

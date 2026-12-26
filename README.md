@@ -89,6 +89,8 @@
 | `createFigure` | Layout | Convenience figure factory for publication multi-panel grids |
 | `add_equal_axes` | Layout | Attach a companion axes (e.g., colorbar) matching the exact height or width of one or more axes |
 | `add_centered_axes` | Layout | Attach an axes centered across the combined outer span of two axes |
+| `split_vertical_axes` | Layout | Stack vertical profile segments with independent linear/log scales, common plot helpers and a full-height colorbar |
+| `SplitVerticalAxes` | Layout | Container with `.upper`, `.lower`, `.axes`, `.plot_both()` and shared plotting helpers |
 
 ---
 
@@ -129,6 +131,45 @@ splt.streamline(
     density=1.4,
 )
 ```
+
+### Split-scale vertical profiles
+
+Use a split layout when a single y scale hides important structure in one
+layer. The following synthetic pressure profile gives the troposphere 65%
+of the panel height and uses a logarithmic stratosphere.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+import skybornplot as splt
+
+lat = np.linspace(-90, 90, 61)
+pressure = np.geomspace(10, 1000, 81)
+temperature = 280 - 25 * np.log10(1000 / pressure[:, None]) - 20 * np.sin(
+    np.deg2rad(lat)
+)**2
+
+fig = plt.figure(figsize=(7, 6))
+fig.subplots_adjust(left=0.21, right=0.79)  # Reserve room for labels and colorbar.
+profile = splt.split_vertical_axes(fig, upper_scale="log")
+profile.contourf(lat, pressure, temperature, levels=15, cmap="viridis")
+profile.lower.set_xlabel("Latitude (degrees)")
+fig.supylabel("Pressure (hPa)")
+profile.colorbar(label="Temperature (K)")
+plt.show()
+```
+
+The plotting helpers draw the same data on each segment and share their scalar
+color mapping. Use `profile.plot_both(fn, ...)` for additional plotting
+functions accepting an axes as their first argument. The results and
+`profile.axes` are ordered visually from top to bottom. Limits and height
+ratios are specified from bottom to top. For depth (metres), set
+`split_level=200, lower_lim=(5000, 200), upper_lim=(200, 0)`.
+For more than two panels, pass `levels=(1000, 200, 100, 10)`,
+`height_ratios=(0.5, 0.2, 0.3)` and
+`scales=("linear", "linear", "log")`. A Figure, SubFigure or GridSpec
+slot can own the stack. Use the default figure layout for a gap-free stack;
+constrained layout may reserve additional padding.
 
 ### 2. Cross-Subplot `curly_vector` with `ref_length_px` &amp; `curly_vector_key`
 
