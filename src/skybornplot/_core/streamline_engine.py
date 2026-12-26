@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any
 
 import matplotlib as mpl
+import matplotlib.colors as mcolors
 import matplotlib.lines as mlines
 import numpy as np
 
@@ -33,6 +34,7 @@ from .._shared.coords import (
     _normalize_regular_grid_orientation,
 )
 from .._shared.style import (
+    _is_bool_like,
     _normalize_artist_alpha,
     _normalize_choice,
     _normalize_ncl_preset,
@@ -85,7 +87,129 @@ _STREAMLINE_NCL_KWARG_NAMES = (
     "polar",
     "zero_field_label",
     "color_along_curve",
+    "taper",
+    "style",
+    "taper_linewidth",
+    "taper_alpha",
+    "comet_head",
+    "comet_head_size",
 )
+
+
+_SUPPORTED_STREAMLINE_STYLES = ("ncl", "comet")
+_COMET_HEAD_SIDES = 12
+
+
+def _validate_pair_bounds(
+    pair: Any,
+    name: str,
+    *,
+    lo_min: float = 0.0,
+    hi_max: float | None = None,
+) -> tuple[float, float]:
+    if not isinstance(pair, (tuple, list, np.ndarray)) or len(pair) != 2:
+        raise ValueError(f"{name} must be a 2-tuple of finite numbers")
+    vals = []
+    for idx, item in enumerate(pair):
+        if _is_bool_like(item):
+            raise ValueError(f"{name}[{idx}] must be numeric, not bool")
+        fv = float(item)
+        if not np.isfinite(fv) or fv < lo_min or (hi_max is not None and fv > hi_max):
+            bound_msg = f"[{lo_min}, {hi_max}]" if hi_max is not None else f">= {lo_min}"
+            raise ValueError(f"{name}[{idx}] must be finite and in {bound_msg}, got {item!r}")
+        vals.append(fv)
+    return vals[0], vals[1]
+
+
+def _validate_comet_options(
+    *,
+    taper: bool,
+    style: str | None,
+    taper_linewidth: Any,
+    taper_alpha: Any,
+    comet_head: bool | None,
+    comet_head_size: Any,
+) -> tuple[bool, str, tuple[float, float] | None, tuple[float, float], bool, float]:
+    if style is None:
+        style_norm = "ncl"
+    else:
+        style_norm = _normalize_choice(style, "style", _SUPPORTED_STREAMLINE_STYLES)
+    taper_eff = bool(taper) or (style_norm == "comet")
+    lw_pair = (
+        None
+        if taper_linewidth is None
+        else _validate_pair_bounds(taper_linewidth, "taper_linewidth", lo_min=0.0)
+    )
+    alpha_pair = _validate_pair_bounds(taper_alpha, "taper_alpha", lo_min=0.0, hi_max=1.0)
+    head_size_val = _vector_engine._validate_required_positive_finite(
+        comet_head_size, "comet_head_size"
+    )
+    use_head = (taper_eff if comet_head is None else bool(comet_head)) and taper_eff
+    return taper_eff, style_norm, lw_pair, alpha_pair, use_head, head_size_val
+
+
+def _compute_segment_arc_fractions(
+    points: np.ndarray,
+    offsets: np.ndarray,
+    metric_points: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return contiguous 2-point segments ``(M, 2, 2)`` and normalized tail-to-head ``t`` ``(M,)``."""
+    n_curves = max(len(offsets) - 1, 0)
+    if n_curves == 0 or len(points) == 0:
+        return np.empty((0, 2, 2), dtype=np.float64), np.empty(0, dtype=np.float64)
+    mpts = points if metric_points is None else metric_points
+    seg_parts: list[np.ndarray] = []
+    t_parts: list[np.ndarray] = []
+    for idx in range(n_curves):
+        s, e = int(offsets[idx]), int(offsets[idx + 1])
+        if e - s < 2:
+            continue
+        pts = points[s:e]
+        mp = mpts[s:e]
+        segs = np.stack([pts[:-1], pts[1:]], axis=1)
+        deltas = np.hypot(mp[1:, 0] - mp[:-1, 0], mp[1:, 1] - mp[:-1, 1])
+        deltas = np.where(np.isfinite(deltas), deltas, 0.0)
+        cum = np.concatenate(([0.0], np.cumsum(deltas)))
+        total_len = float(cum[-1])
+        if total_len > 0.0:
+            t_mid = 0.5 * (cum[:-1] + cum[1:]) / total_len
+        else:
+            t_mid = np.linspace(0.0, 1.0, len(segs), dtype=np.float64)
+        seg_parts.append(segs)
+        t_parts.append(t_mid)
+    if not seg_parts:
+        return np.empty((0, 2, 2), dtype=np.float64), np.empty(0, dtype=np.float64)
+    return np.concatenate(seg_parts, axis=0), np.concatenate(t_parts, axis=0)
+
+
+def _build_comet_head_polygons(
+    tip_disp: np.ndarray,
+    radius_px: float,
+    artist_transform: Any,
+    artist_inverse_transform: Any,
+    is_polar_axes: bool,
+    bake_display_geometry: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build circular leading comet-head polygons in artist data coordinates."""
+    if len(tip_disp) == 0:
+        return np.empty((0, _COMET_HEAD_SIDES, 2), dtype=np.float64), np.empty(0, dtype=bool)
+    angles = np.linspace(0.0, 2.0 * math.pi, _COMET_HEAD_SIDES, endpoint=False)
+    unit_circle = np.column_stack([np.cos(angles), np.sin(angles)]) * float(radius_px)
+    disp_polys = tip_disp[:, None, :] + unit_circle[None, :, :]
+    data_pts = _display_points_to_data(
+        artist_transform,
+        disp_polys.reshape(-1, 2),
+        inverse_transform=artist_inverse_transform,
+        allow_partial=True,
+    )
+    if data_pts is None:
+        return np.empty((0, _COMET_HEAD_SIDES, 2), dtype=np.float64), np.zeros(len(tip_disp), dtype=bool)
+    data_polys = np.asarray(data_pts, dtype=np.float64).reshape(len(tip_disp), _COMET_HEAD_SIDES, 2)
+    valid = np.isfinite(data_polys).all(axis=(1, 2))
+    out = data_polys[valid]
+    if bake_display_geometry and is_polar_axes and len(out) > 0:
+        out = _vector_engine._unwrap_polar_arrow_vertices(out, tip_index=0)
+    return out, valid
 
 
 def _normalize_int(value: Any, name: str) -> int:
@@ -383,12 +507,33 @@ def _streamline_ncl_impl(
     polar: bool = False,
     zero_field_label: str | bool | None = None,
     color_along_curve: bool = True,
+    taper: bool = False,
+    style: str | None = None,
+    taper_linewidth: tuple[float, float] | None = None,
+    taper_alpha: tuple[float, float] = (0.08, 0.95),
+    comet_head: bool | None = None,
+    comet_head_size: float = 2.2,
     *,
     regridded: bool = False,
     existing_result: StreamlinePlotSet | None = None,
     rebuild: Any = None,
 ) -> StreamlinePlotSet:
     """Execute NCL-faithful streamline tracing and dynamic artist management."""
+    (
+        taper_eff,
+        style_norm,
+        taper_lw_pair,
+        taper_alpha_pair,
+        use_comet_head,
+        comet_head_size_val,
+    ) = _validate_comet_options(
+        taper=taper,
+        style=style,
+        taper_linewidth=taper_linewidth,
+        taper_alpha=taper_alpha,
+        comet_head=comet_head,
+        comet_head_size=comet_head_size,
+    )
     min_mag_bound, max_mag_bound = _vector_engine._validate_magnitude_bounds(
         min_magnitude, max_magnitude
     )
@@ -522,7 +667,7 @@ def _streamline_ncl_impl(
     )
 
     valid_magnitude = magnitude[np.isfinite(magnitude)]
-    use_filled_heads = arrowstyle in ("-|>", "swept")
+    use_filled_heads = (arrowstyle in ("-|>", "swept")) or use_comet_head
     if isinstance(edgecolor, str) and edgecolor.strip().lower() == "face":
         edgecolor = "face"
 
@@ -597,7 +742,7 @@ def _streamline_ncl_impl(
         vmin=vmin,
         vmax=vmax,
     )
-    use_segment_colors = bool(color_along_curve) and use_multicolor_lines
+    use_segment_colors = (bool(color_along_curve) or taper_eff) and use_multicolor_lines
     if color_field is not None:
         color_field = np.ascontiguousarray(color_field, dtype=np.float64)
     if line_width_field is not None:
@@ -876,6 +1021,31 @@ def _streamline_ncl_impl(
     polygon_linewidths: Any = []
 
     if n_valid > 0:
+        if taper_eff:
+            base_taper_lw = float(mean_lwd)
+            lw_tail, lw_head = (
+                (0.25 * base_taper_lw, 1.8 * base_taper_lw)
+                if taper_lw_pair is None
+                else taper_lw_pair
+            )
+            alpha_scale = 1.0 if alpha is None else float(alpha)
+            metric_pts = (
+                np.asarray(artist_transform.transform(shaft_points), dtype=np.float64)
+                if len(shaft_points) > 0
+                else None
+            )
+            taper_segs, seg_t = _compute_segment_arc_fractions(
+                shaft_points, packed_curve_offsets, metric_points=metric_pts
+            )
+            seg_taper_lws = lw_tail + (lw_head - lw_tail) * seg_t
+            seg_taper_alphas = (
+                taper_alpha_pair[0] + (taper_alpha_pair[1] - taper_alpha_pair[0]) * seg_t
+            ) * alpha_scale
+        else:
+            taper_segs = np.empty((0, 2, 2), dtype=np.float64)
+            seg_taper_lws = np.empty(0, dtype=np.float64)
+            seg_taper_alphas = np.empty(0, dtype=np.float64)
+
         if use_segment_colors:
             shaft_segments, seg_scalars, tip_scalars, seg_linewidths = (
                 _artist_helpers._expand_curves_to_colored_segments(
@@ -904,7 +1074,7 @@ def _streamline_ncl_impl(
             np.empty(0, dtype=np.float64) if arrow_lwd_values is not None else None
         )
 
-        if len(arrow_disp) > 0:
+        if len(arrow_disp) > 0 and not (taper_eff and (use_comet_head or style_norm == "comet")):
             if arrow_lwd_values is not None:
                 head_lengths_px = np.maximum(
                     base_arrow_px
@@ -961,7 +1131,53 @@ def _streamline_ncl_impl(
             curve_linewidths if line_width_field is not None else float(linewidth)
         )
 
-        if arrowstyle == "->":
+        if taper_eff:
+            streamlines = taper_segs
+            line_widths = seg_taper_lws
+            if use_segment_colors:
+                line_scalars = seg_scalars
+            if use_comet_head:
+                # Streamlines are ordered upstream -> downstream, so each curve's last point is the head.
+                tip_indices = packed_curve_offsets[1:] - 1
+                tip_disp = np.asarray(
+                    artist_transform.transform(shaft_points[tip_indices]),
+                    dtype=np.float64,
+                )
+                head_radius_px = max(1.6, comet_head_size_val * max(lw_head, 0.5) * 0.55)
+                comet_polys, keep_heads = _build_comet_head_polygons(
+                    tip_disp,
+                    head_radius_px,
+                    artist_transform,
+                    artist_inverse_transform,
+                    is_polar_axes,
+                    bake_display_geometry,
+                )
+                filled_polygons = comet_polys
+                head_scalars_kept = (
+                    tip_scalars[keep_heads]
+                    if (use_multicolor_lines and use_segment_colors and len(tip_scalars) == len(keep_heads))
+                    else np.empty(0, dtype=np.float64)
+                )
+                if use_multicolor_lines and len(comet_polys) > 0:
+                    if norm is not None:
+                        norm.autoscale_None(seg_scalars)
+                    head_rgba = cmap(norm(head_scalars_kept))
+                    head_rgba[:, 3] = taper_alpha_pair[1] * alpha_scale
+                    polygon_facecolors = head_rgba
+                    polygon_edgecolors = head_rgba
+                else:
+                    base_rgba = mcolors.to_rgba(color)
+                    head_rgba_single = (
+                        base_rgba[0],
+                        base_rgba[1],
+                        base_rgba[2],
+                        taper_alpha_pair[1] * alpha_scale,
+                    )
+                    polygon_facecolors = [head_rgba_single] * len(comet_polys)
+                    polygon_edgecolors = [head_rgba_single] * len(comet_polys)
+                polygon_linewidths = [0.0] * len(comet_polys)
+                arrow_scalars_kept = head_scalars_kept
+        elif arrowstyle == "->":
             if use_segment_colors:
                 streamlines, line_scalars, line_widths = (
                     _artist_helpers._assemble_colored_open_head_segments(
@@ -1030,6 +1246,10 @@ def _streamline_ncl_impl(
                 head_linewidths=head_lw_source,
             )
 
+    # Clear previous per-segment alpha before sync so update_scalarmappable() never broadcasts stale lengths.
+    if taper_eff and existing_result is not None:
+        existing_result.lines._alpha = None
+
     synced = _artist_helpers._sync_or_create_stream_artists(
         axes,
         existing_result=existing_result,
@@ -1042,12 +1262,12 @@ def _streamline_ncl_impl(
         polygon_linewidths=polygon_linewidths,
         use_multicolor_lines=use_multicolor_lines,
         use_filled_heads=use_filled_heads,
-        use_linewidth_field=line_width_field is not None,
+        use_linewidth_field=(line_width_field is not None or taper_eff),
         color=color,
         linewidth=linewidth,
         cmap=cmap,
         norm=norm,
-        alpha=alpha,
+        alpha=(None if taper_eff else alpha),
         facecolor=facecolor,
         edgecolor=edgecolor,
         zorder=zorder,
@@ -1061,13 +1281,31 @@ def _streamline_ncl_impl(
             else None
         ),
     )
+    def _apply_taper_to_lc(line_coll: Any) -> None:
+        if not taper_eff:
+            return
+        if n_valid > 0:
+            line_coll._alpha = None
+            if use_multicolor_lines:
+                line_coll.set_alpha(seg_taper_alphas)
+            else:
+                base_rgba = np.asarray(mcolors.to_rgba(color), dtype=np.float64)
+                seg_rgba = np.tile(base_rgba, (len(seg_taper_alphas), 1))
+                seg_rgba[:, 3] = seg_taper_alphas
+                line_coll.set_color(seg_rgba)
+            line_coll.set_linewidth(seg_taper_lws)
+        else:
+            line_coll._alpha = None
+
     if synced is None:
+        _apply_taper_to_lc(existing_result.lines)
         existing_result.resolution = resolution
         existing_result.max_magnitude = max_mag_for_result
         existing_result.min_magnitude = min_mag_bound
         return existing_result
 
     lc, arrows, zero_field_text = synced
+    _apply_taper_to_lc(lc)
     result = StreamlinePlotSet(
         lc,
         arrows,
@@ -1141,6 +1379,12 @@ def _streamline_ncl_impl(
             polar=False,
             zero_field_label=zero_field_label,
             color_along_curve=color_along_curve,
+            taper=taper_eff,
+            style=style,
+            taper_linewidth=taper_lw_pair,
+            taper_alpha=taper_alpha_pair,
+            comet_head=comet_head,
+            comet_head_size=comet_head_size_val,
             regridded=regridded,
         )
     geometry = _artist_helpers._DynamicGeometry(result, transform, rebuild)

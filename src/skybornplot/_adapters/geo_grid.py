@@ -210,19 +210,22 @@ def _compute_lonlat_grid_cartopy(
     extent: tuple[float, float, float, float],
     width: int,
     height: int,
+    *,
+    target_crs: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute `(height, width)` geographic lon/lat pixel centers using Cartopy fallback."""
+    """Compute `(height, width)` target-CRS pixel centers using Cartopy fallback."""
     import cartopy.crs as ccrs
 
+    dst_crs = ccrs.PlateCarree() if target_crs is None else target_crs
     x0, y0, x1, y1 = extent
     xs = x0 + (np.arange(width, dtype=np.float64) + 0.5) * ((x1 - x0) / width)
     ys = y0 + (np.arange(height, dtype=np.float64) + 0.5) * ((y1 - y0) / height)
     xx, yy = np.meshgrid(xs, ys)
-    pts = ccrs.PlateCarree().transform_points(axes.projection, xx, yy)
+    pts = dst_crs.transform_points(axes.projection, xx, yy)
     lon_grid = np.ascontiguousarray(pts[..., 0], dtype=np.float64)
     lat_grid = np.ascontiguousarray(pts[..., 1], dtype=np.float64)
     # Mask exterior points where PROJ clamps/wraps inverse coordinates outside the projection domain.
-    rt = axes.projection.transform_points(ccrs.PlateCarree(), lon_grid, lat_grid)
+    rt = axes.projection.transform_points(dst_crs, lon_grid, lat_grid)
     tol = 0.75 * max(abs(x1 - x0) / width, abs(y1 - y0) / height)
     invalid = (
         ~np.isfinite(lon_grid)

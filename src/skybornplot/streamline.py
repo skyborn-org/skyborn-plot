@@ -84,6 +84,12 @@ def _streamline_from_dataset(
     polar: bool = False,
     zero_field_label: str | bool | None = None,
     color_along_curve: bool = True,
+    taper: bool = False,
+    style: str | None = None,
+    taper_linewidth: tuple[float, float] | None = None,
+    taper_alpha: tuple[float, float] = (0.08, 0.95),
+    comet_head: bool | None = None,
+    comet_head_size: float = 2.2,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
@@ -157,6 +163,12 @@ def _streamline_from_arrays(
     polar: bool = False,
     zero_field_label: str | bool | None = None,
     color_along_curve: bool = True,
+    taper: bool = False,
+    style: str | None = None,
+    taper_linewidth: tuple[float, float] | None = None,
+    taper_alpha: tuple[float, float] = (0.08, 0.95),
+    comet_head: bool | None = None,
+    comet_head_size: float = 2.2,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
@@ -287,6 +299,22 @@ def streamline(*args: Any, **kwargs: Any) -> StreamlinePlotSet:
     color_along_curve : bool, default: True
         When ``True`` and ``color`` is a scalar field (or ``"magnitude"``),
         color each segment continuously along the streamline trajectory.
+    taper : bool, default: False
+        When ``True``, ramp linewidth and opacity along each streamline from a
+        faint tail to a bright leading head (comet-tail style).
+    style : {None, "ncl", "comet"}, optional
+        Pass ``"comet"`` to enable tapered comet-tail streamlines with bright
+        leading head markers and no mid-curve arrowheads.
+    taper_linewidth : tuple[float, float], optional
+        ``(tail_lw, head_lw)`` when ``taper=True`` or ``style="comet"``.
+        Defaults to ``(0.25 * linewidth, 1.8 * linewidth)``.
+    taper_alpha : tuple[float, float], default: (0.08, 0.95)
+        ``(tail_alpha, head_alpha)`` opacity ramp along each tapered curve.
+    comet_head : bool, optional
+        Whether to draw circular leading head dots on tapered streamlines.
+        Defaults to ``True`` when tapered, ``False`` otherwise.
+    comet_head_size : float, default: 2.2
+        Radius multiplier for leading comet head markers.
     regrid_shape, curvilinear_regrid_shape, target_extent : optional
         Regridding controls for Cartopy projections or curvilinear grids.
     isel : mapping or tuple, optional

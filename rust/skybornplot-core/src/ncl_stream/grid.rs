@@ -203,7 +203,10 @@ pub(crate) struct DisplayEval {
 }
 
 /// Validate strictly increasing finite 1D coordinates of length `>= 2`.
-fn validate_strictly_increasing(coords: &[f64], name: &str) -> Result<(), NclStreamError> {
+pub(crate) fn validate_strictly_increasing(
+    coords: &[f64],
+    name: &str,
+) -> Result<(), NclStreamError> {
     if coords.len() < 2 {
         return Err(NclStreamError::new(format!(
             "{name} must contain at least 2 coordinates"
@@ -236,7 +239,7 @@ pub(crate) fn wrap_periodic_x(x: f64, x0: f64, period_x: f64) -> f64 {
 
 /// Convert a strictly increasing 1D coordinate value to continuous computational index `c in [0, n-1]`.
 #[inline]
-fn data_1d_to_compc(coords: &[f64], val: f64) -> Option<f64> {
+pub(crate) fn data_1d_to_compc(coords: &[f64], val: f64) -> Option<f64> {
     let n = coords.len();
     if n < 2 || !val.is_finite() {
         return None;

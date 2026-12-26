@@ -127,9 +127,63 @@ impl VectorField2D {
         grid: &RectilinearDisplayGrid<'_>,
         config: &StreamlineConfig,
     ) -> Result<Self, NclStreamError> {
-        let nx = grid.nx;
-        let ny = grid.ny;
-        let n_nodes = ny * nx;
+        let (field, _) = Self::build_scaled(
+            u,
+            v,
+            grid.nx,
+            grid.ny,
+            grid.cell_nx,
+            grid.cell_ny,
+            grid.cyclic.cyclic_x,
+            grid.cyclic.has_open_wrap_cell,
+            config.min_magnitude,
+            config.max_magnitude,
+            Some(grid),
+        )?;
+        Ok(field)
+    }
+
+    /// Build a scaled nodal vector field directly from rectilinear 1D axes without a
+    /// pre-mapped display mesh (used by screen-space LIC kernels).
+    pub(crate) fn from_rectilinear(
+        u: &[f64],
+        v: &[f64],
+        nx: usize,
+        ny: usize,
+        cyclic: super::grid::CyclicAxisSpec,
+    ) -> Result<(Self, f64), NclStreamError> {
+        Self::build_scaled(
+            u,
+            v,
+            nx,
+            ny,
+            cyclic.cell_nx(nx),
+            ny.saturating_sub(1),
+            cyclic.cyclic_x,
+            cyclic.has_open_wrap_cell,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_scaled(
+        u: &[f64],
+        v: &[f64],
+        nx: usize,
+        ny: usize,
+        cell_nx: usize,
+        cell_ny: usize,
+        cyclic_x: bool,
+        has_open_wrap_cell: bool,
+        min_mag: Option<f64>,
+        max_mag_gate: Option<f64>,
+        grid: Option<&RectilinearDisplayGrid<'_>>,
+    ) -> Result<(Self, f64), NclStreamError> {
+        let n_nodes = ny
+            .checked_mul(nx)
+            .ok_or_else(|| NclStreamError::new("vector field dimensions overflow"))?;
         if u.len() != n_nodes || v.len() != n_nodes {
             return Err(NclStreamError::new(
                 "u and v must have shape (ny, nx) matching y_coords and x_coords",
@@ -138,9 +192,6 @@ impl VectorField2D {
 
         let mut u_scaled = vec![f64::NAN; n_nodes];
         let mut v_scaled = vec![f64::NAN; n_nodes];
-
-        let min_mag = config.min_magnitude;
-        let max_mag_gate = config.max_magnitude;
         let mut domain_max_mag = 0.0_f64;
 
         for idx in 0..n_nodes {
@@ -172,30 +223,47 @@ impl VectorField2D {
 
         if domain_max_mag > 0.0 {
             let zero_cutoff = ZERO_MAG_EPS * domain_max_mag;
+            let zero_cutoff_sq = zero_cutoff * zero_cutoff;
             let use_inv_max = (1e-300..=1e300).contains(&domain_max_mag);
+            let use_sq_zero = (1e-120..=1e120).contains(&domain_max_mag);
             let inv_max = if use_inv_max {
                 1.0 / domain_max_mag
             } else {
                 0.0
             };
-            for idx in 0..n_nodes {
-                let ux = u_scaled[idx];
+            let scale_node = |ux_slot: &mut f64, vy_slot: &mut f64| {
+                let ux = *ux_slot;
                 if !ux.is_finite() {
-                    continue;
+                    return;
                 }
-                let vy = v_scaled[idx];
-                let mag = fast_hypot(ux, vy);
-                if mag <= zero_cutoff {
+                let vy = *vy_slot;
+                let is_zero = if use_sq_zero {
+                    ux * ux + vy * vy <= zero_cutoff_sq
+                } else {
+                    fast_hypot(ux, vy) <= zero_cutoff
+                };
+                if is_zero {
                     // Finite zero node allowed when min_magnitude does not exclude zero:
                     // keeps duv smooth near vortex/saddle nodes without erasing neighboring cells.
-                    u_scaled[idx] = 0.0;
-                    v_scaled[idx] = 0.0;
+                    *ux_slot = 0.0;
+                    *vy_slot = 0.0;
                 } else if use_inv_max {
-                    u_scaled[idx] = ux * inv_max;
-                    v_scaled[idx] = vy * inv_max;
+                    *ux_slot = ux * inv_max;
+                    *vy_slot = vy * inv_max;
                 } else {
-                    u_scaled[idx] = ux / domain_max_mag;
-                    v_scaled[idx] = vy / domain_max_mag;
+                    *ux_slot = ux / domain_max_mag;
+                    *vy_slot = vy / domain_max_mag;
+                }
+            };
+            if n_nodes >= 16_384 {
+                use rayon::prelude::*;
+                u_scaled
+                    .par_iter_mut()
+                    .zip(v_scaled.par_iter_mut())
+                    .for_each(|(ux, vy)| scale_node(ux, vy));
+            } else {
+                for (ux, vy) in u_scaled.iter_mut().zip(v_scaled.iter_mut()) {
+                    scale_node(ux, vy);
                 }
             }
         } else {
@@ -207,15 +275,15 @@ impl VectorField2D {
             }
         }
 
-        let cell_nx = grid.cell_nx;
-        let cell_ny = grid.cell_ny;
         let mut cell_bits = vec![0u8; cell_ny * cell_nx];
         for iy in 0..cell_ny {
             let row0 = iy * nx;
             let row1 = row0 + nx;
             for ix in 0..cell_nx {
-                if !grid.is_cell_valid(ix, iy) {
-                    continue;
+                if let Some(g) = grid {
+                    if !g.is_cell_valid(ix, iy) {
+                        continue;
+                    }
                 }
                 let ix_next = if ix + 1 >= nx { 0 } else { ix + 1 };
                 let ok = u_scaled[row0 + ix].is_finite()
@@ -228,17 +296,20 @@ impl VectorField2D {
             }
         }
 
-        Ok(Self {
-            nx,
-            ny,
-            cell_nx,
-            cell_ny,
-            cyclic_x: grid.cyclic.cyclic_x,
-            has_open_wrap_cell: grid.cyclic.has_open_wrap_cell,
-            u_scaled,
-            v_scaled,
-            cell_bits,
-        })
+        Ok((
+            Self {
+                nx,
+                ny,
+                cell_nx,
+                cell_ny,
+                cyclic_x,
+                has_open_wrap_cell,
+                u_scaled,
+                v_scaled,
+                cell_bits,
+            },
+            domain_max_mag,
+        ))
     }
 
     #[inline]

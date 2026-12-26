@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .contour import arrow_contour, arrow_contour_clabel, shadow_contourf
+    from .lic import LicPlotSet, lic_plot
     from .plotting import (
         GradientFillBetween,
         add_centered_axes,
@@ -45,6 +46,7 @@ except PackageNotFoundError:  # pragma: no cover
 
 __all__ = [
     "GradientFillBetween",
+    "LicPlotSet",
     "ProjectedRasterPlotSet",
     "RepelLabelSet",
     "StreamlinePlotSet",
@@ -59,6 +61,7 @@ __all__ = [
     "geo_raster",
     "gradient_fill_between",
     "healpix_plot",
+    "lic_plot",
     "raster_pcolormesh",
     "reduced_gg_plot",
     "repel_labels",
@@ -69,6 +72,7 @@ __all__ = [
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "GradientFillBetween": (".plotting", "GradientFillBetween"),
+    "LicPlotSet": (".lic", "LicPlotSet"),
     "ProjectedRasterPlotSet": (".raster", "ProjectedRasterPlotSet"),
     "RepelLabelSet": (".text", "RepelLabelSet"),
     "StreamlinePlotSet": (".streamline", "StreamlinePlotSet"),
@@ -82,6 +86,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "geo_raster": (".raster", "geo_raster"),
     "gradient_fill_between": (".plotting", "gradient_fill_between"),
     "healpix_plot": (".raster", "healpix_plot"),
+    "lic_plot": (".lic", "lic_plot"),
     "raster_pcolormesh": (".raster", "raster_pcolormesh"),
     "reduced_gg_plot": (".raster", "reduced_gg_plot"),
     "repel_labels": (".text", "repel_labels"),

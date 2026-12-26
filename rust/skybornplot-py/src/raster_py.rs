@@ -90,6 +90,33 @@ fn finish_raster_output<'py>(
     Ok((values_arr, ids_arr))
 }
 
+/// Parse and construct a `BuiltinProjection` plus 4-element extent `[x0, y0, x1, y1]`.
+pub(crate) fn parse_extent_and_proj<'py>(
+    py: Python<'py>,
+    name: &str,
+    extent: Option<&Bound<'py, PyAny>>,
+    proj_params: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(BuiltinProjection, [f64; 4])> {
+    let ext_obj = extent.ok_or_else(|| {
+        PyValueError::new_err("extent=(x0, y0, x1, y1) is required with proj_name")
+    })?;
+    let ext_buf = F64Buffer::extract(py, ext_obj)?;
+    let ext_slice = ext_buf.as_slice();
+    if ext_slice.len() != 4 {
+        return Err(PyValueError::new_err(
+            "extent must contain 4 numbers (x0, y0, x1, y1)",
+        ));
+    }
+    let extent_arr = [ext_slice[0], ext_slice[1], ext_slice[2], ext_slice[3]];
+    let params_buf = match proj_params {
+        Some(obj) if !obj.is_none() => Some(F64Buffer::extract(py, obj)?),
+        _ => None,
+    };
+    let params_slice = params_buf.as_ref().map_or(&[][..], |b| b.as_slice());
+    let proj = BuiltinProjection::from_name(name, params_slice).map_err(to_py_err)?;
+    Ok((proj, extent_arr))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_rasterize<'py, S: GeoGridSampler>(
     py: Python<'py>,
@@ -107,23 +134,7 @@ fn dispatch_rasterize<'py, S: GeoGridSampler>(
     let work_elems = width.saturating_mul(height);
 
     if let Some(name) = proj_name {
-        let ext_obj = extent.ok_or_else(|| {
-            PyValueError::new_err("extent=(x0, y0, x1, y1) is required with proj_name")
-        })?;
-        let ext_buf = F64Buffer::extract(py, ext_obj)?;
-        let ext_slice = ext_buf.as_slice();
-        if ext_slice.len() != 4 {
-            return Err(PyValueError::new_err(
-                "extent must contain 4 numbers (x0, y0, x1, y1)",
-            ));
-        }
-        let extent_arr = [ext_slice[0], ext_slice[1], ext_slice[2], ext_slice[3]];
-        let params_buf = match proj_params {
-            Some(obj) if !obj.is_none() => Some(F64Buffer::extract(py, obj)?),
-            _ => None,
-        };
-        let params_slice = params_buf.as_ref().map_or(&[][..], |b| b.as_slice());
-        let proj = BuiltinProjection::from_name(name, params_slice).map_err(to_py_err)?;
+        let (proj, extent_arr) = parse_extent_and_proj(py, name, extent, proj_params)?;
         let out = maybe_detach(py, work_elems, || {
             rasterize_projected(
                 &proj,
@@ -477,6 +488,19 @@ fn build_cell_edge_rgba<'py>(
     Ok(PyArray1::from_vec(py, rgba).reshape([h, w, 4])?.unbind())
 }
 
+/// Extract a contiguous `(M, 4)` `uint8` RGBA lookup table.
+pub(crate) fn extract_rgba_lut(lut: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    let lut_arr = lut
+        .extract::<numpy::PyReadonlyArray2<u8>>()
+        .map_err(|_| PyValueError::new_err("lut must be a 2D uint8 array of shape (M, 4)"))?;
+    if lut_arr.shape()[0] == 0 || lut_arr.shape()[1] != 4 {
+        return Err(PyValueError::new_err(
+            "lut must have non-empty shape (M, 4)",
+        ));
+    }
+    Ok(crate::readonly_array_to_contig_vec(&lut_arr))
+}
+
 #[pyfunction]
 #[pyo3(signature = (values, vmin, vmax, lut, alpha=None, parallel_min_pixels=None))]
 fn values_to_rgba<'py>(
@@ -507,13 +531,7 @@ fn values_to_rgba<'py>(
     if shape.len() != 2 {
         return Err(PyValueError::new_err("values must be a 2D array (H, W)"));
     }
-    let lut_arr = lut
-        .extract::<numpy::PyReadonlyArray2<u8>>()
-        .map_err(|_| PyValueError::new_err("lut must be a 2D uint8 array of shape (M, 4)"))?;
-    if lut_arr.shape()[1] != 4 {
-        return Err(PyValueError::new_err("lut must have shape (M, 4)"));
-    }
-    let lut_contig = crate::readonly_array_to_contig_vec(&lut_arr);
+    let lut_contig = extract_rgba_lut(lut)?;
     let vals_slice = val_buf.as_slice();
     let rgba = maybe_detach(py, vals_slice.len(), || {
         rs_values_to_rgba(vals_slice, vmin_f, vmax_f, &lut_contig, alpha_f, &cfg)
