@@ -1,0 +1,554 @@
+"""Tests for Pure-Rust force-directed label repulsion (skybornplot.repel_labels)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+from matplotlib.patches import Circle
+
+import skybornplot as splt
+from skybornplot._plot_rs import repel as _rs_repel
+
+matplotlib.use("Agg")
+
+
+def _cluster_dataset(n: int = 34, seed: int = 7) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    rng = np.random.default_rng(seed)
+    x = np.concatenate(
+        [
+            rng.normal(2.8, 0.35, n // 2),
+            rng.normal(3.9, 0.45, n - n // 2),
+        ]
+    )
+    y = 0.52 * x + rng.normal(0.0, 0.14, n)
+    labels = [f"CMIP6-{i:02d}" for i in range(n)]
+    return x, y, labels
+
+
+def _measure_rendered_bboxes_px(fig, texts: list) -> list:
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    return [t.get_window_extent(renderer=renderer) for t in texts]
+
+
+def test_repel_dense_cmip6_cluster_zero_overlaps_and_in_bounds() -> None:
+    x, y, labels = _cluster_dataset(n=34)
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    ax.scatter(x, y, s=18)
+    ax.set_xlim(1.5, 5.5)
+    ax.set_ylim(0.5, 2.8)
+
+    res = splt.repel_labels(
+        ax,
+        x,
+        y,
+        labels,
+        padding_pt=2.0,
+        point_padding_pt=4.0,
+        leader_min_dist_pt=6.0,
+        text_kwargs={"fontsize": 6.5},
+    )
+
+    assert res.overlaps == 0
+    assert res.point_overlaps == 0
+    assert len(res.texts) == len(labels)
+    assert res.leaders is not None
+
+    bboxes = _measure_rendered_bboxes_px(fig, res.texts)
+    ax_box = ax.get_window_extent(renderer=fig.canvas.get_renderer())
+    for i, bb in enumerate(bboxes):
+        assert bb.x0 >= ax_box.x0 - 1.5
+        assert bb.x1 <= ax_box.x1 + 1.5
+        assert bb.y0 >= ax_box.y0 - 1.5
+        assert bb.y1 <= ax_box.y1 + 1.5
+        for j in range(i + 1, len(bboxes)):
+            assert not bboxes[i].overlaps(bboxes[j])
+
+    # Every rendered text box must also stay clear of all anchor points.
+    pts_px = ax.transData.transform(np.column_stack([x, y]))
+    for bb in bboxes:
+        for px, py in pts_px:
+            inside = (bb.x0 <= px <= bb.x1) and (bb.y0 <= py <= bb.y1)
+            assert not inside
+
+
+def test_repel_inplace_texts_and_custom_alignment() -> None:
+    rng = np.random.default_rng(11)
+    x = rng.normal(0.0, 0.25, 16)
+    y = rng.normal(0.0, 0.25, 16)
+    fig, ax = plt.subplots(figsize=(5.5, 4.0), dpi=100)
+    ax.set_xlim(-1.5, 1.5)
+    ax.set_ylim(-1.5, 1.5)
+    ax.scatter(x, y, s=16)
+
+    texts = [
+        ax.text(xi, yi, f"M{i}", ha="left", va="bottom", fontsize=7.5)
+        for i, (xi, yi) in enumerate(zip(x, y))
+    ]
+    res = splt.repel_labels(ax, texts, padding_pt=2.0, point_padding_pt=4.0)
+
+    assert res.texts == texts
+    assert res.overlaps == 0
+    assert res.point_overlaps == 0
+
+    bboxes = _measure_rendered_bboxes_px(fig, res.texts)
+    ax_box = ax.get_window_extent(renderer=fig.canvas.get_renderer())
+    for i, bb in enumerate(bboxes):
+        assert bb.x0 >= ax_box.x0 - 1.5
+        assert bb.x1 <= ax_box.x1 + 1.5
+        assert bb.y0 >= ax_box.y0 - 1.5
+        assert bb.y1 <= ax_box.y1 + 1.5
+        for j in range(i + 1, len(bboxes)):
+            assert not bboxes[i].overlaps(bboxes[j])
+
+
+def test_repel_log_and_polar_axes() -> None:
+    # Log-scale axes
+    fig_log, ax_log = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    ax_log.set_xscale("log")
+    ax_log.set_yscale("log")
+    x_log = np.array([1.2, 1.25, 1.3, 1.35, 10.0, 10.5, 11.0, 12.0])
+    y_log = np.array([20.0, 21.0, 22.0, 23.0, 500.0, 510.0, 520.0, 530.0])
+    ax_log.scatter(x_log, y_log)
+    ax_log.set_xlim(0.8, 50.0)
+    ax_log.set_ylim(10.0, 1000.0)
+
+    res_log = splt.repel_labels(
+        x_log, y_log, [f"L{i}" for i in range(len(x_log))], ax=ax_log, text_kwargs={"fontsize": 7}
+    )
+    assert res_log.overlaps == 0
+    assert res_log.point_overlaps == 0
+    assert res_log.leaders is not None
+    assert res_log.leaders.get_transform() is ax_log.transAxes
+    bboxes_log = _measure_rendered_bboxes_px(fig_log, res_log.texts)
+    for i in range(len(bboxes_log)):
+        for j in range(i + 1, len(bboxes_log)):
+            assert not bboxes_log[i].overlaps(bboxes_log[j])
+
+    # Polar axes
+    fig_pol, ax_pol = plt.subplots(
+        figsize=(4.8, 4.8), dpi=100, subplot_kw={"projection": "polar"}
+    )
+    theta = np.linspace(0.2, 1.1, 10)
+    radii = np.linspace(0.45, 0.55, 10)
+    ax_pol.scatter(theta, radii)
+    ax_pol.set_ylim(0.0, 1.0)
+    res_pol = splt.repel_labels(
+        ax_pol, theta, radii, [f"P{i}" for i in range(len(theta))], text_kwargs={"fontsize": 7}
+    )
+    assert res_pol.overlaps == 0
+    assert res_pol.point_overlaps == 0
+    assert res_pol.leaders is not None
+    assert res_pol.leaders.get_transform() is ax_pol.transAxes
+    bboxes_pol = _measure_rendered_bboxes_px(fig_pol, res_pol.texts)
+    for i in range(len(bboxes_pol)):
+        for j in range(i + 1, len(bboxes_pol)):
+            assert not bboxes_pol[i].overlaps(bboxes_pol[j])
+
+
+@pytest.mark.parametrize("proj_name", ["PlateCarree", "Robinson", "Orthographic", "LambertConformal"])
+def test_repel_cartopy_geoaxes(proj_name: str) -> None:
+    ccrs = pytest.importorskip("cartopy.crs")
+    if proj_name == "PlateCarree":
+        proj = ccrs.PlateCarree()
+    elif proj_name == "Robinson":
+        proj = ccrs.Robinson()
+    elif proj_name == "Orthographic":
+        proj = ccrs.Orthographic(central_longitude=110.0, central_latitude=30.0)
+    else:
+        proj = ccrs.LambertConformal(central_longitude=110.0, central_latitude=35.0)
+
+    fig = plt.figure(figsize=(6.0, 4.5), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=proj)
+    if proj_name in {"PlateCarree", "LambertConformal"}:
+        ax.set_extent([95.0, 130.0, 18.0, 45.0], crs=ccrs.PlateCarree())
+    else:
+        ax.set_global()
+
+    lons = np.array([114.0, 115.0, 116.4, 117.2, 121.5, 113.3, 104.1, 108.9, 118.8, -60.0])
+    lats = np.array([30.5, 31.2, 39.9, 39.1, 31.2, 23.1, 30.6, 34.3, 32.1, -15.0])
+    labels = ["WH", "HB", "BJ", "TJ", "SH", "GZ", "CD", "XA", "NJ", "SA"]
+    # For non-global projections, include a far-side/non-visible station on Orthographic
+    # to confirm clean omission without crashing.
+    ax.scatter(lons, lats, s=16, transform=ccrs.PlateCarree())
+
+    res = splt.repel_labels(
+        ax,
+        lons,
+        lats,
+        labels,
+        transform=ccrs.PlateCarree(),
+        padding_pt=1.5,
+        point_padding_pt=3.0,
+        text_kwargs={"fontsize": 6.5},
+    )
+    assert res.overlaps == 0
+    assert res.point_overlaps == 0
+    if proj_name == "Orthographic":
+        # South America (-60, -15) is on the far side of (110E, 30N) Orthographic globe.
+        assert not res.texts[-1].get_visible()
+        assert np.isnan(res.positions[-1, 0])
+        res.set_visible(False)
+        assert not any(t.get_visible() for t in res.texts)
+        res.set_visible(True)
+        assert res.texts[0].get_visible()
+        assert not res.texts[-1].get_visible()
+
+
+def test_repel_edge_cases_nan_empty_single_max_iter_avoid_xy_and_validation() -> None:
+    fig, ax = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    ax.set_xlim(0.0, 10.0)
+    ax.set_ylim(0.0, 10.0)
+
+    # Empty input
+    empty = splt.repel_labels(ax, [], [], [])
+    assert empty.texts == []
+    assert empty.overlaps == 0
+    assert empty.positions.shape == (0, 2)
+
+    # Single label without obstacles stays cleanly at its anchor
+    single = splt.repel_labels(ax, [5.0], [5.0], ["Solo"], avoid_points=False)
+    assert single.overlaps == 0
+    assert len(single.texts) == 1
+    assert np.allclose(single.texts[0].get_position(), [5.0, 5.0], atol=1e-2)
+    single.remove()
+
+    # NaN coordinates are hidden cleanly while valid ones are solved
+    mixed = splt.repel_labels(
+        ax,
+        [3.0, np.nan, 3.05, np.inf],
+        [4.0, 5.0, 4.02, 5.0],
+        ["A", "NaN_X", "B", "Inf_X"],
+        avoid_xy=(np.array([3.02, np.nan]), np.array([4.01, 2.0])),
+    )
+    assert mixed.texts[0].get_visible()
+    assert not mixed.texts[1].get_visible()
+    assert mixed.texts[2].get_visible()
+    assert not mixed.texts[3].get_visible()
+    assert mixed.overlaps == 0
+    mixed.remove()
+
+    # max_iter=0 keeps overlapping boxes at anchor
+    no_iter = splt.repel_labels(
+        ax,
+        [5.0, 5.01],
+        [5.0, 5.0],
+        ["LongLabelA", "LongLabelB"],
+        max_iter=0,
+    )
+    assert no_iter.iterations == 0
+    assert no_iter.overlaps >= 1
+    no_iter.remove()
+
+    # Validation checks
+    with pytest.raises(ValueError, match="matching 1D lengths"):
+        splt.repel_labels(ax, [1.0, 2.0], [1.0], ["a", "b"])
+    with pytest.raises(ValueError, match="matching 1D lengths"):
+        splt.repel_labels(ax, [[1.0, 2.0], [3.0, 4.0]], [1.0, 2.0, 3.0, 4.0], ["a", "b", "c", "d"])
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        splt.repel_labels(ax, [1.0], [1.0], ["a"], padding_pt=-1.0)
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        splt.repel_labels(ax, [1.0], [1.0], ["a"], padding_pt=True)
+    with pytest.raises(ValueError, match="numeric, not bool"):
+        _rs_repel.solve_repel_labels(
+            np.array([[100.0, 100.0]]),
+            np.array([[20.0, 10.0]]),
+            0.0,
+            0.0,
+            400.0,
+            400.0,
+            max_iter=True,
+        )
+    with pytest.raises(TypeError, match="Unsupported solver keyword argument"):
+        splt.repel_labels(ax, [1.0], [1.0], ["a"], unknown_solver_opt=123)
+
+    # Zero force_repel, zero force_pull, fallback_rings=0, and avoid_xy 2-tuple of pairs
+    edge_cfg = splt.repel_labels(
+        ax,
+        [2.0, 2.01],
+        [2.0, 2.0],
+        ["E0", "E1"],
+        avoid_xy=((2.05, 2.05), (8.0, 8.0)),
+        force_repel=0.0,
+        force_pull=0.0,
+        fallback_rings=0,
+        leader_lines=False,
+    )
+    assert edge_cfg.leaders is None
+    patch = Circle((2.0, 2.0), radius=1.0, transform=ax.transData)
+    edge_cfg.set_clip_path(patch)
+    edge_cfg.set_zorder(7.0)
+    edge_cfg.set_visible(False)
+    edge_cfg.set_visible(True)
+    edge_cfg.remove()
+
+
+def test_repel_bbox_patch_multiline_rotation_and_leader_zorder() -> None:
+    x = np.array([2.5, 2.55, 2.6, 2.52, 2.58, 2.63])
+    y = np.array([2.5, 2.52, 2.48, 2.56, 2.54, 2.51])
+    labels = ["Line1\nLine2", "B-box", "Rot", "D", "E", "F"]
+    fig, ax = plt.subplots(figsize=(5.5, 4.5), dpi=100)
+    ax.set_xlim(1.0, 4.0)
+    ax.set_ylim(1.0, 4.0)
+    ax.scatter(x, y, s=18)
+
+    res = splt.repel_labels(
+        ax,
+        x,
+        y,
+        labels,
+        padding_pt=3.0,
+        point_padding_pt=5.0,
+        leader_kwargs={"zorder": 1.0},
+        text_kwargs={
+            "fontsize": 7.0,
+            "rotation": 12.0,
+            "bbox": {"boxstyle": "round,pad=0.4", "fc": "white", "ec": "0.3"},
+        },
+    )
+    assert res.overlaps == 0
+    assert res.point_overlaps == 0
+    assert res.leaders is not None and res._refresh_hook is not None
+    assert res._refresh_hook.get_zorder() < res.leaders.get_zorder()
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    patch_boxes = []
+    for t in res.texts:
+        bp = t.get_bbox_patch()
+        assert bp is not None
+        patch_boxes.append(bp.get_window_extent(renderer=renderer))
+    for i in range(len(patch_boxes)):
+        for j in range(i + 1, len(patch_boxes)):
+            assert not patch_boxes[i].overlaps(patch_boxes[j])
+
+    # Zoom update keeps refresh hook strictly ordered before custom low-zorder leaders.
+    ax.set_xlim(1.8, 3.2)
+    fig.canvas.draw()
+    assert res.overlaps == 0
+
+
+def test_repel_determinism_seeds_and_leader_lines() -> None:
+    x = np.full(8, 5.0)
+    y = np.full(8, 5.0)
+    labels = [f"S{i}" for i in range(8)]
+
+    fig1, ax1 = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    ax1.set_xlim(0, 10)
+    ax1.set_ylim(0, 10)
+    r0_a = splt.repel_labels(ax1, x, y, labels, seed=0, leader_lines=False)
+    assert r0_a.leaders is None
+
+    fig2, ax2 = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    ax2.set_xlim(0, 10)
+    ax2.set_ylim(0, 10)
+    r0_b = splt.repel_labels(
+        ax2,
+        x,
+        y,
+        labels,
+        seed=0,
+        leader_lines=True,
+        leader_min_dist_pt=4.0,
+        leader_kwargs={"color": "crimson", "linewidth": 1.25},
+    )
+    assert np.array_equal(r0_a.positions, r0_b.positions)
+    assert r0_b.leaders is not None
+    assert len(r0_b.leaders.get_segments()) > 0
+    assert np.allclose(r0_b.leaders.get_linewidth(), 1.25)
+
+    fig3, ax3 = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    ax3.set_xlim(0, 10)
+    ax3.set_ylim(0, 10)
+    r42 = splt.repel_labels(ax3, x, y, labels, seed=42)
+    assert not np.allclose(r0_a.positions, r42.positions)
+
+    # seed=None produces valid non-overlapping output too
+    fig4, ax4 = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    ax4.set_xlim(0, 10)
+    ax4.set_ylim(0, 10)
+    r_none = splt.repel_labels(ax4, x, y, labels, seed=None)
+    assert r_none.overlaps == 0
+
+
+def test_repel_leader_endpoints_clip_to_box_border() -> None:
+    anchors = np.array([[100.0, 100.0], [200.0, 200.0]], dtype=np.float64)
+    sizes = np.array([[40.0, 20.0], [40.0, 20.0]], dtype=np.float64)
+    # Place boxes cleanly separated via max_iter=0 check on direct kernel with well-spaced anchors:
+    pos, segs, indices, overlaps, _, _ = _rs_repel.solve_repel_labels(
+        anchors,
+        sizes,
+        0.0,
+        0.0,
+        400.0,
+        400.0,
+        obstacles=anchors,
+        padding_px=2.0,
+        point_padding_px=6.0,
+        leader_min_dist_px=4.0,
+        leader_inset_px=1.0,
+    )
+    assert overlaps == 0
+    assert len(segs) == len(indices)
+    for k, seg in enumerate(segs):
+        idx = int(indices[k])
+        ax_pt, ay_pt = anchors[idx]
+        ex_pt, ey_pt = seg[1]
+        cx, cy = pos[idx]
+        hw = 0.5 * sizes[idx, 0] - 1.0
+        hh = 0.5 * sizes[idx, 1] - 1.0
+        # Segment start matches anchor and segment end lies on/inside the inset box rectangle.
+        assert np.allclose(seg[0], [ax_pt, ay_pt], atol=1e-9)
+        assert (cx - hw - 1e-6) <= ex_pt <= (cx + hw + 1e-6)
+        assert (cy - hh - 1e-6) <= ey_pt <= (cy + hh + 1e-6)
+        assert np.hypot(ex_pt - ax_pt, ey_pt - ay_pt) >= 4.0 - 1e-6
+
+
+def test_repel_broadphase_vs_pairwise_parity() -> None:
+    rng = np.random.default_rng(123)
+    n = 60
+    anchors = np.column_stack(
+        [
+            rng.uniform(80.0, 520.0, n),
+            rng.uniform(60.0, 380.0, n),
+        ]
+    )
+    sizes = np.column_stack(
+        [
+            rng.uniform(28.0, 52.0, n),
+            np.full(n, 13.0),
+        ]
+    )
+    _, _, _, ov_bp, pov_bp, _ = _rs_repel.solve_repel_labels(
+        anchors,
+        sizes,
+        20.0,
+        20.0,
+        580.0,
+        420.0,
+        obstacles=anchors,
+        padding_px=2.0,
+        point_padding_px=3.0,
+        broadphase_threshold=4,
+    )
+    _, _, _, ov_pw, pov_pw, _ = _rs_repel.solve_repel_labels(
+        anchors,
+        sizes,
+        20.0,
+        20.0,
+        580.0,
+        420.0,
+        obstacles=anchors,
+        padding_px=2.0,
+        point_padding_px=3.0,
+        broadphase_threshold=1000,
+    )
+    assert ov_bp == 0 and ov_pw == 0
+    assert pov_bp == 0 and pov_pw == 0
+
+
+def test_repel_dynamic_refresh_spy_and_lifecycle_clip_path() -> None:
+    x, y, labels = _cluster_dataset(n=20)
+    fig, ax = plt.subplots(figsize=(5.5, 4.0), dpi=100)
+    ax.set_xlim(1.5, 5.5)
+    ax.set_ylim(0.5, 2.8)
+    ax.scatter(x, y, s=14)
+
+    res = splt.repel_labels(ax, x, y, labels, text_kwargs={"fontsize": 6.5})
+    assert res._geometry is not None
+
+    call_count = 0
+    orig_rebuild = res._geometry.rebuild
+
+    def spy_rebuild(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return orig_rebuild(*args, **kwargs)
+
+    res._geometry.rebuild = spy_rebuild
+
+    # Initial draw with unchanged view must trigger zero rebuilds.
+    fig.canvas.draw()
+    assert call_count == 0
+
+    # Zooming axes must trigger exactly one rebuild on draw (no recursion).
+    pos_before = res.positions.copy()
+    ax.set_xlim(2.2, 4.2)
+    fig.canvas.draw()
+    assert call_count == 1
+    assert not np.allclose(res.positions, pos_before)
+
+    # Another draw with unchanged zoomed view must stay at count == 1.
+    fig.canvas.draw()
+    assert call_count == 1
+
+    # Figure resize must trigger exactly one additional rebuild.
+    fig.set_size_inches(7.0, 5.0)
+    fig.canvas.draw()
+    assert call_count == 2
+    assert res.overlaps == 0
+
+    # Clip path and visibility/zorder propagation
+    patch = Circle((3.2, 1.7), radius=0.8, transform=ax.transData)
+    res.set_clip_path(patch)
+    for t in res.texts:
+        assert t.get_clip_on()
+        assert t.get_clip_path() is not None
+    assert res.leaders is not None
+    assert res.leaders.get_clip_path() is not None
+
+    res.set_zorder(12.0)
+    assert res.texts[0].get_zorder() == 12.0
+    assert res.leaders.get_zorder() == 11.5
+
+    res.set_visible(False)
+    assert not res.texts[0].get_visible()
+    assert not res.leaders.get_visible()
+
+    # Removal cleans all texts, leaders, and refresh hook
+    hook = res._refresh_hook
+    res.remove()
+    assert hook not in ax.artists
+    assert res.leaders not in ax.collections
+    for t in res.texts:
+        assert t not in ax.texts
+
+    # Verify _PlotSetBase.set_clip_path works uniformly on StreamlinePlotSet as well.
+    gx = np.linspace(0.0, 4.0, 12)
+    gy = np.linspace(0.0, 4.0, 12)
+    uu = np.ones((12, 12))
+    vv = np.zeros((12, 12))
+    s_res = splt.streamline(ax, gx, gy, uu, vv, arrowstyle="-|>")
+    s_res.set_clip_path(patch)
+    assert s_res.lines.get_clip_path() is not None
+    assert s_res.arrows[0].get_clip_path() is not None
+    s_res.remove()
+
+
+def test_top_level_import_stays_lazy_for_repel_labels() -> None:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import sys, skybornplot; "
+                "assert 'repel_labels' in skybornplot.__all__; "
+                "loaded = [m for m in ('numpy', 'matplotlib', 'cartopy', 'xarray', 'scipy') if m in sys.modules]; "
+                "assert not loaded, f'eagerly imported: {loaded}'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout

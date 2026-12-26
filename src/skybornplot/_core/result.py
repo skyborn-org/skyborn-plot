@@ -1,7 +1,8 @@
-"""Result containers for Skyborn vector and streamline plotting."""
+"""Result containers for Skyborn vector, streamline, and text plotting."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -11,12 +12,58 @@ from .vector_engine import _curve_length_from_magnitude
 _UNSET = object()
 
 
-class _VectorPlotSetBase:
+class _PlotSetBase:
+    """Shared lifecycle, visibility, zorder, and clip-path management across plot containers."""
+
+    def _iter_artists(self) -> Iterable[Any]:
+        return ()
+
+    def _iter_removable_artists(self) -> Iterable[Any]:
+        return self._iter_artists()
+
+    def remove(self) -> None:
+        """Remove all managed Matplotlib artists from the host axes."""
+        for artist in self._iter_removable_artists():
+            if artist is not None and hasattr(artist, "remove"):
+                try:
+                    artist.remove()
+                except (ValueError, NotImplementedError):
+                    pass
+
+    def set_clip_path(self, path: Any, transform: Any = None) -> None:
+        """Apply a clip path (e.g. ``regionmaskx`` region patch) to all managed artists."""
+        for artist in self._iter_artists():
+            if artist is not None and hasattr(artist, "set_clip_path"):
+                if path is not None and hasattr(artist, "set_clip_on"):
+                    artist.set_clip_on(True)
+                artist.set_clip_path(path, transform)
+
+    def set_visible(self, visible: bool) -> None:
+        """Set visibility for all managed artists."""
+        flag = bool(visible)
+        for artist in self._iter_artists():
+            if artist is not None and hasattr(artist, "set_visible"):
+                artist.set_visible(flag)
+
+    def set_zorder(self, level: float) -> None:
+        """Set z-order for all managed artists."""
+        z_val = float(level)
+        for artist in self._iter_artists():
+            if artist is not None and hasattr(artist, "set_zorder"):
+                artist.set_zorder(z_val)
+
+
+class _VectorPlotSetBase(_PlotSetBase):
     """Shared lifecycle and cleanup methods for Skyborn vector/streamline plot sets."""
 
     lines: Any
     arrows: tuple[Any, ...]
     zero_field_text: Any
+
+    def _iter_artists(self) -> Iterable[Any]:
+        yield self.lines
+        yield from self.arrows
+        yield self.zero_field_text
 
     @staticmethod
     def _resolve_max_magnitude(magnitude: Any, max_magnitude: Any) -> float | None:
@@ -27,25 +74,6 @@ class _VectorPlotSetBase:
                 else None
             )
         return None if max_magnitude is None else float(max_magnitude)
-
-    def remove(self) -> None:
-        """Remove the line collection, any arrow artists, and zero-field text."""
-        if self.lines is not None and hasattr(self.lines, "remove"):
-            try:
-                self.lines.remove()
-            except (ValueError, NotImplementedError):
-                pass
-        for artist in self.arrows:
-            if artist is not None and hasattr(artist, "remove"):
-                try:
-                    artist.remove()
-                except (ValueError, NotImplementedError):
-                    pass
-        if self.zero_field_text is not None and hasattr(self.zero_field_text, "remove"):
-            try:
-                self.zero_field_text.remove()
-            except (ValueError, NotImplementedError):
-                pass
 
 
 class CurlyVectorPlotSet(_VectorPlotSetBase):
@@ -203,3 +231,74 @@ class StreamlinePlotSet(_VectorPlotSetBase):
         self.min_magnitude = None if min_magnitude is None else float(min_magnitude)
         self.zero_field_text = zero_field_text
         self.max_magnitude = self._resolve_max_magnitude(magnitude, max_magnitude)
+
+
+class RepelLabelSet(_PlotSetBase):
+    """Container returned by :func:`skybornplot.repel_labels`."""
+
+    def __init__(
+        self,
+        axes: Any,
+        texts: Iterable[Any],
+        leaders: Any,
+        overlaps: int,
+        point_overlaps: int,
+        iterations: int,
+        positions: np.ndarray,
+        *,
+        active_mask: Iterable[bool] | None = None,
+        refresh_hook: Any = None,
+        geometry: Any = None,
+    ) -> None:
+        self.axes = axes
+        self.texts = list(texts)
+        self.leaders = leaders
+        self.overlaps = int(overlaps)
+        self.point_overlaps = int(point_overlaps)
+        self.iterations = int(iterations)
+        self.positions = np.asarray(positions, dtype=np.float64)
+        self._active_mask = (
+            [bool(flag) for flag in active_mask]
+            if active_mask is not None
+            else [True] * len(self.texts)
+        )
+        self._refresh_hook = refresh_hook
+        self._geometry = geometry
+
+    def _iter_artists(self) -> Iterable[Any]:
+        yield from self.texts
+        yield self.leaders
+
+    def _iter_removable_artists(self) -> Iterable[Any]:
+        yield from self._iter_artists()
+        yield self._refresh_hook
+
+    def set_visible(self, visible: bool) -> None:
+        """Set visibility for active labels, leaders, and the dynamic refresh hook."""
+        flag = bool(visible)
+        for idx, text in enumerate(self.texts):
+            if text is not None and hasattr(text, "set_visible"):
+                is_active = (
+                    self._active_mask[idx] if idx < len(self._active_mask) else True
+                )
+                text.set_visible(flag and bool(is_active))
+        if self.leaders is not None and hasattr(self.leaders, "set_visible"):
+            self.leaders.set_visible(flag)
+        if self._refresh_hook is not None:
+            self._refresh_hook.set_visible(flag)
+
+    def set_zorder(self, level: float) -> None:
+        """Set label z-order while keeping leader lines and refresh hook layered below."""
+        z_val = float(level)
+        for text in self.texts:
+            if text is not None and hasattr(text, "set_zorder"):
+                text.set_zorder(z_val)
+        if self.leaders is not None and hasattr(self.leaders, "set_zorder"):
+            self.leaders.set_zorder(z_val - 0.5)
+        if self._refresh_hook is not None:
+            self._refresh_hook.set_zorder(z_val - 1.0)
+
+    def refresh(self, renderer: Any = None) -> None:
+        """Re-solve label positions if axes bounds, limits, or DPI have changed."""
+        if self._geometry is not None:
+            self._geometry.refresh(renderer=renderer)

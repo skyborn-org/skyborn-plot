@@ -1,9 +1,8 @@
 //! NCL-faithful streamline integrator, spatial-hash crossover checking,
 //! periodic post-crossover arrowhead placement, and arrowhead geometry builders.
 
-use crate::ncl_curly::spatial_hash::{
-    clamp_f64_to_i64, normalize_viewport_dims, SpatialBuckets, EMPTY,
-};
+use crate::common::spatial_hash::{clamp_f64_to_i64, SpatialBuckets, EMPTY, NEIGHBOR_OFFSETS};
+use crate::ncl_curly::spatial_hash::normalize_viewport_dims;
 use crate::ncl_curly::{fast_hypot, thin_display_candidates};
 
 use super::grid::RectilinearDisplayGrid;
@@ -15,17 +14,6 @@ use super::{
 const MIN_STEP_EPS: f64 = 1e-6;
 const MIN_CURVE_LEN_PX: f64 = 1e-4;
 const TANGENT_EPS: f64 = 1e-12;
-const NEIGHBOR_OFFSETS: [(i64, i64); 9] = [
-    (0, 0),
-    (-1, 0),
-    (1, 0),
-    (0, -1),
-    (0, 1),
-    (-1, -1),
-    (1, -1),
-    (-1, 1),
-    (1, 1),
-];
 
 #[derive(Clone, Copy)]
 struct PointState {

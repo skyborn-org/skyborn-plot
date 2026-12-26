@@ -4,6 +4,7 @@ mod contour_arrows_py;
 mod contour_py;
 mod nclcurly_py;
 mod nclstream_py;
+mod repel_py;
 
 use numpy::{
     ndarray::Dimension, Element, PyArray1, PyReadonlyArray, PyReadonlyArrayDyn, PyUntypedArray,
@@ -394,10 +395,17 @@ fn _plot_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     nclstream_py::register(m)?;
     contour_arrows_py::register(m)?;
     contour_py::register(m)?;
+    repel_py::register(m)?;
 
     // Register submodules in `sys.modules` so `from skybornplot._plot_rs.<sub> import ...` works.
     let modules = m.py().import("sys")?.getattr("modules")?;
-    for name in ["nclcurly", "nclstream", "contour_arrows", "contour"] {
+    for name in [
+        "nclcurly",
+        "nclstream",
+        "contour_arrows",
+        "contour",
+        "repel",
+    ] {
         let sub = m.getattr(name)?;
         modules.set_item(format!("skybornplot._plot_rs.{name}"), sub)?;
     }

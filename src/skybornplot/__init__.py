@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     )
     from .scatter import scatter
     from .streamline import StreamlinePlotSet, streamline
+    from .text import RepelLabelSet, repel_labels
     from .vector import curly_vector, curly_vector_key
 
 try:
@@ -37,6 +38,7 @@ except PackageNotFoundError:  # pragma: no cover
 
 __all__ = [
     "GradientFillBetween",
+    "RepelLabelSet",
     "StreamlinePlotSet",
     "__version__",
     "add_centered_axes",
@@ -47,6 +49,7 @@ __all__ = [
     "curly_vector",
     "curly_vector_key",
     "gradient_fill_between",
+    "repel_labels",
     "scatter",
     "shadow_contourf",
     "streamline",
@@ -54,6 +57,7 @@ __all__ = [
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "GradientFillBetween": (".plotting", "GradientFillBetween"),
+    "RepelLabelSet": (".text", "RepelLabelSet"),
     "StreamlinePlotSet": (".streamline", "StreamlinePlotSet"),
     "add_equal_axes": (".plotting", "add_equal_axes"),
     "add_centered_axes": (".plotting", "add_centered_axes"),
@@ -63,6 +67,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "curly_vector": (".vector", "curly_vector"),
     "curly_vector_key": (".vector", "curly_vector_key"),
     "gradient_fill_between": (".plotting", "gradient_fill_between"),
+    "repel_labels": (".text", "repel_labels"),
     "scatter": (".scatter", "scatter"),
     "shadow_contourf": (".contour", "shadow_contourf"),
     "streamline": (".streamline", "streamline"),

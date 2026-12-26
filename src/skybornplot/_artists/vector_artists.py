@@ -5,12 +5,16 @@ from __future__ import annotations
 from contextlib import suppress
 
 import matplotlib as mpl
-import matplotlib.collections as mcollections
 import matplotlib.colors as mcolors
 import numpy as np
-from matplotlib.artist import allow_rasterization
 
 from .._shared.coords import _coerce_matching_plot_field
+from .dynamic import (
+    _DynamicGeometry as _DynamicGeometry,
+    _DynamicGeometryOnDraw as _DynamicGeometryOnDraw,
+    _DynamicLineCollection,
+    _DynamicPolyCollection,
+)
 
 
 def _pack_display_curves(display_curves):
@@ -629,56 +633,6 @@ def _assemble_filled_head_artists(
         polygon_edgecolors,
         polygon_linewidths,
     )
-
-
-class _DynamicGeometry:
-    """Rebuild existing artists when a draw changes their display transform or size."""
-
-    def __init__(self, result, transform, rebuild) -> None:
-        self.result = result
-        self.transform = transform
-        self.rebuild = rebuild
-        self.view = self._view()
-
-    def _view(self):
-        axes = self.result.axes
-        dpi = (
-            float(axes.figure.dpi)
-            if getattr(axes, "figure", None) is not None
-            else 0.0
-        )
-        return (
-            tuple(axes.bbox.bounds),
-            tuple(axes.viewLim.bounds),
-            tuple(self.transform.get_affine().get_matrix().flat),
-            axes.get_xscale(),
-            axes.get_yscale(),
-            dpi,
-        )
-
-    def refresh(self) -> None:
-        view = self._view()
-        if view != self.view:
-            self.view = view
-            self.rebuild(existing_result=self.result)
-
-
-class _DynamicGeometryOnDraw:
-    geometry = None
-
-    @allow_rasterization
-    def draw(self, renderer) -> None:
-        if self.geometry is not None:
-            self.geometry.refresh()
-        super().draw(renderer)
-
-
-class _DynamicLineCollection(_DynamicGeometryOnDraw, mcollections.LineCollection):
-    pass
-
-
-class _DynamicPolyCollection(_DynamicGeometryOnDraw, mcollections.PolyCollection):
-    pass
 
 
 def _resolve_cmap(cmap, *, allow_none=False):
