@@ -18,10 +18,12 @@ if TYPE_CHECKING:
     from .contour import arrow_contour, arrow_contour_clabel, shadow_contourf
     from .plotting import (
         GradientFillBetween,
+        SplitVerticalAxes,
         add_centered_axes,
         add_equal_axes,
         createFigure,
         gradient_fill_between,
+        split_vertical_axes,
     )
     from .scatter import scatter
     from .streamline import StreamlinePlotSet, streamline
@@ -38,6 +40,7 @@ except PackageNotFoundError:  # pragma: no cover
 __all__ = [
     "GradientFillBetween",
     "StreamlinePlotSet",
+    "SplitVerticalAxes",
     "__version__",
     "add_centered_axes",
     "add_equal_axes",
@@ -50,11 +53,14 @@ __all__ = [
     "scatter",
     "shadow_contourf",
     "streamline",
+    "split_vertical_axes",
 ]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "GradientFillBetween": (".plotting", "GradientFillBetween"),
     "StreamlinePlotSet": (".streamline", "StreamlinePlotSet"),
+    "SplitVerticalAxes": (".plotting", "SplitVerticalAxes"),
+    "split_vertical_axes": (".plotting", "split_vertical_axes"),
     "add_equal_axes": (".plotting", "add_equal_axes"),
     "add_centered_axes": (".plotting", "add_centered_axes"),
     "arrow_contour": (".contour", "arrow_contour"),
