@@ -811,3 +811,26 @@ class TestScatterWrapper:
 
         mock_array_scatter.assert_not_called()
         plt.close(fig)
+
+    def test_scatter_rejects_bool_numeric_controls(self):
+        fig, ax = plt.subplots(figsize=(4, 3))
+        x = np.linspace(0.0, 1.0, 4)
+        y = np.linspace(0.0, 1.0, 4)
+        try:
+            with pytest.raises(ValueError, match="bool"):
+                public_scatter(ax, x, y, density=True)
+            with pytest.raises(ValueError, match="bool"):
+                public_scatter(ax, x, y, density=[True, False])  # type: ignore[list-item]
+            with pytest.raises(ValueError, match="bool"):
+                public_scatter(ax, x, y, distance=True)  # type: ignore[arg-type]
+            with pytest.raises(ValueError, match="finite real number"):
+                public_scatter(
+                    ax,
+                    x,
+                    y,
+                    where=np.ones((4, 4), dtype=bool),
+                    placement="pattern",
+                    angle=np.bool_(True),  # type: ignore[arg-type]
+                )
+        finally:
+            plt.close(fig)

@@ -414,6 +414,20 @@ def test_explicit_arrayless_mappable_and_seam_style_cleanup():
     assert plt.get_fignums() == before
 
 
+def test_lic_plot_cyclic_wrap_extent_and_unshared():
+    lon = np.linspace(0.0, 355.0, 72)
+    y = np.array([1000.0, 500.0, 200.0, 100.0, 50.0, 10.0])
+    u = np.ones((y.size, lon.size))
+    v = np.zeros_like(u)
+
+    for share_x in (True, False):
+        sv = split_vertical_axes(share_x=share_x)
+        sv.lic_plot(lon, y, u, v, cyclic=True, resolution=(48, 32), dynamic=False)
+        assert sv.upper.get_xlim() == pytest.approx((0.0, 360.0))
+        assert sv.lower.get_xlim() == pytest.approx((0.0, 360.0))
+        plt.close(sv.figure)
+
+
 def test_cold_import_remains_lazy():
     code = (
         "import sys, skybornplot; "

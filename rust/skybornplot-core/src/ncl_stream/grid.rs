@@ -1005,14 +1005,19 @@ fn is_horizontal_rectilinear_seam_edge(
     let right_cell = if is_wrap_edge {
         (nx >= 2).then_some(0)
     } else {
-        (ix + 1 < nx - 1).then_some(ix + 1)
+        (ix + 1 < cell_nx).then_some(ix + 1)
     };
     if let Some(next_cell) = right_cell {
         has_possible_adj = true;
+        let next_i1 = if has_open_wrap_cell && next_cell + 1 == cell_nx {
+            row_base
+        } else {
+            row_base + next_cell + 1
+        };
         update_adj_normalized_edge_stats(
             display_grid,
             row_base + next_cell,
-            row_base + next_cell + 1,
+            next_i1,
             dx_steps[next_cell],
             dx,
             dy,

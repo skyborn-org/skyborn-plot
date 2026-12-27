@@ -12,26 +12,9 @@ use skybornplot_core::ncl_stream::InterpolationMode;
 use crate::raster_py::{extract_rgba_lut, parse_extent_and_proj};
 use crate::{
     extract_f64_no_bool, extract_opt_f64_no_bool, maybe_detach, parse_opt_nonneg_usize,
-    parse_opt_positive_usize, parse_positive_usize, reject_bool, F64Buffer,
+    parse_opt_positive_usize, parse_positive_usize, reject_bool, require_1d, require_2d_shape,
+    F64Buffer,
 };
-
-fn require_1d(buf: &F64Buffer<'_>, name: &str) -> PyResult<usize> {
-    if buf.shape().len() != 1 {
-        return Err(PyValueError::new_err(format!("{name} must be a 1D array")));
-    }
-    Ok(buf.shape()[0])
-}
-
-fn require_2d_shape(buf: &F64Buffer<'_>, expected: [usize; 2], name: &str) -> PyResult<()> {
-    let sh = buf.shape();
-    if sh.len() != 2 || sh[0] != expected[0] || sh[1] != expected[1] {
-        return Err(PyValueError::new_err(format!(
-            "{name} must have shape ({}, {})",
-            expected[0], expected[1]
-        )));
-    }
-    Ok(())
-}
 
 type LicReturn = (Py<PyArray2<f64>>, Py<PyArray2<f64>>);
 

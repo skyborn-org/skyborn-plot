@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .._shared.style import _is_bool_like
 from ..nclcurly_core import (
     compute_display_cell_valid as _compute_display_cell_valid_native,
 )
@@ -28,12 +29,21 @@ def _map_ncl_display_points_to_viewport(display_points, viewport, *, isotropic=F
 
 def _resolve_ncl_min_distance_fraction(density, min_distance, ncl_preset=None):
     if min_distance is not None:
+        if _is_bool_like(min_distance):
+            raise ValueError("min_distance must be numeric, not bool")
         return max(float(min_distance), 1e-6)
 
+    if _is_bool_like(density):
+        raise ValueError("density must be numeric, not bool")
     if np.isscalar(density):
         density_scalar = max(float(density), 0.1)
     else:
-        density_xy = np.broadcast_to(np.asarray(density, dtype=float), 2).astype(float)
+        density_raw = np.asarray(density)
+        if np.issubdtype(density_raw.dtype, np.bool_):
+            raise ValueError("density must be numeric, not bool")
+        density_xy = np.broadcast_to(np.asarray(density_raw, dtype=float), 2).astype(
+            float
+        )
         density_scalar = float(np.mean(np.maximum(density_xy, 0.1)))
 
     spacing_frac = 0.9 / (30.0 * density_scalar)

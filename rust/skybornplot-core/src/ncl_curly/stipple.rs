@@ -5,8 +5,8 @@ use std::f64::consts::TAU;
 use rayon::prelude::*;
 
 use super::spatial_hash::{
-    clamp_f64_to_i64, normalize_viewport_dims, splitmix64, splitmix64_f64, viewport_inv_scales,
-    EMPTY, MAX_FLAT_GRID_SIDE, SQRT_3_OVER_2,
+    clamp_f64_to_i64, normalize_viewport_dims, splitmix64, splitmix64_f64,
+    validate_viewport_bounds, viewport_inv_scales, EMPTY, MAX_FLAT_GRID_SIDE, SQRT_3_OVER_2,
 };
 use super::thinning::DEFAULT_THIN_SEED;
 use super::{CellCandidatesResult, NclCurlyError};
@@ -1127,14 +1127,10 @@ pub fn generate_pattern_candidates(
         ));
     }
     config.validate()?;
+    validate_viewport_bounds(viewport_x0, viewport_y0, viewport_width, viewport_height)?;
 
     let n_cells = corners.len() / 8;
-    if n_cells == 0
-        || !viewport_x0.is_finite()
-        || !viewport_y0.is_finite()
-        || !viewport_width.is_finite()
-        || !viewport_height.is_finite()
-    {
+    if n_cells == 0 {
         return Ok(CellCandidatesResult {
             candidate_points: Vec::new(),
             source_positions: Vec::new(),

@@ -12,9 +12,9 @@ import numpy as np
 from .._core.vector_engine import _convert_polar_to_cartesian
 from .._shared.axes import _is_cartopy_crs_like, _looks_like_axes
 from .._shared.coords import (
+    _align_dataarray_fields,
     _filled_array_preserving_float32,
     _is_geographic_crs,
-    _is_xarray_dataarray,
 )
 from .._shared.style import _resolve_curly_style_aliases
 from . import cartopy_vector as _cartopy_adapter
@@ -373,31 +373,7 @@ def _align_dataarray_fields_for_axes(
     linewidth: Any,
 ) -> tuple[Any, Any, Any, Any, Any, Any]:
     """Transpose 2D xarray.DataArray fields from ``(x_dim, y_dim)`` to ``(y_dim, x_dim)``."""
-    if (
-        _is_xarray_dataarray(x)
-        and _is_xarray_dataarray(y)
-        and x.ndim == 1
-        and y.ndim == 1
-    ):
-        x_dim = x.dims[0]
-        y_dim = y.dims[0]
-        if x_dim != y_dim:
-            source_dims = (x_dim, y_dim)
-            target_dims = (y_dim, x_dim)
-
-            def _align(field: Any) -> Any:
-                if (
-                    _is_xarray_dataarray(field)
-                    and field.ndim == 2
-                    and field.dims == source_dims
-                ):
-                    return field.transpose(*target_dims)
-                return field
-
-            u = _align(u)
-            v = _align(v)
-            color = _align(color)
-            linewidth = _align(linewidth)
+    u, v, color, linewidth = _align_dataarray_fields(x, y, u, v, color, linewidth)
     return x, y, u, v, color, linewidth
 
 

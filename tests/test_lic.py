@@ -338,3 +338,80 @@ def test_streamline_comet_tail_solid_multicolor_cartopy_and_validation() -> None
     assert len(rc.lines.get_segments()) > 0
     fig_g.canvas.draw()
     plt.close(fig_g)
+
+
+def test_lic_per_axis_limits_dataarray_symlog_and_comet_alpha() -> None:
+    xr = pytest.importorskip("xarray")
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+    xx, yy = np.meshgrid(lon, lat)
+    u = np.cos(np.deg2rad(yy))
+    v = np.sin(np.deg2rad(xx))
+
+    # 1. Pre-set ylim or reference lines should not lock xlim to (0, 1)
+    fig, ax = plt.subplots()
+    ax.set_ylim(-60.0, 60.0)
+    splt.lic_plot(ax, lon, lat, u, v, resolution=(48, 24), dynamic=False)
+    assert ax.get_xlim() == pytest.approx((-180.0, 180.0))
+    assert ax.get_ylim() == pytest.approx((-60.0, 60.0))
+    plt.close(fig)
+
+    fig_line, ax_line = plt.subplots()
+    ax_line.axhline(0.0, color="k")
+    ax_line.invert_yaxis()
+    splt.lic_plot(ax_line, lon, lat, u, v, resolution=(48, 24), dynamic=False)
+    assert ax_line.get_xlim() == pytest.approx((-180.0, 180.0))
+    assert ax_line.get_ylim() == pytest.approx((90.0, -90.0))
+    plt.close(fig_line)
+
+    # 2. xarray.DataArray fields ordered (x_dim, y_dim) transpose cleanly
+    lon_da = xr.DataArray(np.linspace(-2.0, 2.0, 12), dims=("lon",))
+    lat_da = xr.DataArray(np.linspace(-1.0, 1.0, 8), dims=("lat",))
+    u_da = xr.DataArray(np.ones((12, 8)), dims=("lon", "lat"))
+    v_da = xr.DataArray(np.zeros((12, 8)), dims=("lon", "lat"))
+    sc_da = xr.DataArray(np.broadcast_to(np.arange(12.0)[:, None], (12, 8)), dims=("lon", "lat"))
+    fig_da, ax_da = plt.subplots()
+    res_da = splt.lic_plot(
+        ax_da, lon_da, lat_da, u_da, v_da, scalar=sc_da, resolution=(32, 24), dynamic=False
+    )
+    assert res_da.scalar_field is not None and res_da.scalar_field.shape == (24, 32)
+    plt.close(fig_da)
+
+    # 3. symlog yscale samples pixel centers in transformed display space
+    xs = np.linspace(-1.0, 1.0, 11)
+    ys = np.linspace(-100.0, 100.0, 41)
+    sxx, syy = np.meshgrid(xs, ys)
+    fig_sym, ax_sym = plt.subplots()
+    ax_sym.set_yscale("symlog", linthresh=1.0)
+    ax_sym.set_xlim(-1.0, 1.0)
+    ax_sym.set_ylim(-100.0, 100.0)
+    res_sym = splt.lic_plot(
+        ax_sym,
+        xs,
+        ys,
+        np.ones_like(sxx),
+        np.zeros_like(syy),
+        scalar=syy,
+        resolution=(40, 80),
+        dynamic=False,
+    )
+    assert res_sym.scalar_field is not None
+    assert float(res_sym.scalar_field[60, 0]) < 20.0
+    plt.close(fig_sym)
+
+    # 4. Comet arrowhead alpha is preserved across set_cmap / set_clim callbacks
+    fig_c, ax_c = plt.subplots()
+    res_c = splt.streamline(
+        ax_c,
+        np.linspace(0.0, 10.0, 16),
+        np.linspace(0.0, 10.0, 16),
+        np.ones((16, 16)),
+        np.zeros((16, 16)),
+        color="magnitude",
+        style="comet",
+        taper_alpha=(0.1, 0.5),
+    )
+    res_c.lines.set_cmap("plasma")
+    res_c.lines.set_clim(0.5, 2.0)
+    np.testing.assert_allclose(res_c.arrows[0].get_facecolors()[:, 3], 0.5)
+    plt.close(fig_c)

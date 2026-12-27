@@ -70,6 +70,28 @@ fn masked_to_bool_ndarray<'py>(
     np.call_method1("asarray", (filled, np.getattr("bool_")?, "C"))
 }
 
+pub(crate) fn require_1d(buf: &F64Buffer<'_>, name: &str) -> PyResult<usize> {
+    if buf.shape().len() != 1 {
+        return Err(PyValueError::new_err(format!("{name} must be a 1D array")));
+    }
+    Ok(buf.shape()[0])
+}
+
+pub(crate) fn require_2d_shape(
+    buf: &F64Buffer<'_>,
+    expected: [usize; 2],
+    name: &str,
+) -> PyResult<()> {
+    let sh = buf.shape();
+    if sh.len() != 2 || sh[0] != expected[0] || sh[1] != expected[1] {
+        return Err(PyValueError::new_err(format!(
+            "{name} must have shape ({}, {})",
+            expected[0], expected[1]
+        )));
+    }
+    Ok(())
+}
+
 /// Extract a contiguous `Vec<T>` from any `PyReadonlyArray`, copying directly when already C-contiguous.
 #[inline]
 pub(crate) fn readonly_array_to_contig_vec<T, D>(arr: &PyReadonlyArray<'_, T, D>) -> Vec<T>

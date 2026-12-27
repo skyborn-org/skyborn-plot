@@ -438,4 +438,34 @@ def test_raster_edge_cases_xarray_ellipsoids_clip_and_bool_guards() -> None:
         _rs_raster.healpix_ang2pix(np.bool_(True), [0.0], [0.0])  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="bool"):
         _rs_raster.rasterize_healpix(hp_vals, 4, "ring", np.bool_(True), 16)  # type: ignore[arg-type]
+
+    # 5. Per-axis extent, single-bound clim autoscale, and PyO3 2D/matching shape checks
+    ax_v.axhline(0.0, color="k")
+    res_single = splt.raster_pcolormesh(
+        ax_v,
+        lons_sq,
+        lats_sq,
+        np.full_like(sq.T, 5.0),
+        vmin=0.0,
+        resolution=(32, 24),
+        dynamic=False,
+    )
+    assert ax_v.get_xlim() == pytest.approx((float(lons_sq.min()), float(lons_sq.max())))
+    assert ax_v.get_ylim() == pytest.approx((float(lats_sq.min()), float(lats_sq.max())))
+    assert res_single.get_clim() == pytest.approx((0.0, 5.0))
     plt.close(fig_v)
+
+    with pytest.raises(ValueError, match="shape"):
+        _rs_raster.rasterize_rectilinear(
+            np.linspace(0.0, 270.0, 4),
+            np.linspace(-60.0, 60.0, 3),
+            np.zeros((3, 4), dtype=np.float64),
+            4,
+            3,
+            lon_grid=np.zeros((4, 3), dtype=np.float64),
+            lat_grid=np.zeros((3, 4), dtype=np.float64),
+        )
+    with pytest.raises(ValueError, match="1D"):
+        _rs_raster.healpix_ang2pix(4, np.zeros((2, 3)), np.zeros((2, 3)))
+    with pytest.raises(ValueError, match="same length"):
+        _rs_raster.healpix_ang2pix(4, [0.0, 1.0], [0.0])
