@@ -1285,6 +1285,30 @@ fn test_filter_non_overlapping_curves_validation_and_degenerate_inputs() {
         0.02
     )
     .is_err());
+    // Invalid / non-positive viewport bounds must return Err rather than coercing to 1.0.
+    assert!(filter_non_overlapping_curves(
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0, 2],
+        0.0,
+        0.0,
+        f64::NAN,
+        10.0,
+        0.05
+    )
+    .is_err());
+    assert!(filter_non_overlapping_curves(&[], &[0], 0.0, 0.0, 0.0, 10.0, 0.05).is_err());
+    assert!(generate_pattern_candidates(
+        &[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+        &[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+        0.0,
+        0.0,
+        0.0,
+        -5.0,
+        0.05,
+        PatternMode::Hex,
+        PatternConfig::default()
+    )
+    .is_err());
 
     // Empty curves, single-point curve, and NaN curve are skipped safely
     let pts = vec![

@@ -18,7 +18,7 @@ from .._core.thinning import (
     _resolve_ncl_min_distance_fraction,
 )
 from .._shared import coords as _coord_helpers
-from .._shared.style import _resolve_scatter_aliases
+from .._shared.style import _is_bool_like, _resolve_scatter_aliases
 from ..nclcurly_core import generate_cell_candidates as _generate_cell_candidates_native
 from ..nclcurly_core import (
     generate_pattern_candidates as _generate_pattern_candidates_native,
@@ -37,6 +37,8 @@ def _resolve_spacing_fraction(
 ) -> float | None:
     """Resolve the viewport-space spacing threshold used for thinning."""
     if distance is not None:
+        if _is_bool_like(distance):
+            raise ValueError("distance must be a finite real number, not bool")
         return max(float(distance), 1e-6)
     if density is None:
         return _resolve_ncl_min_distance_fraction(1.0, None) if grid_like else None
@@ -131,7 +133,7 @@ def _validate_angle(angle: Any, *, placement: str) -> float | None:
         return None
     if placement != "pattern":
         raise ValueError("angle requires placement='pattern' or an explicit pattern")
-    if isinstance(angle, bool):
+    if _is_bool_like(angle):
         raise ValueError("angle must be a finite real number")
     angle_val = float(angle)
     if not np.isfinite(angle_val):
@@ -146,7 +148,7 @@ def _validate_seed(seed: Any) -> int | None:
     """Validate optional non-negative 64-bit integer seed."""
     if seed is None:
         return None
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+    if _is_bool_like(seed) or not isinstance(seed, (int, np.integer)):
         raise ValueError("seed must be a non-negative integer")
     seed_val = int(seed)
     if seed_val < 0 or seed_val > _MAX_U64_SEED:

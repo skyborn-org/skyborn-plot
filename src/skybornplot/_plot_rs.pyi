@@ -447,8 +447,8 @@ class raster:
         width: int,
         height: int,
         *,
-        lon_first_deg: float = 0.0,
-        lon_span_deg: float = 360.0,
+        lon_first_deg: float | None = None,
+        lon_span_deg: float | None = None,
         extent: ArrayLike | None = None,
         proj_name: str | None = None,
         proj_params: ArrayLike | None = None,
@@ -499,7 +499,7 @@ class raster:
         vmin: float,
         vmax: float,
         lut: ArrayLike,
-        alpha: float = 1.0,
+        alpha: float | None = None,
         parallel_min_pixels: int | None = None,
     ) -> NDArray[np.uint8]: ...
 

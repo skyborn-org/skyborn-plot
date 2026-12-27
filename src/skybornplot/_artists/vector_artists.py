@@ -892,7 +892,7 @@ def _bind_filled_head_colormap_sync(
                 finite = finite[np.isfinite(finite)]
                 if finite.size > 0:
                     mappable.norm.autoscale_None(finite)
-        rgba = np.asarray(mappable.to_rgba(scalars, alpha=None), dtype=float)
+        rgba = np.asarray(mappable.to_rgba(scalars, alpha=getattr(heads, "_skyborn_head_alpha", None)), dtype=float)
         if sync_face:
             heads.set_facecolor(rgba)
         if sync_edge:
@@ -994,6 +994,7 @@ def _sync_or_create_stream_artists(
     resolved_zero_label,
     has_vectors,
     polygon_scalars=None,
+    polygon_alpha=None,
 ):
     """Update existing line/arrow collections or create and register new ones."""
     sync_head_face = bool(use_filled_heads and use_multicolor_lines and facecolor is None)
@@ -1026,6 +1027,7 @@ def _sync_or_create_stream_artists(
                 heads = existing_result.arrows[0]
                 heads.set_verts(filled_polygons)
                 heads._skyborn_head_scalars = resolved_poly_scalars
+                heads._skyborn_head_alpha = polygon_alpha
                 if len(filled_polygons) > 0:
                     if use_multicolor_lines:
                         if facecolor is None:
@@ -1054,6 +1056,7 @@ def _sync_or_create_stream_artists(
                     zorder=zorder,
                 )
                 heads._skyborn_head_scalars = resolved_poly_scalars
+                heads._skyborn_head_alpha = polygon_alpha
                 if rasterized is not None:
                     heads.set_rasterized(bool(rasterized))
                 heads.geometry = getattr(existing_result.lines, "geometry", None)
@@ -1107,6 +1110,7 @@ def _sync_or_create_stream_artists(
             zorder=zorder,
         )
         heads._skyborn_head_scalars = resolved_poly_scalars
+        heads._skyborn_head_alpha = polygon_alpha
         arrows.append(heads)
 
     line_kw = {"zorder": zorder, "capstyle": "butt", "joinstyle": "round"}

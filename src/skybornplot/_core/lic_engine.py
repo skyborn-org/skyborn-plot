@@ -30,13 +30,14 @@ from .._plot_rs.lic import (
 )
 from .._shared.axes import _is_cartopy_crs_like
 from .._shared.coords import (
+    _align_dataarray_fields,
     _extract_meshgrid_axes,
     _filled_float_array,
     _normalize_regular_grid_orientation,
 )
 from .._shared.style import _is_bool_like, _normalize_artist_alpha, _normalize_choice
 from .raster_engine import (
-    _has_customized_cartesian_limits,
+    _apply_initial_cartesian_bounds,
     _resolve_zorder,
     _validate_vmin_vmax,
 )
@@ -64,10 +65,29 @@ def _validate_contrast(contrast: Any) -> tuple[float, float]:
     return lo, hi
 
 
-def _build_pixel_axis_coords(lo: float, hi: float, n: int, scale: str) -> np.ndarray:
+def _build_pixel_axis_coords(
+    lo: float,
+    hi: float,
+    n: int,
+    scale: str,
+    axis_obj: Any = None,
+) -> np.ndarray:
     if scale == "log" and lo > 0.0 and hi > 0.0:
         edges = np.geomspace(lo, hi, n + 1, dtype=np.float64)
         return np.ascontiguousarray(np.sqrt(edges[:-1] * edges[1:]), dtype=np.float64)
+    if scale != "linear" and axis_obj is not None and hasattr(axis_obj, "get_transform"):
+        tr = axis_obj.get_transform()
+        s_bounds = np.asarray(
+            tr.transform(np.array([lo, hi], dtype=np.float64)), dtype=np.float64
+        )
+        if np.all(np.isfinite(s_bounds)):
+            s_edges = np.linspace(
+                float(s_bounds[0]), float(s_bounds[1]), n + 1, dtype=np.float64
+            )
+            s_mid = 0.5 * (s_edges[:-1] + s_edges[1:])
+            coords = np.asarray(tr.inverted().transform(s_mid), dtype=np.float64)
+            if np.all(np.isfinite(coords)):
+                return np.ascontiguousarray(coords, dtype=np.float64)
     edges = np.linspace(lo, hi, n + 1, dtype=np.float64)
     return np.ascontiguousarray(0.5 * (edges[:-1] + edges[1:]), dtype=np.float64)
 
@@ -178,6 +198,7 @@ def _prepare_lic_fields(
         raise ValueError("scalar must be None, False, or a 2D array matching u and v")
     scalar_in = None if (scalar is None or is_bool_scalar) else scalar
 
+    u, v, scalar_in = _align_dataarray_fields(x, y, u, v, scalar_in)
     x_norm, y_norm, u_norm, v_norm, scalar_norm, _ = _normalize_regular_grid_orientation(
         x, y, u, v, color=scalar_in
     )
@@ -210,7 +231,7 @@ def _resolve_lic_extent(
     period_x: float,
     initial_setup: bool,
 ) -> tuple[float, float, float, float]:
-    if initial_setup and not _has_customized_cartesian_limits(axes):
+    if initial_setup and not hasattr(axes, "projection"):
         x_max = (
             float(x_coords[-1])
             if has_closed_cyclic
@@ -220,8 +241,9 @@ def _resolve_lic_extent(
                 else float(x_coords[-1])
             )
         )
-        axes.set_xlim(float(x_coords[0]), x_max)
-        axes.set_ylim(float(y_coords[0]), float(y_coords[-1]))
+        _apply_initial_cartesian_bounds(
+            axes, float(x_coords[0]), float(y_coords[0]), x_max, float(y_coords[-1])
+        )
     x0, x1 = (float(val) for val in axes.get_xlim())
     y0, y1 = (float(val) for val in axes.get_ylim())
     return (x0, y0, x1, y1)
@@ -360,8 +382,12 @@ def _render_lic(
             )
         xscale = str(axes.get_xscale()).lower() if hasattr(axes, "get_xscale") else "linear"
         yscale = str(axes.get_yscale()).lower() if hasattr(axes, "get_yscale") else "linear"
-        x_px = _build_pixel_axis_coords(extent[0], extent[2], width, xscale)
-        y_px = _build_pixel_axis_coords(extent[1], extent[3], height, yscale)
+        x_px = _build_pixel_axis_coords(
+            extent[0], extent[2], width, xscale, getattr(axes, "xaxis", None)
+        )
+        y_px = _build_pixel_axis_coords(
+            extent[1], extent[3], height, yscale, getattr(axes, "yaxis", None)
+        )
         lic_field, sampled_scalar = _rs_compute_lic_rectilinear(
             x_coords,
             y_coords,

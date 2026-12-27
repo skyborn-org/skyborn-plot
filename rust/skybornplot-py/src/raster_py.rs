@@ -12,7 +12,8 @@ use skybornplot_core::raster::{
 
 use crate::{
     extract_f64_no_bool, extract_opt_f64_no_bool, maybe_detach, parse_opt_nonneg_usize,
-    parse_opt_positive_usize, parse_positive_usize, F64Buffer, Isize1DBuffer,
+    parse_opt_positive_usize, parse_positive_usize, require_1d, require_2d_shape, F64Buffer,
+    Isize1DBuffer,
 };
 
 type RasterReturn = (Py<PyArray2<f64>>, Option<Py<PyArray2<i64>>>);
@@ -157,6 +158,8 @@ fn dispatch_rasterize<'py, S: GeoGridSampler>(
     };
     let lon_buf = F64Buffer::extract(py, lon_obj)?;
     let lat_buf = F64Buffer::extract(py, lat_obj)?;
+    require_2d_shape(&lon_buf, [height, width], "lon_grid")?;
+    require_2d_shape(&lat_buf, [height, width], "lat_grid")?;
     let lon_slice = lon_buf.as_slice();
     let lat_slice = lat_buf.as_slice();
     let out = maybe_detach(py, work_elems, || {
@@ -555,13 +558,15 @@ fn healpix_ang2pix<'py>(
     let ord = HealpixOrdering::from_name(ordering).map_err(to_py_err)?;
     let lon_buf = F64Buffer::extract(py, lon_deg)?;
     let lat_buf = F64Buffer::extract(py, lat_deg)?;
-    let lons = lon_buf.as_slice();
-    let lats = lat_buf.as_slice();
-    if lons.len() != lats.len() {
+    let n_lon = require_1d(&lon_buf, "lon_deg")?;
+    let n_lat = require_1d(&lat_buf, "lat_deg")?;
+    if n_lon != n_lat {
         return Err(PyValueError::new_err(
             "lon_deg and lat_deg must have the same length",
         ));
     }
+    let lons = lon_buf.as_slice();
+    let lats = lat_buf.as_slice();
     let mut out = Vec::with_capacity(lons.len());
     for (&lon, &lat) in lons.iter().zip(lats.iter()) {
         let pix = match ord {

@@ -64,6 +64,36 @@ def _transpose_dataarray_if_possible(value: Any, target_dims: TargetDims) -> Any
     return da.transpose(*target_dims)
 
 
+def _align_dataarray_fields(
+    x: Any,
+    y: Any,
+    *fields: Any,
+) -> tuple[Any, ...]:
+    """Transpose 2D ``xarray.DataArray`` fields from ``(x_dim, y_dim)`` to ``(y_dim, x_dim)``."""
+    if (
+        _is_xarray_dataarray(x)
+        and _is_xarray_dataarray(y)
+        and x.ndim == 1
+        and y.ndim == 1
+    ):
+        x_dim = x.dims[0]
+        y_dim = y.dims[0]
+        if x_dim != y_dim:
+            source_dims = (x_dim, y_dim)
+            target_dims = (y_dim, x_dim)
+            return tuple(
+                field.transpose(*target_dims)
+                if (
+                    _is_xarray_dataarray(field)
+                    and field.ndim == 2
+                    and field.dims == source_dims
+                )
+                else field
+                for field in fields
+            )
+    return fields
+
+
 def _normalized_field_array(value: Any, target_dims: TargetDims = None) -> np.ndarray:
     """Return one style or mask field as an ndarray in plotting dimension order."""
     value = _transpose_dataarray_if_possible(value, target_dims)

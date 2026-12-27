@@ -1,6 +1,8 @@
 //! Display-space path-overlap and collision avoidance for packed curly-vector curves.
 
-use super::spatial_hash::{clamp_f64_to_i64, normalize_viewport_dims, SpatialBuckets, EMPTY};
+use super::spatial_hash::{
+    clamp_f64_to_i64, normalize_viewport_dims, validate_viewport_bounds, SpatialBuckets, EMPTY,
+};
 use super::NclCurlyError;
 
 #[derive(Clone, Copy)]
@@ -167,6 +169,8 @@ pub fn filter_non_overlapping_curves(
         }
     }
 
+    validate_viewport_bounds(viewport_x0, viewport_y0, viewport_width, viewport_height)?;
+
     if n_curves == 0 {
         return Ok(Vec::new());
     }
@@ -177,13 +181,6 @@ pub fn filter_non_overlapping_curves(
     let (width, height) = normalize_viewport_dims(viewport_width, viewport_height);
     let inv_width = 1.0 / width;
     let inv_height = 1.0 / height;
-    if !viewport_x0.is_finite()
-        || !viewport_y0.is_finite()
-        || !inv_width.is_finite()
-        || !inv_height.is_finite()
-    {
-        return Ok(Vec::new());
-    }
 
     // Clamp bucket size at 1e-4 while preserving exact `clearance_sq` and query padding so
     // tiny clearances never trigger unbounded per-segment bucket insertions.

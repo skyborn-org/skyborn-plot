@@ -12,6 +12,7 @@ from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.path import Path
 
 from .._plot_rs import contour_arrows as _plot_rs_contour_arrows
+from .._shared.style import _is_bool_like
 from ..contour_core import build_arrow_segments as _native_build_arrow_segments
 from ..contour_core import (
     build_swept_arrow_segments as _native_build_swept_arrow_segments,
@@ -51,6 +52,8 @@ _DEFAULT_MIN_PATH_ARROW_RATIO = 6.0
 
 
 def _validate_positive_int(value: Any, name: str) -> int:
+    if _is_bool_like(value):
+        raise ValueError(f"{name} must be at least 1, not bool")
     integer = int(value)
     if integer < 1:
         raise ValueError(f"{name} must be at least 1")
@@ -58,6 +61,8 @@ def _validate_positive_int(value: Any, name: str) -> int:
 
 
 def _validate_positive_float(value: Any, name: str) -> float:
+    if _is_bool_like(value):
+        raise ValueError(f"{name} must be positive, not bool")
     scalar = float(value)
     if not np.isfinite(scalar) or scalar <= 0.0:
         raise ValueError(f"{name} must be positive")
@@ -65,6 +70,8 @@ def _validate_positive_float(value: Any, name: str) -> float:
 
 
 def _validate_non_negative_float(value: Any, name: str) -> float:
+    if _is_bool_like(value):
+        raise ValueError(f"{name} must be non-negative, not bool")
     scalar = float(value)
     if not np.isfinite(scalar) or scalar < 0.0:
         raise ValueError(f"{name} must be non-negative")

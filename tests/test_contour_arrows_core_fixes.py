@@ -140,3 +140,22 @@ def test_local_straightness_score_accepts_float64():
     result = local_straightness_score(vertices_f64, 1.5, 0.5)
     assert isinstance(result, float)
     assert np.isfinite(result)
+
+
+def test_contour_arrow_validators_reject_bools():
+    """Numeric validators in contour_arrows must reject Python and NumPy booleans."""
+    from skybornplot._core.contour_arrows import (
+        _validate_non_negative_float,
+        _validate_positive_float,
+        _validate_positive_int,
+    )
+
+    for fn, label in (
+        (_validate_positive_int, "count"),
+        (_validate_positive_float, "size"),
+        (_validate_non_negative_float, "spacing"),
+    ):
+        with pytest.raises(ValueError, match="bool"):
+            fn(True, label)
+        with pytest.raises(ValueError, match="bool"):
+            fn(np.bool_(True), label)

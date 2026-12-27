@@ -1761,3 +1761,19 @@ fn step_preserves_continuity_never_hops_1cell_barrier_at_large_span() {
         "streamline stopped too far before barrier x={barrier_ix}: max_x={max_x}"
     );
 }
+
+#[test]
+fn open_wrap_cell_nx_minus_2_sees_right_wrap_neighbor() {
+    // nx=2 open cyclic grid: cell 0 connects col 0 -> 1 (+200 px) and wrap cell 1 connects
+    // col 1 -> 0 (-200 px). Both edges reverse and span the viewport, so both must be flagged invalid.
+    let x_coords = [0.0_f64, 180.0];
+    let y_coords = [0.0_f64, 10.0];
+    let display_grid = vec![
+        -100.0, 0.0, 100.0, 0.0, // row 0
+        -100.0, 10.0, 100.0, 10.0, // row 1
+    ];
+    let valid =
+        compute_rectilinear_display_cell_valid(&display_grid, &x_coords, &y_coords, true, 360.0)
+            .unwrap();
+    assert_eq!(valid, vec![false, false]);
+}

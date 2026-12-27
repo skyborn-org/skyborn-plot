@@ -294,27 +294,6 @@ class SplitVerticalAxes:
         """Draw Skyborn Line Integral Convolution (LIC) on all panels."""
         from .lic import lic_plot
 
-        # split_vertical_axes() pre-sets ylim and draws a seam line, so
-        # lic_engine treats the axes as customized even when xlim is still default.
-        if all(
-            ax.get_autoscalex_on()
-            and tuple(float(v) for v in ax.get_xlim()) == (0.0, 1.0)
-            for ax in self.axes
-        ):
-            x_arg = args[0] if args else kwargs.get("x")
-            if x_arg is not None:
-                try:
-                    x_arr = np.asarray(x_arg, dtype=float)
-                except (TypeError, ValueError):
-                    x_arr = None
-                if x_arr is not None:
-                    finite_x = x_arr[np.isfinite(x_arr)]
-                    if finite_x.size:
-                        x_min = float(np.min(finite_x))
-                        x_max = float(np.max(finite_x))
-                        if x_max > x_min:
-                            self.set_xlim(x_min, x_max)
-
         return self.plot_both(lic_plot, *args, **kwargs)
 
     def scatter(self, *args: Any, **kwargs: Any):

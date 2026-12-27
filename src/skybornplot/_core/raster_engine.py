@@ -44,14 +44,28 @@ def _resolve_zorder(zorder: Any) -> float:
     return val
 
 
-def _has_customized_cartesian_limits(axes: Any) -> bool:
+def _apply_initial_cartesian_bounds(
+    axes: Any,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> None:
+    """Set uncustomized Cartesian x/y limits directly from domain bounds."""
     if hasattr(axes, "projection"):
-        return True
-    xlim = tuple(float(v) for v in axes.get_xlim())
-    ylim = tuple(float(v) for v in axes.get_ylim())
-    default_view = xlim == (0.0, 1.0) and ylim == (0.0, 1.0)
-    has_artists = bool(axes.lines or axes.collections or axes.patches or axes.images)
-    return (not default_view) or has_artists
+        return
+    xmin, xmax = min(float(x0), float(x1)), max(float(x0), float(x1))
+    ymin, ymax = min(float(y0), float(y1)), max(float(y0), float(y1))
+    if getattr(axes, "get_autoscalex_on", lambda: False)():
+        if getattr(axes, "xaxis_inverted", lambda: False)():
+            axes.set_xlim(xmax, xmin)
+        else:
+            axes.set_xlim(xmin, xmax)
+    if getattr(axes, "get_autoscaley_on", lambda: False)():
+        if getattr(axes, "yaxis_inverted", lambda: False)():
+            axes.set_ylim(ymax, ymin)
+        else:
+            axes.set_ylim(ymin, ymax)
 
 
 def _initial_cartesian_bounds(
@@ -83,13 +97,11 @@ def _resolve_extent(
     lon_span_deg: float = 360.0,
     initial_setup: bool = False,
 ) -> tuple[float, float, float, float]:
-    if initial_setup and not _has_customized_cartesian_limits(axes):
+    if initial_setup and not hasattr(axes, "projection"):
         x0, y0, x1, y1 = _initial_cartesian_bounds(
             grid_kind, lon, lat, lon_first_deg=lon_first_deg, lon_span_deg=lon_span_deg
         )
-        axes.set_xlim(x0, x1)
-        axes.set_ylim(y0, y1)
-        return (x0, y0, x1, y1)
+        _apply_initial_cartesian_bounds(axes, x0, y0, x1, y1)
     x0, x1 = (float(v) for v in axes.get_xlim())
     y0, y1 = (float(v) for v in axes.get_ylim())
     return (x0, y0, x1, y1)
@@ -228,7 +240,7 @@ def _render_projected_raster(
     img.set_data(values_2d)
     if norm is None and (vmin is not None or vmax is not None):
         img.set_clim(vmin, vmax)
-    else:
+    if norm is not None or vmin is None or vmax is None:
         img.autoscale_None()
     axes.add_image(img)
     if is_geo and getattr(axes, "patch", None) is not None:

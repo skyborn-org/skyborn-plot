@@ -1280,6 +1280,11 @@ def _streamline_ncl_impl(
             if (use_filled_heads and use_multicolor_lines and n_valid > 0)
             else None
         ),
+        polygon_alpha=(
+            float(taper_alpha_pair[1] * alpha_scale)
+            if (taper_eff and use_comet_head)
+            else None
+        ),
     )
     def _apply_taper_to_lc(line_coll: Any) -> None:
         if not taper_eff:
