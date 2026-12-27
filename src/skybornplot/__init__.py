@@ -19,10 +19,12 @@ if TYPE_CHECKING:
     from .lic import LicPlotSet, lic_plot
     from .plotting import (
         GradientFillBetween,
+        SplitVerticalAxes,
         add_centered_axes,
         add_equal_axes,
         createFigure,
         gradient_fill_between,
+        split_vertical_axes,
     )
     from .raster import (
         ProjectedRasterPlotSet,
@@ -49,6 +51,7 @@ __all__ = [
     "LicPlotSet",
     "ProjectedRasterPlotSet",
     "RepelLabelSet",
+    "SplitVerticalAxes",
     "StreamlinePlotSet",
     "__version__",
     "add_centered_axes",
@@ -67,6 +70,7 @@ __all__ = [
     "repel_labels",
     "scatter",
     "shadow_contourf",
+    "split_vertical_axes",
     "streamline",
 ]
 
@@ -75,6 +79,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "LicPlotSet": (".lic", "LicPlotSet"),
     "ProjectedRasterPlotSet": (".raster", "ProjectedRasterPlotSet"),
     "RepelLabelSet": (".text", "RepelLabelSet"),
+    "SplitVerticalAxes": (".plotting", "SplitVerticalAxes"),
     "StreamlinePlotSet": (".streamline", "StreamlinePlotSet"),
     "add_equal_axes": (".plotting", "add_equal_axes"),
     "add_centered_axes": (".plotting", "add_centered_axes"),
@@ -92,6 +97,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "repel_labels": (".text", "repel_labels"),
     "scatter": (".scatter", "scatter"),
     "shadow_contourf": (".contour", "shadow_contourf"),
+    "split_vertical_axes": (".plotting", "split_vertical_axes"),
     "streamline": (".streamline", "streamline"),
 }
 
