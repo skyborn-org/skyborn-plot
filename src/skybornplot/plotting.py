@@ -46,6 +46,36 @@ class GradientFillBetween:
             except ValueError:
                 pass
 
+    def _repr_spec(self) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        from ._repr import cmap_name
+
+        badges = [f"images={len(self.images)}", f"clip_paths={len(self.clip_paths)}"]
+        fields: list[tuple[str, Any]] = [
+            ("images", len(self.images)),
+            ("clip_paths", len(self.clip_paths)),
+        ]
+        if self.images:
+            first = self.images[0]
+            cm = cmap_name(getattr(first, "cmap", None))
+            if cm is not None:
+                fields.append(("cmap", cm))
+            alpha = first.get_alpha() if hasattr(first, "get_alpha") else None
+            if alpha is not None:
+                fields.append(("alpha", alpha))
+        return "skybornplot.GradientFillBetween", badges, fields
+
+    def __repr__(self) -> str:
+        from ._repr import render_text_card
+
+        title, badges, fields = self._repr_spec()
+        return render_text_card(title, badges=badges, fields=fields)
+
+    def _repr_html_(self) -> str:
+        from ._repr import render_html_card
+
+        title, badges, fields = self._repr_spec()
+        return render_html_card(title, badges=badges, fields=fields)
+
 
 def add_equal_axes(ax, loc, pad, width):
     """

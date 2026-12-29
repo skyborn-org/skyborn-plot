@@ -159,6 +159,55 @@ class SplitVerticalAxes:
         """Tuple of vertical seam coordinates ordered from top seam to bottom seam."""
         return self._seam_levels
 
+    def _repr_spec(
+        self,
+    ) -> tuple[
+        str,
+        list[str],
+        list[tuple[str, Any]],
+        tuple[str, tuple[str, ...], list[tuple[Any, ...]], int],
+    ]:
+        max_rows = 12
+        badges = [f"panels={len(self.axes)}"]
+        if self._seam_levels:
+            badges.append(f"seams={len(self._seam_levels)}")
+        fields: list[tuple[str, Any]] = [
+            ("panels", len(self.axes)),
+            ("seam_levels", self._seam_levels),
+            ("seam_lines", len(self._seam_lines)),
+            ("share_x", self._share_x),
+        ]
+        rows: list[tuple[Any, ...]] = []
+        for idx, ax in enumerate(self.axes[:max_rows]):
+            try:
+                ymin, ymax = ax.get_ylim()
+                ylim_str = f"({ymin:.4g}, {ymax:.4g})"
+            except Exception:
+                ylim_str = "?"
+            try:
+                yscale = ax.get_yscale()
+            except Exception:
+                yscale = "?"
+            rows.append((idx, ylim_str, yscale))
+        return (
+            "skybornplot.SplitVerticalAxes",
+            badges,
+            fields,
+            ("Panels", ("index", "ylim", "yscale"), rows, len(self.axes)),
+        )
+
+    def __repr__(self) -> str:
+        from ._repr import render_text_card
+
+        title, badges, fields, table = self._repr_spec()
+        return render_text_card(title, badges=badges, fields=fields, table=table)
+
+    def _repr_html_(self) -> str:
+        from ._repr import render_html_card
+
+        title, badges, fields, table = self._repr_spec()
+        return render_html_card(title, badges=badges, fields=fields, table=table)
+
     def set_xlim(self, *args: Any, **kwargs: Any) -> Any:
         """Set x-axis limits consistently across the stacked axes."""
         if self._share_x:
