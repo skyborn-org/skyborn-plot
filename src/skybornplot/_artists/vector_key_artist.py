@@ -20,11 +20,12 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.text import Text
-from matplotlib.transforms import Bbox, Transform
+from matplotlib.transforms import Bbox, BboxBase, Transform
 
 from .._core.result import CurlyVectorPlotSet
 from .._shared.style import (
     _curly_head_axes_dimensions,
+    _is_bool_like,
     _normalize_choice,
     _normalize_supported_arrowstyle,
 )
@@ -32,7 +33,7 @@ from .._shared.style import (
 __all__ = ["CurlyVectorKey"]
 
 _SUPPORTED_COORDINATES = ("axes", "figure", "data", "inches")
-_NON_LINE_ARROW_PROP_KEYS = frozenset({"arrowstyle", "facecolor", "edgecolor"})
+_NON_LINE_ARROW_PROP_KEYS = frozenset({"arrowstyle", "facecolor", "edgecolor", "transform", "clip_on"})
 
 
 class CurlyVectorKey(Artist):
@@ -56,15 +57,8 @@ class CurlyVectorKey(Artist):
         loc: Literal["lower left", "lower right", "upper left", "upper right"] = "lower right",
         x: float | None = None,
         y: float | None = None,
-        coordinates: Literal["axes", "figure", "data", "inches"] = "axes",
         labelpos: Literal["N", "S", "E", "W"] = "N",
-        labelsep: float | None = None,
         max_arrow_length: float = 0.08,
-        color: Any = None,
-        labelcolor: Any = None,
-        fontproperties: Mapping[str, Any] | FontProperties | None = None,
-        angle: float = 0.0,
-        zorder: float | None = None,
         arrow_props: dict[str, Any] | None = None,
         patch_props: dict[str, Any] | None = None,
         text_props: dict[str, Any] | None = None,
@@ -74,6 +68,14 @@ class CurlyVectorKey(Artist):
         center_label: bool | None = None,
         frameon: bool = True,
         show_description: bool = True,
+        *,
+        coordinates: Literal["axes", "figure", "data", "inches"] = "axes",
+        labelsep: float | None = None,
+        color: Any = None,
+        labelcolor: Any = None,
+        fontproperties: Mapping[str, Any] | FontProperties | None = None,
+        angle: float = 0.0,
+        zorder: float | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -103,12 +105,18 @@ class CurlyVectorKey(Artist):
         self.description = description
         self.coordinates: str = resolved_coordinates
         self.labelpos = labelpos
+        if _is_bool_like(labelsep):
+            raise TypeError("labelsep must be a finite non-negative number, not bool")
         self.labelsep: float | None = None if labelsep is None else float(labelsep)
         if self.labelsep is not None and (not np.isfinite(self.labelsep) or self.labelsep < 0.0):
             raise ValueError("labelsep must be a finite non-negative number")
+        if _is_bool_like(angle):
+            raise TypeError("angle must be a finite number in degrees, not bool")
         self.angle = float(angle)
         if not np.isfinite(self.angle):
             raise ValueError("angle must be a finite number in degrees")
+        if _is_bool_like(zorder):
+            raise TypeError("zorder must be a finite number, not bool")
         resolved_zorder = 10.0 if zorder is None else float(zorder)
         if not np.isfinite(resolved_zorder):
             raise ValueError("zorder must be a finite number")
@@ -132,10 +140,18 @@ class CurlyVectorKey(Artist):
         else:
             self.center_label = bool(center_label)
 
+        extra_kwargs = dict(kwargs)
+        explicit_transform = extra_kwargs.pop("transform", None)
+        explicit_clip_on = extra_kwargs.pop("clip_on", None)
+        if explicit_transform is not None and not isinstance(explicit_transform, Transform):
+            raise TypeError("transform must be a matplotlib.transforms.Transform or None")
+        self._custom_transform: Transform | None = explicit_transform
+        resolved_clip_on = False if explicit_clip_on is None else bool(explicit_clip_on)
+
         self.arrow_props = self._setup_arrow_props(
             arrow_props,
             color=color,
-            extra_kwargs=kwargs or None,
+            extra_kwargs=extra_kwargs or None,
         )
         self.patch_props = self._setup_patch_props(patch_props)
         self.text_props = self._setup_text_props(
@@ -147,40 +163,52 @@ class CurlyVectorKey(Artist):
         self.arrow_props["arrowstyle"] = self.arrowstyle
 
         self.arrow_length = self._calculate_arrow_length()
+        patch_kwargs = dict(self.patch_props)
+        patch_transform = patch_kwargs.pop("transform", None)
+        if patch_transform is None:
+            patch_transform = ax.transAxes
+        patch_clip_on = bool(patch_kwargs.pop("clip_on", resolved_clip_on))
         self.patch = Rectangle(
             xy=(0.0, 0.0),
             width=0.0,
             height=0.0,
-            transform=ax.transAxes,
-            clip_on=False,
-            **self.patch_props,
+            transform=patch_transform,
+            clip_on=patch_clip_on,
+            **patch_kwargs,
         )
         self.patch.set_visible(self.frameon)
+        arrow_transform = self.arrow_props.get("transform")
+        if arrow_transform is None:
+            arrow_transform = ax.transAxes
+        arrow_clip_on = bool(self.arrow_props.get("clip_on", resolved_clip_on))
         line_props = self._setup_line_props()
-        self.arrow = Line2D([], [], transform=ax.transAxes, clip_on=False, **line_props)
-        self.head_left = Line2D([], [], transform=ax.transAxes, clip_on=False, **line_props)
-        self.head_right = Line2D([], [], transform=ax.transAxes, clip_on=False, **line_props)
+        self.arrow = Line2D([], [], transform=arrow_transform, clip_on=arrow_clip_on, **line_props)
+        self.head_left = Line2D([], [], transform=arrow_transform, clip_on=arrow_clip_on, **line_props)
+        self.head_right = Line2D([], [], transform=arrow_transform, clip_on=arrow_clip_on, **line_props)
         self.head_fill = Polygon(
             np.zeros((3, 2), dtype=float),
             closed=True,
-            transform=ax.transAxes,
-            clip_on=False,
+            transform=arrow_transform,
+            clip_on=arrow_clip_on,
             visible=False,
             **self._setup_head_fill_props(),
         )
-        self.text = Text(0.0, 0.0, "", transform=ax.transAxes, clip_on=False)
-        self.text2 = Text(0.0, 0.0, "", transform=ax.transAxes, clip_on=False)
+        text_clip_on = bool(self.text_props.get("clip_on", resolved_clip_on))
+        self.text = Text(0.0, 0.0, "", transform=ax.transAxes, clip_on=text_clip_on)
+        self.text2 = Text(0.0, 0.0, "", transform=ax.transAxes, clip_on=text_clip_on)
         self._text_measure_cache: dict[Any, tuple[float, float]] = {}
         self._layout_cache_key: Any = None
 
-        # The key may extend outside the axes, just like its children.
+        # The key may extend outside the axes unless clipping is explicitly enabled.
         self.set_transform(self._resolve_transform())
-        self.set_clip_on(False)
+        super().set_clip_on(resolved_clip_on)
         self.set_zorder(resolved_zorder)
         self.ax.add_artist(self)
 
     def _resolve_transform(self) -> Transform:
         """Resolve the Matplotlib transform corresponding to ``self.coordinates``."""
+        if self._custom_transform is not None:
+            return self._custom_transform
         if self.coordinates == "axes":
             return self.ax.transAxes
         if self.coordinates == "data":
@@ -322,7 +350,49 @@ class CurlyVectorKey(Artist):
         artist.set_horizontalalignment(ha)
         artist.set_verticalalignment(va)
         artist.set_visible(bool(text))
-        artist.set_clip_on(False)
+        artist.set_clip_on(bool(self.text_props.get("clip_on", self.get_clip_on())))
+
+    def _rotated_arrow_offsets_axes(
+        self,
+        arrow_length: float,
+        head_length: float,
+        head_width: float,
+    ) -> tuple[
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+    ]:
+        """Compute rotated arrow vertex offsets in axes fractions around the midpoint."""
+        axes_w = max(float(self.ax.bbox.width), 1.0)
+        axes_h = max(float(self.ax.bbox.height), 1.0)
+        half_len_px = 0.5 * arrow_length * axes_w
+        head_len_px = max(float(head_length), 0.0) * axes_w
+        head_wid_px = max(float(head_width), 0.0) * axes_h
+        base_dist_px = max(-half_len_px, half_len_px - head_len_px)
+
+        angle_rad = math.radians(self.angle)
+        cos_a = math.cos(angle_rad)
+        sin_a = math.sin(angle_rad)
+        inv_w = 1.0 / axes_w
+        inv_h = 1.0 / axes_h
+
+        half_head_w = 0.5 * head_wid_px
+        base_x_px = base_dist_px * cos_a
+        base_y_px = base_dist_px * sin_a
+        wing_x_px = half_head_w * sin_a
+        wing_y_px = half_head_w * cos_a
+
+        tip_dx = half_len_px * cos_a * inv_w
+        tip_dy = half_len_px * sin_a * inv_h
+        return (
+            (-tip_dx, -tip_dy),
+            (tip_dx, tip_dy),
+            (base_x_px * inv_w, base_y_px * inv_h),
+            ((base_x_px - wing_x_px) * inv_w, (base_y_px + wing_y_px) * inv_h),
+            ((base_x_px + wing_x_px) * inv_w, (base_y_px - wing_y_px) * inv_h),
+        )
 
     def _arrow_box_dimensions(
         self,
@@ -333,33 +403,14 @@ class CurlyVectorKey(Artist):
         if self.angle % 360.0 == 0.0:
             return self.arrow_length, max(head_width, 0.010)
 
-        axes_w = max(float(self.ax.bbox.width), 1.0)
-        axes_h = max(float(self.ax.bbox.height), 1.0)
-        len_px = self.arrow_length * axes_w
-        half_len_px = 0.5 * len_px
-        head_len_px = max(float(head_length), 0.0) * axes_w
-        head_wid_px = max(float(head_width), 0.0) * axes_h
-        base_dist_px = max(-half_len_px, half_len_px - head_len_px)
-
-        angle_rad = math.radians(self.angle)
-        cos_a = math.cos(angle_rad)
-        sin_a = math.sin(angle_rad)
-
-        xs_px = (
-            -half_len_px * cos_a,
-            half_len_px * cos_a,
-            base_dist_px * cos_a - 0.5 * head_wid_px * sin_a,
-            base_dist_px * cos_a + 0.5 * head_wid_px * sin_a,
+        d_start, d_tip, _d_base, d_left, d_right = self._rotated_arrow_offsets_axes(
+            self.arrow_length,
+            head_length,
+            head_width,
         )
-        ys_px = (
-            -half_len_px * sin_a,
-            half_len_px * sin_a,
-            base_dist_px * sin_a + 0.5 * head_wid_px * cos_a,
-            base_dist_px * sin_a - 0.5 * head_wid_px * cos_a,
-        )
-        box_w = (max(xs_px) - min(xs_px)) / axes_w
-        box_h = (max(ys_px) - min(ys_px)) / axes_h
-        return box_w, max(box_h, 0.010)
+        xs = (d_start[0], d_tip[0], d_left[0], d_right[0])
+        ys = (d_start[1], d_tip[1], d_left[1], d_right[1])
+        return max(xs) - min(xs), max(max(ys) - min(ys), 0.010)
 
     def _update_arrow_geometry(
         self,
@@ -411,32 +462,17 @@ class CurlyVectorKey(Artist):
         # Rotate in display pixel space around the arrow midpoint so physical
         # length and arrowhead proportions remain invariant across aspect ratios.
         center_x = 0.5 * (start_x + tip_x)
-        axes_w = max(float(self.ax.bbox.width), 1.0)
-        axes_h = max(float(self.ax.bbox.height), 1.0)
-        half_len_px = 0.5 * (tip_x - start_x) * axes_w
-        head_len_px = head_length * axes_w
-        head_wid_px = head_width * axes_h
-        base_dist_px = max(-half_len_px, half_len_px - head_len_px)
-
-        angle_rad = math.radians(self.angle)
-        cos_a = math.cos(angle_rad)
-        sin_a = math.sin(angle_rad)
-
-        def _to_axes(dx_px: float, dy_px: float) -> tuple[float, float]:
-            return center_x + dx_px / axes_w, center_y + dy_px / axes_h
-
-        p_start = _to_axes(-half_len_px * cos_a, -half_len_px * sin_a)
-        p_tip = _to_axes(half_len_px * cos_a, half_len_px * sin_a)
-        p_base = _to_axes(base_dist_px * cos_a, base_dist_px * sin_a)
+        d_start, d_tip, d_base, d_left, d_right = self._rotated_arrow_offsets_axes(
+            tip_x - start_x,
+            head_length,
+            head_width,
+        )
+        p_start = (center_x + d_start[0], center_y + d_start[1])
+        p_tip = (center_x + d_tip[0], center_y + d_tip[1])
+        p_base = (center_x + d_base[0], center_y + d_base[1])
         p_shaft_end = p_tip if self.arrowstyle == "->" else p_base
-        p_left = _to_axes(
-            base_dist_px * cos_a - 0.5 * head_wid_px * sin_a,
-            base_dist_px * sin_a + 0.5 * head_wid_px * cos_a,
-        )
-        p_right = _to_axes(
-            base_dist_px * cos_a + 0.5 * head_wid_px * sin_a,
-            base_dist_px * sin_a - 0.5 * head_wid_px * cos_a,
-        )
+        p_left = (center_x + d_left[0], center_y + d_left[1])
+        p_right = (center_x + d_right[0], center_y + d_right[1])
 
         self.arrow.set_data([p_start[0], p_shaft_end[0]], [p_start[1], p_shaft_end[1]])
         self.arrow.set_visible(True)
@@ -573,9 +609,17 @@ class CurlyVectorKey(Artist):
                 float(fig_bbox.width),
                 float(fig_bbox.height),
             )
-            if fig_bbox is not None and self.coordinates in ("figure", "inches")
+            if fig_bbox is not None
+            and (self.coordinates in ("figure", "inches") or self._custom_transform is not None)
             else None
         )
+        anchor_transform = self._resolve_transform()
+        anchor_disp_key: tuple[float, float] | None
+        if self.x is not None and self.y is not None and anchor_transform is not self.ax.transAxes:
+            anchor_disp = anchor_transform.transform((self.x, self.y))
+            anchor_disp_key = (float(anchor_disp[0]), float(anchor_disp[1]))
+        else:
+            anchor_disp_key = None
         data_limits_key = (*self.ax.get_xlim(), *self.ax.get_ylim()) if self.coordinates == "data" else None
         layout_key = (
             float(ax_bbox.x0),
@@ -583,6 +627,7 @@ class CurlyVectorKey(Artist):
             float(ax_bbox.width),
             float(ax_bbox.height),
             fig_bbox_key,
+            anchor_disp_key,
             data_limits_key,
             self._renderer_dpi(renderer),
             type(renderer),
@@ -602,6 +647,7 @@ class CurlyVectorKey(Artist):
             self.padding,
             self.margin,
             self.frameon,
+            self.get_clip_on(),
             self.arrowstyle,
             self.get_zorder(),
             self.U,
@@ -670,9 +716,10 @@ class CurlyVectorKey(Artist):
         width = self.width if width is None else float(width)
         height = self.height if height is None else float(height)
         if self.x is not None and self.y is not None:
-            if self.coordinates == "axes":
+            anchor_transform = self._resolve_transform()
+            if anchor_transform is self.ax.transAxes:
                 return self.x, self.y
-            anchor_disp = self._resolve_transform().transform((self.x, self.y))
+            anchor_disp = anchor_transform.transform((self.x, self.y))
             ax_xy = self.ax.transAxes.inverted().transform(anchor_disp)
             return float(ax_xy[0]), float(ax_xy[1])
 
@@ -753,24 +800,29 @@ class CurlyVectorKey(Artist):
         labelcolor: Any = None,
         fontproperties: Mapping[str, Any] | FontProperties | None = None,
     ) -> dict[str, Any]:
-        defaults: dict[str, Any] = {
-            "fontsize": 10,
-            "color": "black",
-        }
-        if labelcolor is not None:
-            defaults["color"] = labelcolor
+        defaults: dict[str, Any] = {}
+        has_explicit_size = False
         if fontproperties is not None:
             if isinstance(fontproperties, Mapping):
                 fp_dict = dict(fontproperties)
+                if "fontsize" in fp_dict:
+                    fontsize_value = fp_dict.pop("fontsize")
+                    if fp_dict.get("size") is None:
+                        fp_dict["size"] = fontsize_value
+                    if fontsize_value is not None:
+                        has_explicit_size = True
+                if fp_dict.get("size") is not None:
+                    has_explicit_size = True
                 defaults["fontproperties"] = FontProperties(**fp_dict)
-                if "size" in fp_dict or "fontsize" in fp_dict:
-                    defaults.pop("fontsize", None)
             elif isinstance(fontproperties, FontProperties):
                 defaults["fontproperties"] = fontproperties
-                defaults.pop("fontsize", None)
+                has_explicit_size = True
             else:
                 defaults["fontproperties"] = FontProperties(fontproperties)
-                defaults.pop("fontsize", None)
+                has_explicit_size = True
+        if not has_explicit_size:
+            defaults["fontsize"] = 10
+        defaults["color"] = "black" if labelcolor is None else labelcolor
         return self._setup_props(text_props, defaults)
 
     def _setup_line_props(self) -> dict[str, Any]:
@@ -811,6 +863,24 @@ class CurlyVectorKey(Artist):
         self.set_transform(self._resolve_transform())
         for artist in self.get_children():
             artist.set_figure(fig)
+
+    def set_clip_on(self, b: bool) -> None:
+        super().set_clip_on(b)
+        if hasattr(self, "patch"):
+            for artist in self.get_children():
+                artist.set_clip_on(b)
+
+    def set_clip_box(self, clipbox: BboxBase | None) -> None:
+        super().set_clip_box(clipbox)
+        if hasattr(self, "patch"):
+            for artist in self.get_children():
+                artist.set_clip_box(clipbox)
+
+    def set_clip_path(self, path: Any, transform: Transform | None = None) -> None:
+        super().set_clip_path(path, transform)
+        if hasattr(self, "patch"):
+            for artist in self.get_children():
+                artist.set_clip_path(path, transform)
 
     def get_window_extent(self, renderer: RendererBase | None = None) -> Bbox:
         if not self.get_visible():

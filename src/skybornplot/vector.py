@@ -128,6 +128,8 @@ if TYPE_CHECKING:  # pragma: no cover
         arrowstyle: str
         linestyle: Any
         rasterized: bool
+        transform: Any
+        clip_on: bool
 
 
 __all__ = [
