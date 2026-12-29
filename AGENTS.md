@@ -41,4 +41,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --rust-quality --ramdi
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m pytest -o addopts= -p no:cacheprovider -q
 ```
 
-On macOS, pass `--ramdisk` to `tools/fast_verify.py` or wrap Rust commands with `./tools/with_ramdisk.sh` (and avoid writing temporary wheels to `/tmp/wheels`; use `$TMPDIR/wheels` or the ramdisk) to prevent SSD write amplification.
+On macOS, pass `--ramdisk` to `tools/fast_verify.py` or wrap Rust commands with `./tools/with_ramdisk.sh` (and use `$TMPDIR/wheels` or the ramdisk for temporary wheels) to prevent SSD write amplification.
