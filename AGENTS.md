@@ -32,6 +32,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --skip-rust --no-pytes
 PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --hygiene
 ruff check --no-cache src tests tools
 ruff format --check --no-cache src tests tools
+ruff format --no-cache src tests tools  # auto-format Python files
 mypy --config-file pyproject.toml --python-version 3.12 --no-incremental --cache-dir /dev/null src/skybornplot tools
 
 # 3. Rust quality & tests (use --ramdisk / ./tools/with_ramdisk.sh on macOS, or run on Linux/CI/compute-node)
