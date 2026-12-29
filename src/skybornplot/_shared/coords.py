@@ -119,12 +119,22 @@ def _resolve_dataarray_2d_coords(
     if has_dim0_1d and has_dim1_1d:
         k0 = _resolve_da_axis_kind(squeezed, dim0)
         k1 = _resolve_da_axis_kind(squeezed, dim1)
-        if k0 is None and k1 is None and allow_curvilinear:
+        has_cf_attrs = (
+            _classify_cf_axis_name_and_attrs(
+                "", getattr(squeezed.coords[dim0], "attrs", None)
+            )
+            is not None
+            and _classify_cf_axis_name_and_attrs(
+                "", getattr(squeezed.coords[dim1], "attrs", None)
+            )
+            is not None
+        )
+        if allow_curvilinear and not has_cf_attrs:
             aux = _find_curvilinear_aux_coords(squeezed, (dim0, dim1))
             if aux is not None:
                 lon_coord, lat_coord = aux
                 return lon_coord, lat_coord, squeezed, (dim0, dim1), True
-        if k0 == "lon" and k1 == "lat":
+        if k0 == "lon" and k1 != "lon":
             y_dim, x_dim = dim1, dim0
             aligned = squeezed.transpose(y_dim, x_dim)
         else:
@@ -253,6 +263,27 @@ def _resolve_vector_dataarray_pair(
                         f"{role_u} and {role_v} have mismatched coordinate values "
                         f"along dimension {dim!r}"
                     )
+    else:
+        v_aux = _find_curvilinear_aux_coords(v_aligned, target_dims)
+        if v_aux is not None:
+            u_lon = _filled_float_array(x_coord.data)
+            u_lat = _filled_float_array(y_coord.data)
+            v_lon = _filled_float_array(v_aux[0].data)
+            v_lat = _filled_float_array(v_aux[1].data)
+            if u_lon.shape != v_lon.shape or not np.allclose(
+                u_lon, v_lon, equal_nan=True
+            ):
+                raise ValueError(
+                    f"{role_u} and {role_v} have mismatched 2D longitude coordinates "
+                    f"for dims {target_dims}"
+                )
+            if u_lat.shape != v_lat.shape or not np.allclose(
+                u_lat, v_lat, equal_nan=True
+            ):
+                raise ValueError(
+                    f"{role_u} and {role_v} have mismatched 2D latitude coordinates "
+                    f"for dims {target_dims}"
+                )
 
     x_descending = False
     y_descending = False

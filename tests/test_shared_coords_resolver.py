@@ -176,6 +176,73 @@ class TestSharedAxisClassification:
         np.testing.assert_allclose(x_c.values, lon2d)
         np.testing.assert_allclose(y_c.values, lat2d)
 
+    def test_curvilinear_yx_with_1d_index_coords_and_2d_aux_coords(self):
+        ny, nx = 5, 6
+        jj, ii = np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij")
+        lon2d = 100.0 + 2.0 * ii + 0.3 * jj
+        lat2d = 20.0 + 1.5 * jj - 0.2 * ii
+        da = xr.DataArray(
+            np.ones((ny, nx)),
+            dims=("y", "x"),
+            coords={
+                "y": np.arange(ny, dtype=float),
+                "x": np.arange(nx, dtype=float),
+                "lon": (("y", "x"), lon2d),
+                "lat": (("y", "x"), lat2d),
+            },
+        )
+        x_c, y_c, aligned, target_dims, is_curv = _resolve_dataarray_2d_coords(da)
+        assert is_curv
+        assert target_dims == ("y", "x")
+        assert aligned.dims == ("y", "x")
+        np.testing.assert_allclose(x_c.values, lon2d)
+        np.testing.assert_allclose(y_c.values, lat2d)
+
+    def test_projected_yx_with_cf_attrs_keeps_1d_coords_over_2d_aux(self):
+        ny, nx = 5, 6
+        x1d = np.linspace(-5000.0, 5000.0, nx)
+        y1d = np.linspace(-4000.0, 4000.0, ny)
+        jj, ii = np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij")
+        da = xr.DataArray(
+            np.ones((ny, nx)),
+            dims=("y", "x"),
+            coords={
+                "y": (
+                    "y",
+                    y1d,
+                    {"standard_name": "projection_y_coordinate", "units": "m"},
+                ),
+                "x": (
+                    "x",
+                    x1d,
+                    {"standard_name": "projection_x_coordinate", "units": "m"},
+                ),
+                "lon": (("y", "x"), 100.0 + 2.0 * ii),
+                "lat": (("y", "x"), 20.0 + 1.5 * jj),
+            },
+        )
+        x_c, y_c, aligned, target_dims, is_curv = _resolve_dataarray_2d_coords(da)
+        assert not is_curv
+        assert target_dims == ("y", "x")
+        assert aligned.dims == ("y", "x")
+        np.testing.assert_allclose(x_c.values, x1d)
+        np.testing.assert_allclose(y_c.values, y1d)
+
+    def test_lon_pressure_cross_section_transposes_to_pressure_lon(self):
+        lon = np.linspace(100.0, 140.0, 8)
+        pressure = np.array([1000.0, 850.0, 700.0, 500.0, 300.0])
+        da = xr.DataArray(
+            np.ones((lon.size, pressure.size)),
+            dims=("lon", "pressure"),
+            coords={"lon": lon, "pressure": pressure},
+        )
+        x_c, y_c, aligned, target_dims, is_curv = _resolve_dataarray_2d_coords(da)
+        assert not is_curv
+        assert target_dims == ("pressure", "lon")
+        assert aligned.dims == ("pressure", "lon")
+        np.testing.assert_allclose(x_c.values, lon)
+        np.testing.assert_allclose(y_c.values, pressure)
+
 
 class TestCurlyVectorDataArrayEntry:
     """Verify curly_vector direct DataArray and optional-coord Dataset calls."""
@@ -513,6 +580,35 @@ class TestErrorHandlingAndLazyImport:
                 curly_vector(ax, u_da, v_wrong_dims)
             with pytest.raises(ValueError, match="lon"):
                 curly_vector(ax, u_da, v_wrong_coords)
+        finally:
+            plt.close(fig)
+
+    def test_mismatched_curvilinear_u_and_v_2d_coords_raise_value_error(self):
+        ny, nx = 5, 6
+        jj, ii = np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij")
+        lon2d = 100.0 + 2.0 * ii
+        lat2d = 20.0 + 1.5 * jj
+        u_da = xr.DataArray(
+            np.ones((ny, nx)),
+            dims=("j", "i"),
+            coords={"lon": (("j", "i"), lon2d), "lat": (("j", "i"), lat2d)},
+        )
+        v_da_bad_lon = xr.DataArray(
+            np.ones((ny, nx)),
+            dims=("j", "i"),
+            coords={"lon": (("j", "i"), lon2d + 0.5), "lat": (("j", "i"), lat2d)},
+        )
+        v_da_bad_lat = xr.DataArray(
+            np.ones((ny, nx)),
+            dims=("j", "i"),
+            coords={"lon": (("j", "i"), lon2d), "lat": (("j", "i"), lat2d - 0.5)},
+        )
+        fig, ax = plt.subplots()
+        try:
+            with pytest.raises(ValueError, match="2D longitude"):
+                curly_vector(ax, u_da, v_da_bad_lon)
+            with pytest.raises(ValueError, match="2D latitude"):
+                curly_vector(ax, u_da, v_da_bad_lat)
         finally:
             plt.close(fig)
 
