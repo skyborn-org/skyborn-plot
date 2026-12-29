@@ -143,6 +143,7 @@ def _streamline_from_dataset(
         target_extent=target_extent,
         isel=isel,
         pass_regridded=True,
+        func_name="streamline",
     )
 
 
@@ -174,6 +175,7 @@ def _streamline_from_arrays(
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
         pass_regridded=True,
+        func_name="streamline",
     )
 
 

@@ -2567,3 +2567,78 @@ class TestVectorAdapterAndKeyBugRegressions:
             assert mock_array_cv.call_args.kwargs["regridded"] is True
         finally:
             plt.close(fig)
+
+    def test_geoaxes_missing_transform_warning_guardrail(self):
+        import warnings
+
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        lon = np.linspace(-30.0, 30.0, 7)
+        lat = np.linspace(10.0, 50.0, 5)
+        u = np.ones((lat.size, lon.size), dtype=float)
+        v = np.zeros_like(u)
+
+        lon_da = xr.DataArray(
+            lon, dims=("lon",), attrs={"units": "degrees_east", "standard_name": "longitude"}
+        )
+        lat_da = xr.DataArray(
+            lat, dims=("lat",), attrs={"units": "degrees_north", "standard_name": "latitude"}
+        )
+        ds_geo = xr.Dataset(
+            {"u": (("lat", "lon"), u), "v": (("lat", "lon"), v)},
+            coords={"lon": lon_da, "lat": lat_da},
+        )
+
+        # Projected meter coordinates (both large values and small values with CF projected metadata)
+        xm = np.linspace(-2.0e6, 2.0e6, 7)
+        ym = np.linspace(-1.0e6, 1.0e6, 5)
+        xm_small_cf = xr.DataArray(
+            np.linspace(-50.0, 50.0, 7),
+            dims=("x",),
+            attrs={"standard_name": "projection_x_coordinate", "units": "m"},
+        )
+        ym_small_cf = xr.DataArray(
+            np.linspace(-40.0, 40.0, 5),
+            dims=("y",),
+            attrs={"standard_name": "projection_y_coordinate", "units": "m"},
+        )
+
+        fig = plt.figure(figsize=(8, 4))
+        ax_proj = fig.add_subplot(1, 2, 1, projection=ccrs.Robinson())
+        ax_geo = fig.add_subplot(1, 2, 2, projection=ccrs.PlateCarree())
+        try:
+            # 1. Degree-range numpy arrays on projected GeoAxes without transform -> warns
+            with pytest.warns(UserWarning) as rec:
+                curly_vector(ax_proj, lon, lat, u, v, density=0.5)
+            msg = str(rec[0].message)
+            assert "curly_vector()" in msg
+            assert "Robinson" in msg
+            assert "transform=ccrs.PlateCarree()" in msg
+            assert "transform=ax.projection" in msg
+
+            # 2. CF geographic Dataset on projected GeoAxes without transform -> warns
+            with pytest.warns(UserWarning, match=r"curly_vector\(\).*Robinson"):
+                curly_vector(ds_geo, u="u", v="v", ax=ax_proj, density=0.5)
+
+            # 3. Silent cases: PlateCarree axes, explicit transforms, projected meters, CF projected, regrid_shape
+            with warnings.catch_warnings(record=True) as silent_rec:
+                warnings.simplefilter("always", UserWarning)
+                curly_vector(ax_geo, lon, lat, u, v, density=0.5)
+                curly_vector(ax_proj, lon, lat, u, v, transform=ccrs.PlateCarree(), density=0.5)
+                curly_vector(ax_proj, lon, lat, u, v, transform=ax_proj.projection, density=0.5)
+                curly_vector(ax_proj, xm, ym, u, v, density=0.5)
+                curly_vector(ax_proj, xm_small_cf, ym_small_cf, u, v, density=0.5)
+                curly_vector(
+                    ax_proj,
+                    lon,
+                    lat,
+                    u,
+                    v,
+                    transform=ccrs.PlateCarree(),
+                    regrid_shape=(6, 5),
+                    density=0.5,
+                )
+            user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
+            assert not user_warns, [str(w.message) for w in user_warns]
+        finally:
+            plt.close(fig)

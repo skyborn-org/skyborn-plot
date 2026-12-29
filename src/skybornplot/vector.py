@@ -969,6 +969,7 @@ def _prepare_curly_vector_dataset_inputs(
     color,
     linewidth,
     density,
+    **overrides,
 ):
     return _entry_adapter._prepare_vector_inputs(
         ax,
@@ -985,6 +986,7 @@ def _prepare_curly_vector_dataset_inputs(
         density,
         regrid_curvilinear_vectors_fn=_regrid_curvilinear_vectors,
         regrid_cartopy_vectors_fn=_regrid_cartopy_vectors,
+        **overrides,
     )
 
 

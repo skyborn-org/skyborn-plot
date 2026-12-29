@@ -17,6 +17,7 @@ from .._shared.coords import (
     _is_geographic_crs,
     _is_xarray_dataarray,
     _resolve_vector_dataarray_pair,
+    _warn_if_missing_geoaxes_transform,
 )
 from .._shared.style import _resolve_curly_style_aliases
 from . import cartopy_vector as _cartopy_adapter
@@ -63,6 +64,9 @@ def _prepare_curly_vector_dataset_inputs_impl(
     extract_regular_grid_from_regridded_vectors_fn=(
         _cartopy_adapter._extract_regular_grid_from_regridded_vectors
     ),
+    func_name: str = "curly_vector",
+    x_meta: Any = None,
+    y_meta: Any = None,
 ):
     src_crs = transform if is_cartopy_crs_like_fn(transform) else None
     color_field = maybe_as_scalar_field_fn(color, u.shape)
@@ -111,6 +115,15 @@ def _prepare_curly_vector_dataset_inputs_impl(
                 linewidth = scalar_grid
 
     if regrid_shape is None:
+        if transform is None:
+            _warn_if_missing_geoaxes_transform(
+                ax,
+                x_meta if x_meta is not None else x,
+                y_meta if y_meta is not None else y,
+                transform,
+                func_name=func_name,
+                stacklevel=5,
+            )
         if src_crs is not None:
             transform = src_crs._as_mpl_transform(ax)
         return x, y, u, v, color, linewidth, transform
@@ -212,6 +225,9 @@ def _finalize_prepared_inputs(
     polar,
     cyclic,
     prepare_inputs_fn,
+    func_name: str = "curly_vector",
+    x_meta: Any = None,
+    y_meta: Any = None,
 ):
     if polar and (regrid_shape is not None or _is_curvilinear_grid(x, y)):
         u, v = _convert_polar_to_cartesian(u, v)
@@ -231,6 +247,9 @@ def _finalize_prepared_inputs(
         color=color,
         linewidth=linewidth,
         density=density,
+        func_name=func_name,
+        x_meta=x_meta,
+        y_meta=y_meta,
     )
     if regrid_shape is not None and start_points is not None:
         start_points = _transform_regridded_start_points(
@@ -274,6 +293,7 @@ def _dispatch_plot_from_dataset(
     prepare_dataset_style_field_fn=_dataset_adapter._prepare_dataset_style_field,
     gca_fn=plt.gca,
     prepare_inputs_fn=_prepare_vector_inputs,
+    func_name: str = "curly_vector",
 ):
     color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
 
@@ -336,6 +356,9 @@ def _dispatch_plot_from_dataset(
         polar=forward_kwargs["polar"],
         cyclic=forward_kwargs["cyclic"],
         prepare_inputs_fn=prepare_inputs_fn,
+        func_name=func_name,
+        x_meta=source_metadata.get("x_coord"),
+        y_meta=source_metadata.get("y_coord"),
     )
 
     call_kwargs = dict(forward_kwargs)
@@ -386,6 +409,7 @@ def _dispatch_plot_from_arrays(
     resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
     asarray_fn=_filled_array_preserving_float32,
     prepare_inputs_fn=_prepare_vector_inputs,
+    func_name: str = "curly_vector",
 ):
     color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
 
@@ -424,6 +448,9 @@ def _dispatch_plot_from_arrays(
         polar=forward_kwargs["polar"],
         cyclic=forward_kwargs["cyclic"],
         prepare_inputs_fn=prepare_inputs_fn,
+        func_name=func_name,
+        x_meta=x,
+        y_meta=y,
     )
 
     call_kwargs = dict(forward_kwargs)

@@ -2451,3 +2451,63 @@ class TestIssue46To55Regressions:
                 assert np.all(np.abs(np.diff(arr[:, 0])) < np.pi)
         finally:
             plt.close(fig)
+
+    def test_streamline_geoaxes_missing_transform_warning_guardrail(self):
+        import warnings
+
+        ccrs = pytest.importorskip("cartopy.crs")
+        xr = pytest.importorskip("xarray")
+
+        lon = np.linspace(-25.0, 25.0, 8)
+        lat = np.linspace(15.0, 55.0, 6)
+        u = np.full((lat.size, lon.size), 5.0, dtype=float)
+        v = np.full((lat.size, lon.size), 1.0, dtype=float)
+
+        u_da = xr.DataArray(
+            u,
+            dims=("lat", "lon"),
+            coords={
+                "lon": ("lon", lon, {"units": "degrees_east"}),
+                "lat": ("lat", lat, {"units": "degrees_north"}),
+            },
+        )
+        v_da = xr.DataArray(v, dims=("lat", "lon"), coords=u_da.coords)
+
+        xm = np.linspace(-1.5e6, 1.5e6, 8)
+        ym = np.linspace(-1.0e6, 1.0e6, 6)
+
+        fig = plt.figure(figsize=(8, 4))
+        ax_proj = fig.add_subplot(1, 2, 1, projection=ccrs.Mercator())
+        ax_geo = fig.add_subplot(1, 2, 2, projection=ccrs.PlateCarree())
+        try:
+            with pytest.warns(UserWarning) as rec:
+                streamline(ax_proj, lon, lat, u, v, density=0.6)
+            msg = str(rec[0].message)
+            assert "streamline()" in msg
+            assert "Mercator" in msg
+            assert "transform=ccrs.PlateCarree()" in msg
+            assert "transform=ax.projection" in msg
+
+            with pytest.warns(UserWarning, match=r"streamline\(\).*Mercator"):
+                streamline(ax_proj, u_da, v_da, density=0.6)
+
+            with warnings.catch_warnings(record=True) as silent_rec:
+                warnings.simplefilter("always", UserWarning)
+                streamline(ax_geo, lon, lat, u, v, density=0.6)
+                streamline(ax_proj, lon, lat, u, v, transform=ccrs.PlateCarree(), density=0.6)
+                streamline(ax_proj, lon, lat, u, v, transform=ax_proj.projection, density=0.6)
+                streamline(ax_proj, xm, ym, u, v, density=0.6)
+                streamline(
+                    ax_proj,
+                    lon,
+                    lat,
+                    u,
+                    v,
+                    transform=ccrs.PlateCarree(),
+                    regrid_shape=(6, 5),
+                    density=0.6,
+                )
+            user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
+            assert not user_warns, [str(w.message) for w in user_warns]
+        finally:
+            plt.close(fig)

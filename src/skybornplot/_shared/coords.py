@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import warnings
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,21 @@ _LON_STANDARD_NAMES = frozenset({"longitude", "grid_longitude", "projection_x_co
 _LAT_STANDARD_NAMES = frozenset({"latitude", "grid_latitude", "projection_y_coordinate"})
 _LON_UNIT_SUBSTRINGS = ("degrees_east", "degree_east", "degrees_e", "degree_e")
 _LAT_UNIT_SUBSTRINGS = ("degrees_north", "degree_north", "degrees_n", "degree_n")
+_PROJECTED_STANDARD_NAMES = frozenset({"projection_x_coordinate", "projection_y_coordinate"})
+_PROJECTED_UNIT_TOKENS = frozenset(
+    {
+        "m",
+        "meter",
+        "meters",
+        "metre",
+        "metres",
+        "km",
+        "kilometer",
+        "kilometers",
+        "kilometre",
+        "kilometres",
+    }
+)
 
 
 def _classify_cf_axis_name_and_attrs(
@@ -572,6 +588,82 @@ def _is_geographic_crs(crs: Any) -> bool:
 def _is_geographic_transform(ax: Any, transform: Any) -> bool:
     """Return whether plotting coordinates represent geographic degrees."""
     return _is_geographic_crs(_extract_source_crs(ax, transform))
+
+
+def _has_projected_cf_metadata(coord: Any) -> bool:
+    """Return True when *coord* carries CF projected coordinate or linear unit metadata."""
+    attrs = getattr(coord, "attrs", None)
+    if not isinstance(attrs, Mapping):
+        return False
+    std = str(attrs.get("standard_name", "")).strip().lower()
+    if std in _PROJECTED_STANDARD_NAMES:
+        return True
+    units = str(attrs.get("units", "")).strip().lower()
+    return units in _PROJECTED_UNIT_TOKENS
+
+
+def _has_geographic_cf_metadata(coord: Any) -> bool:
+    """Return True when *coord* carries CF geographic degree metadata."""
+    attrs = getattr(coord, "attrs", None)
+    if not isinstance(attrs, Mapping):
+        return False
+    geo_attrs = {key: attrs[key] for key in ("standard_name", "units") if key in attrs}
+    if not geo_attrs:
+        return False
+    return _classify_cf_axis_name_and_attrs("", geo_attrs) in {"lon", "lat"}
+
+
+def _finite_minmax(values: Any) -> tuple[float, float] | None:
+    """Return ``(min, max)`` across finite elements of *values*, or ``None`` if none exist."""
+    try:
+        arr = _filled_float_array(values)
+    except (TypeError, ValueError):
+        return None
+    if arr.size == 0:
+        return None
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return None
+    return float(np.min(finite)), float(np.max(finite))
+
+
+def _warn_if_missing_geoaxes_transform(
+    ax: Any,
+    x: Any,
+    y: Any,
+    transform: Any,
+    *,
+    func_name: str,
+    stacklevel: int = 3,
+) -> None:
+    """Emit a ``UserWarning`` when degree-like inputs omit ``transform`` on projected GeoAxes."""
+    if transform is not None:
+        return
+    projection = getattr(ax, "projection", None)
+    if projection is None or _is_geographic_crs(projection):
+        return
+    if _has_projected_cf_metadata(x) or _has_projected_cf_metadata(y):
+        return
+    x_bounds = _finite_minmax(x)
+    y_bounds = _finite_minmax(y)
+    if x_bounds is None or y_bounds is None:
+        return
+    has_geo_cf = _has_geographic_cf_metadata(x) or _has_geographic_cf_metadata(y)
+    in_degree_range = (
+        x_bounds[0] >= -360.0 and x_bounds[1] <= 360.0 and y_bounds[0] >= -90.0 and y_bounds[1] <= 90.0
+    )
+    if not (has_geo_cf or in_degree_range):
+        return
+    proj_name = type(projection).__name__
+    warnings.warn(
+        f"{func_name}() received degree-like coordinates on a projected {proj_name} GeoAxes "
+        "without a 'transform' argument; coordinates will be interpreted in axes projection units "
+        "(axes.transData). Pass transform=ccrs.PlateCarree() for geographic lon/lat degrees, "
+        "or pass transform=ax.projection (or transform=ax.transData) to silence this warning "
+        "for projected coordinates.",
+        UserWarning,
+        stacklevel=stacklevel,
+    )
 
 
 def _unwrap_longitudes_2d(lon2d: Any) -> np.ndarray:
