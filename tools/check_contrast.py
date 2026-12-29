@@ -26,6 +26,11 @@ HEX_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 RGBA_RE = re.compile(r"^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$")
 TRANSLATE_RE = re.compile(r"translate\(\s*([-0-9.]+)(?:[\s,]+([-0-9.]+))?\s*\)")
 
+NAMED_COLORS: dict[str, RGBA] = {
+    "black": (0.0, 0.0, 0.0, 1.0),
+    "white": (255.0, 255.0, 255.0, 1.0),
+}
+
 
 @dataclass(frozen=True)
 class ContrastFailure:
@@ -44,8 +49,12 @@ class SvgShape:
 
 
 def parse_color(value: str) -> RGBA | None:
-    """Parse an SVG hex or rgb()/rgba() color string into (r, g, b, a)."""
+    """Parse an SVG hex, rgb()/rgba(), or supported named color string into (r, g, b, a)."""
     cleaned = value.strip()
+    named = NAMED_COLORS.get(cleaned.lower())
+    if named is not None:
+        return named
+
     hex_match = HEX_RE.match(cleaned)
     if hex_match:
         digits = hex_match.group(1)
@@ -205,55 +214,68 @@ def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
         elif tag == "text":
             x = cur_x + _parse_float(elem.attrib.get("x"))
             y = cur_y + _parse_float(elem.attrib.get("y"))
-            base_fill = elem.attrib.get("fill", "#000000")
             base_size = _parse_float(elem.attrib.get("font-size"), 12.0)
-            base_weight = elem.attrib.get("font-weight")
             # Sample slightly above baseline (y - 0.35 * size) to land inside the glyph box
             sample_y = y - 0.35 * base_size
             bg_rgb = _background_at(x, sample_y, shapes)
 
-            if (elem.text or "").strip():
-                fg = parse_color(base_fill)
-                if fg is not None:
-                    eff_fg = composite(fg, bg_rgb)
-                    ratio = contrast_ratio(eff_fg, bg_rgb)
-                    minimum = _min_ratio_for_font(base_size, base_weight)
-                    if ratio < minimum:
-                        snippet = (elem.text or "").strip()[:40]
-                        failures.append(
-                            ContrastFailure(
-                                source=source,
-                                label=f'<text "{snippet}">',
-                                ratio=ratio,
-                                minimum=minimum,
-                                detail=f"fill={base_fill} on {_format_rgb(bg_rgb)}",
-                            )
+            def check_segment(
+                label_tag: str,
+                raw_text: str | None,
+                fill_str: str,
+                font_size: float,
+                font_weight: str | None,
+            ) -> None:
+                snippet = (raw_text or "").strip()
+                if not snippet:
+                    return
+                if fill_str.strip().lower() == "none":
+                    return
+                minimum = _min_ratio_for_font(font_size, font_weight)
+                fg = parse_color(fill_str)
+                if fg is None:
+                    failures.append(
+                        ContrastFailure(
+                            source=source,
+                            label=f'<{label_tag} "{snippet[:40]}">',
+                            ratio=0.0,
+                            minimum=minimum,
+                            detail=f"unparseable fill={fill_str!r}",
                         )
+                    )
+                    return
+                eff_fg = composite(fg, bg_rgb)
+                ratio = contrast_ratio(eff_fg, bg_rgb)
+                if ratio < minimum:
+                    failures.append(
+                        ContrastFailure(
+                            source=source,
+                            label=f'<{label_tag} "{snippet[:40]}">',
+                            ratio=ratio,
+                            minimum=minimum,
+                            detail=f"fill={fill_str} on {_format_rgb(bg_rgb)}",
+                        )
+                    )
 
-            for child in elem:
-                if _local_tag(child.tag) != "tspan":
-                    continue
-                if not (child.text or "").strip():
-                    continue
-                child_fill = child.attrib.get("fill", base_fill)
-                child_size = _parse_float(child.attrib.get("font-size"), base_size)
-                child_weight = child.attrib.get("font-weight", base_weight)
-                fg = parse_color(child_fill)
-                if fg is not None:
-                    eff_fg = composite(fg, bg_rgb)
-                    ratio = contrast_ratio(eff_fg, bg_rgb)
-                    minimum = _min_ratio_for_font(child_size, child_weight)
-                    if ratio < minimum:
-                        snippet = (child.text or "").strip()[:40]
-                        failures.append(
-                            ContrastFailure(
-                                source=source,
-                                label=f'<tspan "{snippet}">',
-                                ratio=ratio,
-                                minimum=minimum,
-                                detail=f"fill={child_fill} on {_format_rgb(bg_rgb)}",
-                            )
-                        )
+            def walk_text(
+                node: ET.Element,
+                inherited_fill: str,
+                inherited_size: float,
+                inherited_weight: str | None,
+            ) -> None:
+                node_tag = _local_tag(node.tag)
+                node_fill = node.attrib.get("fill", inherited_fill)
+                node_size = _parse_float(node.attrib.get("font-size"), inherited_size)
+                node_weight = node.attrib.get("font-weight", inherited_weight)
+
+                check_segment(node_tag, node.text, node_fill, node_size, node_weight)
+
+                for child in node:
+                    if _local_tag(child.tag) == "tspan":
+                        walk_text(child, node_fill, node_size, node_weight)
+                    check_segment(node_tag, child.tail, node_fill, node_size, node_weight)
+
+            walk_text(elem, "#000000", 12.0, None)
             return
 
         for child in elem:
@@ -283,7 +305,7 @@ def run_repo_checks(repo_root: pathlib.Path) -> tuple[int, list[ContrastFailure]
 
 
 def run_self_test() -> int:
-    """Verify the checker detects low-contrast SVG text fills."""
+    """Verify the checker detects low-contrast and unparseable SVG text fills."""
     bad_svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">'
         '<rect x="0" y="0" width="120" height="40" fill="#ecfdf5"/>'
@@ -294,10 +316,51 @@ def run_self_test() -> int:
         print("SELF-TEST FAIL: expected low-contrast SVG text to fail", file=sys.stderr)
         return 1
 
+    nested_tspan_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40">'
+        '<rect x="0" y="0" width="160" height="40" fill="#ecfdf5"/>'
+        '<text x="20" y="24" font-size="10" fill="#0f172a">'
+        '<tspan>outer <tspan fill="#1B9E77">nested</tspan></tspan>'
+        "</text>"
+        "</svg>"
+    )
+    nested_failures = check_svg_text("synthetic-nested.svg", nested_tspan_svg)
+    if not any("nested" in item.label for item in nested_failures):
+        print("SELF-TEST FAIL: expected low-contrast nested <tspan> to fail", file=sys.stderr)
+        return 1
+
+    tail_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40">'
+        '<rect x="0" y="0" width="160" height="40" fill="#ecfdf5"/>'
+        '<text x="20" y="24" font-size="10" fill="#1B9E77">'
+        '<tspan fill="#0f172a">lead</tspan> trailing text'
+        "</text>"
+        "</svg>"
+    )
+    tail_failures = check_svg_text("synthetic-tail.svg", tail_svg)
+    if not any("trailing text" in item.label for item in tail_failures):
+        print("SELF-TEST FAIL: expected low-contrast <tspan> tail text to fail", file=sys.stderr)
+        return 1
+
+    unparseable_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40">'
+        '<rect x="0" y="0" width="160" height="40" fill="#ffffff"/>'
+        '<text x="20" y="24" font-size="10" fill="#12345">bad hex</text>'
+        '<text x="80" y="24" font-size="10" fill="chartreuse">unknown</text>'
+        "</svg>"
+    )
+    unparseable_failures = check_svg_text("synthetic-unparseable.svg", unparseable_svg)
+    if len(unparseable_failures) != 2:
+        print("SELF-TEST FAIL: expected unparseable fills to fail", file=sys.stderr)
+        return 1
+
     good_svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">'
-        '<rect x="0" y="0" width="120" height="40" fill="#ecfdf5"/>'
-        '<text x="60" y="24" font-size="10" fill="#117A5C">24.80x</text>'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40">'
+        '<rect x="0" y="0" width="160" height="40" fill="#ecfdf5"/>'
+        '<text x="20" y="24" font-size="10" fill="#117A5C">24.80x</text>'
+        '<text x="80" y="24" font-size="10" fill="black">'
+        '<tspan>ok <tspan fill="#0f172a">inner</tspan></tspan> tail'
+        "</text>"
         "</svg>"
     )
     if check_svg_text("synthetic-good.svg", good_svg):
