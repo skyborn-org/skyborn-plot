@@ -226,6 +226,7 @@ def test_fast_verify_rust_crate_dag_and_full_ci_triggers() -> None:
         pr_has_full_ci_label=True,
     )
     assert labeled_plan.full_ci
+    assert labeled_plan.use_full_matrix
     assert labeled_plan.rust_quality
     assert labeled_plan.rust_test
     assert labeled_plan.rust_os_matrix == fast_verify.FULL_RUST_OS_MATRIX
@@ -244,10 +245,33 @@ def test_fast_verify_rust_crate_dag_and_full_ci_triggers() -> None:
         input_full_matrix=False,
     )
     assert sched_plan.full_ci
+    assert sched_plan.use_full_matrix
     assert sched_plan.rust_test
     assert sched_plan.rust_os_matrix == fast_verify.FULL_RUST_OS_MATRIX
     assert sched_plan.rust_os_matrix == ("ubuntu-24.04", "ubuntu-24.04-arm", "windows-latest")
     assert sched_plan.python_matrix == fast_verify.FULL_PYTHON_MATRIX
+
+    private_push = fast_verify.build_verification_plan(
+        ["rust/skybornplot-py/src/lib.rs"],
+        event_name="push",
+        repo_private=True,
+        input_full_matrix=False,
+    )
+    assert private_push.full_ci
+    assert not private_push.use_full_matrix
+    assert private_push.rust_os_matrix == fast_verify.FAST_RUST_OS_MATRIX
+    assert private_push.python_matrix == fast_verify.FAST_PYTHON_MATRIX
+
+    private_dispatch = fast_verify.build_verification_plan(
+        [],
+        event_name="workflow_dispatch",
+        repo_private=True,
+        input_full_matrix=True,
+    )
+    assert private_dispatch.full_ci
+    assert private_dispatch.use_full_matrix
+    assert private_dispatch.rust_os_matrix == fast_verify.FULL_RUST_OS_MATRIX
+    assert private_dispatch.python_matrix == fast_verify.FULL_PYTHON_MATRIX
 
 
 def test_fast_verify_ci_plan_writes_github_outputs(
@@ -279,11 +303,13 @@ def test_fast_verify_ci_plan_writes_github_outputs(
         "type_check",
         "python_test",
         "full_ci",
+        "use_full_matrix",
         "rust_os_matrix",
         "python_matrix",
     }
     assert raw["rust_quality"] == "false"
     assert raw["python_test"] == "true"
+    assert raw["use_full_matrix"] == "false"
     assert json.loads(raw["rust_os_matrix"]) == ["ubuntu-24.04"]
 
 
