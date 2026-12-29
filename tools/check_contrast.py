@@ -1,23 +1,40 @@
 #!/usr/bin/env python3
-"""Verify WCAG 2.2 AA color contrast for SVG diagrams in ``assets/*.svg``.
+"""Verify WCAG 2.2 AA & AAA color contrast and theme sync for ``assets/*.svg``.
 
-Checks ``<text>`` and ``<tspan>`` fills against their enclosing SVG shape
-backgrounds (normal text >= 4.5:1, large text >= 3.0:1).
+Checks every ``<text>`` and ``<tspan>`` element against its enclosing SVG shape
+backgrounds across all five rendering modes:
+- ``fallback`` (literal XML attributes when ``<style>`` is stripped, AA >= 4.5:1)
+- ``light`` (CSS light mode, AA >= 4.5:1)
+- ``dark`` (``prefers-color-scheme: dark``, AA >= 4.5:1)
+- ``hc_light`` (``prefers-contrast: more``, AAA >= 7.0:1)
+- ``hc_dark`` (``prefers-color-scheme: dark`` + ``prefers-contrast: more``, AAA >= 7.0:1)
+
+Also verifies in-process synchronization with ``tools/generate_themed_svgs.py``,
+absence of dead CSS selectors in ``<style id="skyborn-theme">``, and verbatim
+inline ``<text>``/``<tspan>`` whitespace integrity.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import pathlib
 import re
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from types import ModuleType
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-NORMAL_TEXT_MIN_RATIO = 4.5
-LARGE_TEXT_MIN_RATIO = 3.0
+NORMAL_AA_MIN_RATIO = 4.5
+LARGE_AA_MIN_RATIO = 3.0
+NORMAL_AAA_MIN_RATIO = 7.0
+LARGE_AAA_MIN_RATIO = 4.5
+
+# Backward-compatible aliases.
+NORMAL_TEXT_MIN_RATIO = NORMAL_AA_MIN_RATIO
+LARGE_TEXT_MIN_RATIO = LARGE_AA_MIN_RATIO
 
 RGBA = tuple[float, float, float, float]
 RGB = tuple[float, float, float]
@@ -25,11 +42,30 @@ RGB = tuple[float, float, float]
 HEX_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 RGBA_RE = re.compile(r"^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$")
 TRANSLATE_RE = re.compile(r"translate\(\s*([-0-9.]+)(?:[\s,]+([-0-9.]+))?\s*\)")
+COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+VAR_REF_RE = re.compile(r"^var\(\s*(--[a-zA-Z0-9_-]+)\s*\)$")
+ATTR_PRED_RE = re.compile(r'\[([a-zA-Z0-9_-]+)="([^"]*)"\]')
+SIMPLE_SEL_RE = re.compile(
+    r"^(?:#(?P<id>[a-zA-Z0-9_-]+))?"
+    r"(?P<tag>[a-zA-Z][a-zA-Z0-9_-]*)?"
+    r"(?P<classes>(?:\.[a-zA-Z0-9_-]+)*)"
+    r'(?P<attrs>(?:\[[a-zA-Z0-9_-]+="[^"]*"\])*)'
+    r"(?P<pseudo>:[a-zA-Z0-9_-]+)?$"
+)
+
+FORBIDDEN_FALLBACK_TEXT_FILLS = frozenset({"#1b9e77", "#d95f02", "#2e86ab"})
 
 NAMED_COLORS: dict[str, RGBA] = {
     "black": (0.0, 0.0, 0.0, 1.0),
     "white": (255.0, 255.0, 255.0, 1.0),
 }
+
+THEME_MODES: tuple[tuple[str, bool], ...] = (
+    ("light", False),
+    ("dark", False),
+    ("hc_light", True),
+    ("hc_dark", True),
+)
 
 
 @dataclass(frozen=True)
@@ -46,6 +82,26 @@ class SvgShape:
     kind: str  # "rect" | "circle"
     coords: tuple[float, float, float, float]
     color: RGBA
+
+
+@dataclass(frozen=True)
+class SimpleSelector:
+    req_id: str | None
+    req_tag: str | None
+    req_classes: tuple[str, ...]
+    req_attrs: tuple[tuple[str, str], ...]
+    pseudo: str | None
+
+
+@dataclass(frozen=True)
+class CssRule:
+    media: str | None
+    selector: str
+    combinator: str  # "single" | "child" | "descendant"
+    parts: tuple[SimpleSelector, ...]
+    specificity: tuple[int, int, int]
+    order: int
+    declarations: dict[str, str]
 
 
 def parse_color(value: str) -> RGBA | None:
@@ -136,8 +192,8 @@ def _parse_translate(transform: str | None) -> tuple[float, float]:
     return (dx, dy)
 
 
-def _background_at(x: float, y: float, shapes: list[SvgShape]) -> RGB:
-    bg: RGB = (255.0, 255.0, 255.0)
+def _background_at(x: float, y: float, shapes: list[SvgShape], canvas_bg: RGB) -> RGB:
+    bg: RGB = canvas_bg
     for shape in shapes:
         if shape.kind == "rect":
             rx, ry, rw, rh = shape.coords
@@ -150,32 +206,392 @@ def _background_at(x: float, y: float, shapes: list[SvgShape]) -> RGB:
     return bg
 
 
-def _min_ratio_for_font(font_size_px: float, font_weight: str | None) -> float:
+def _min_ratio_for_font(font_size_px: float, font_weight: str | None, *, high_contrast: bool) -> float:
     is_bold = font_weight in {"bold", "700", "800", "900"}
-    if font_size_px >= 24.0 or (is_bold and font_size_px >= 18.66):
-        return LARGE_TEXT_MIN_RATIO
-    return NORMAL_TEXT_MIN_RATIO
+    is_large = font_size_px >= 24.0 or (is_bold and font_size_px >= 18.66)
+    if high_contrast:
+        return LARGE_AAA_MIN_RATIO if is_large else NORMAL_AAA_MIN_RATIO
+    return LARGE_AA_MIN_RATIO if is_large else NORMAL_AA_MIN_RATIO
 
 
 def _format_rgb(rgb: RGB) -> str:
     return f"rgb({rgb[0]:.0f}, {rgb[1]:.0f}, {rgb[2]:.0f})"
 
 
-def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
-    """Check WCAG AA contrast for every <text> and <tspan> in an SVG document."""
-    root = ET.fromstring(svg_xml)
+def _media_matches_mode(media: str | None, mode: str) -> bool:
+    if media is None:
+        return True
+    cond = " ".join(media.lower().split())
+    has_dark = "prefers-color-scheme:dark" in cond or "prefers-color-scheme: dark" in cond
+    has_hc = "prefers-contrast:more" in cond or "prefers-contrast: more" in cond
+    if has_dark and has_hc:
+        return mode == "hc_dark"
+    if has_dark:
+        return mode in {"dark", "hc_dark"}
+    if has_hc:
+        return mode in {"hc_light", "hc_dark"}
+    return False
+
+
+def _compile_simple_selector(part: str) -> SimpleSelector | None:
+    m = SIMPLE_SEL_RE.match(part.strip())
+    if not m:
+        return None
+    classes_raw = m.group("classes")
+    classes = tuple(c for c in classes_raw.split(".") if c) if classes_raw else ()
+    attrs_raw = m.group("attrs")
+    attrs = tuple(ATTR_PRED_RE.findall(attrs_raw)) if attrs_raw else ()
+    return SimpleSelector(
+        req_id=m.group("id"),
+        req_tag=m.group("tag"),
+        req_classes=classes,
+        req_attrs=attrs,
+        pseudo=m.group("pseudo"),
+    )
+
+
+def _compile_selector(selector: str) -> tuple[str, tuple[SimpleSelector, ...], tuple[int, int, int]]:
+    sel = selector.strip()
+    if ">" in sel:
+        raw_parts = [p.strip() for p in sel.split(">") if p.strip()]
+        combinator = "child"
+    else:
+        raw_parts = sel.split()
+        combinator = "single" if len(raw_parts) == 1 else "descendant"
+
+    compiled: list[SimpleSelector] = []
+    ids = 0
+    attrs_classes = 0
+    tags = 0
+    for part in raw_parts:
+        s = _compile_simple_selector(part)
+        if s is None:
+            return (combinator, (), (0, 0, 0))
+        compiled.append(s)
+        if s.req_id:
+            ids += 1
+        if s.req_tag:
+            tags += 1
+        attrs_classes += len(s.req_classes) + len(s.req_attrs) + (1 if s.pseudo else 0)
+    return (combinator, tuple(compiled), (ids, attrs_classes, tags))
+
+
+def _parse_css_rules(css_text: str) -> list[CssRule]:
+    """Parse flat and @media-nested CSS rules from an SVG ``<style>`` block."""
+    clean = COMMENT_RE.sub("", css_text)
+    rules: list[CssRule] = []
+    order = 0
+
+    def _walk_css(text: str, media: str | None) -> None:
+        nonlocal order
+        pos = 0
+        length = len(text)
+        while pos < length:
+            brace = text.find("{", pos)
+            if brace == -1:
+                break
+            header = " ".join(text[pos:brace].split())
+            depth = 0
+            end = brace
+            while end < length:
+                if text[end] == "{":
+                    depth += 1
+                elif text[end] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                end += 1
+            body = text[brace + 1 : end]
+            pos = end + 1
+            if header.startswith("@media"):
+                _walk_css(body, header)
+                continue
+            decls: dict[str, str] = {}
+            for chunk in body.split(";"):
+                if ":" not in chunk:
+                    continue
+                prop, val = chunk.split(":", 1)
+                prop = prop.strip()
+                val = val.strip()
+                if prop and val:
+                    decls[prop] = val
+            if not decls:
+                continue
+            for sel in header.split(","):
+                sel_clean = sel.strip()
+                if not sel_clean:
+                    continue
+                combinator, parts, specificity = _compile_selector(sel_clean)
+                rules.append(
+                    CssRule(
+                        media=media,
+                        selector=sel_clean,
+                        combinator=combinator,
+                        parts=parts,
+                        specificity=specificity,
+                        order=order,
+                        declarations=decls,
+                    )
+                )
+                order += 1
+
+    _walk_css(clean, None)
+    return rules
+
+
+def _match_simple_selector(
+    compiled: SimpleSelector,
+    elem: ET.Element,
+    *,
+    elem_tag: str,
+    is_first_of_type: bool,
+) -> bool:
+    if compiled.req_tag is not None and elem_tag != compiled.req_tag:
+        return False
+    if compiled.req_id is not None and elem.attrib.get("id") != compiled.req_id:
+        return False
+    if compiled.req_attrs:
+        attrib = elem.attrib
+        for attr_name, attr_val in compiled.req_attrs:
+            if attrib.get(attr_name) != attr_val:
+                return False
+    if compiled.req_classes:
+        elem_classes = elem.attrib.get("class", "").split()
+        for cls in compiled.req_classes:
+            if cls not in elem_classes:
+                return False
+    if compiled.pseudo == ":first-of-type" and not is_first_of_type:
+        return False
+    if compiled.pseudo == ":root":
+        return elem_tag == "svg"
+    return True
+
+
+def _rule_matches_element(
+    rule: CssRule,
+    ancestors: list[tuple[ET.Element, str, bool]],
+    elem: ET.Element,
+    *,
+    elem_tag: str,
+    is_first_of_type: bool,
+) -> bool:
+    """Match a pre-compiled simple, child (``>``), or descendant rule against ``elem``."""
+    parts = rule.parts
+    if not parts:
+        return False
+    if rule.combinator == "single":
+        return _match_simple_selector(parts[0], elem, elem_tag=elem_tag, is_first_of_type=is_first_of_type)
+    if rule.combinator == "child":
+        if len(parts) != 2 or not ancestors:
+            return False
+        if not _match_simple_selector(parts[1], elem, elem_tag=elem_tag, is_first_of_type=is_first_of_type):
+            return False
+        parent_elem, parent_tag, parent_first = ancestors[-1]
+        return _match_simple_selector(
+            parts[0], parent_elem, elem_tag=parent_tag, is_first_of_type=parent_first
+        )
+    if not _match_simple_selector(parts[-1], elem, elem_tag=elem_tag, is_first_of_type=is_first_of_type):
+        return False
+    idx = len(parts) - 2
+    for anc_elem, anc_tag, anc_first in reversed(ancestors):
+        if _match_simple_selector(parts[idx], anc_elem, elem_tag=anc_tag, is_first_of_type=anc_first):
+            idx -= 1
+            if idx < 0:
+                return True
+    return False
+
+
+def _resolve_custom_vars(rules: list[CssRule], mode: str) -> dict[str, str]:
+    """Resolve ``:root`` CSS custom properties active for ``mode``."""
+    resolved: dict[str, str] = {}
+    for rule in rules:
+        if rule.selector == ":root" and _media_matches_mode(rule.media, mode):
+            for prop, val in rule.declarations.items():
+                if prop.startswith("--"):
+                    resolved[prop] = val
+    return resolved
+
+
+def _resolve_element_prop(
+    prop: str,
+    active_rules: list[CssRule],
+    custom_vars: dict[str, str],
+    ancestors: list[tuple[ET.Element, str, bool]],
+    elem: ET.Element,
+    *,
+    elem_tag: str,
+    is_first_of_type: bool,
+) -> tuple[str | None, str | None]:
+    """Return ``(resolved_value, missing_var_name)`` for a CSS property on ``elem``."""
+    best: tuple[tuple[int, int, int], int, str] | None = None
+    for rule in active_rules:
+        if _rule_matches_element(rule, ancestors, elem, elem_tag=elem_tag, is_first_of_type=is_first_of_type):
+            candidate = (rule.specificity, rule.order, rule.declarations[prop])
+            if best is None or (candidate[0], candidate[1]) > (best[0], best[1]):
+                best = candidate
+    if best is None:
+        return (None, None)
+    raw_val = best[2]
+    var_match = VAR_REF_RE.match(raw_val)
+    if var_match:
+        var_name = var_match.group(1)
+        resolved_val = custom_vars.get(var_name)
+        if resolved_val is None:
+            return (None, var_name)
+        return (resolved_val, None)
+    return (raw_val, None)
+
+
+def _check_inline_text_whitespace(source: str, root: ET.Element) -> list[ContrastFailure]:
+    """Ensure ``<text>`` / ``<tspan>`` inline content has no injected indentation newlines."""
+    failures: list[ContrastFailure] = []
+    for elem in root.iter():
+        tag = _local_tag(elem.tag)
+        if tag != "text":
+            continue
+        children = list(elem)
+        if not children:
+            continue
+        has_injected_ws = bool(elem.text and "\n" in elem.text)
+        for child in children:
+            if (child.text and "\n" in child.text) or (child.tail and "\n" in child.tail):
+                has_injected_ws = True
+                break
+        if has_injected_ws:
+            snippet = "".join(elem.itertext()).strip().replace("\n", " ")[:48]
+            failures.append(
+                ContrastFailure(
+                    source=source,
+                    label=f'<text "{snippet}">',
+                    ratio=0.0,
+                    minimum=NORMAL_AA_MIN_RATIO,
+                    detail="Injected newline/indentation inside inline <text>/<tspan> corrupts spacing",
+                )
+            )
+    return failures
+
+
+def _check_unused_css_selectors(source: str, root: ET.Element, rules: list[CssRule]) -> list[ContrastFailure]:
+    """Ensure every non-:root selector in ``<style id="skyborn-theme">`` matches an SVG element."""
+    unique_rules: list[CssRule] = []
+    seen_sels: set[str] = set()
+    for rule in rules:
+        if rule.selector == ":root" or rule.selector in seen_sels:
+            continue
+        seen_sels.add(rule.selector)
+        unique_rules.append(rule)
+
+    remaining = list(unique_rules)
+
+    def walk(
+        elem: ET.Element, elem_tag: str, ancestors: list[tuple[ET.Element, str, bool]], is_first: bool
+    ) -> None:
+        if not remaining:
+            return
+        remaining[:] = [
+            rule
+            for rule in remaining
+            if not _rule_matches_element(rule, ancestors, elem, elem_tag=elem_tag, is_first_of_type=is_first)
+        ]
+        if not remaining:
+            return
+        seen_tags: set[str] = set()
+        next_ancestors = [*ancestors, (elem, elem_tag, is_first)]
+        for child in elem:
+            ctag = _local_tag(child.tag)
+            child_first = ctag not in seen_tags
+            seen_tags.add(ctag)
+            walk(child, ctag, next_ancestors, child_first)
+
+    walk(root, _local_tag(root.tag), [], True)
+
+    return [
+        ContrastFailure(
+            source=source,
+            label=f"unused CSS selector {rule.selector}",
+            ratio=0.0,
+            minimum=NORMAL_AA_MIN_RATIO,
+            detail="Remove dead theme CSS rule not matching any element in this SVG",
+        )
+        for rule in remaining
+    ]
+
+
+def _check_svg_mode(
+    source: str,
+    root: ET.Element,
+    *,
+    mode: str,
+    high_contrast: bool,
+    rules: list[CssRule],
+) -> list[ContrastFailure]:
+    """Check WCAG contrast for every ``<text>`` and ``<tspan>`` in one rendering mode."""
     shapes: list[SvgShape] = []
     failures: list[ContrastFailure] = []
+    custom_vars = _resolve_custom_vars(rules, mode) if mode != "fallback" else {}
+    active_fill_rules = (
+        [
+            r
+            for r in rules
+            if r.selector != ":root" and "fill" in r.declarations and _media_matches_mode(r.media, mode)
+        ]
+        if mode != "fallback"
+        else []
+    )
+    default_canvas: RGB = (0.0, 0.0, 0.0) if mode in {"dark", "hc_dark"} else (255.0, 255.0, 255.0)
 
-    def walk(elem: ET.Element, tx: float, ty: float) -> None:
+    def resolve_fill(
+        elem: ET.Element,
+        elem_tag: str,
+        ancestors: list[tuple[ET.Element, str, bool]],
+        is_first: bool,
+        *,
+        inherited: str | None,
+    ) -> tuple[str | None, str | None]:
+        if active_fill_rules:
+            css_val, missing_var = _resolve_element_prop(
+                "fill",
+                active_fill_rules,
+                custom_vars,
+                ancestors,
+                elem,
+                elem_tag=elem_tag,
+                is_first_of_type=is_first,
+            )
+            if missing_var is not None:
+                return (None, missing_var)
+            if css_val is not None:
+                return (css_val, None)
+        attr_val = elem.attrib.get("fill")
+        if attr_val is not None:
+            return (attr_val, None)
+        return (inherited, None)
+
+    def walk(
+        elem: ET.Element,
+        tag: str,
+        tx: float,
+        ty: float,
+        ancestors: list[tuple[ET.Element, str, bool]],
+        is_first: bool,
+    ) -> None:
         edx, edy = _parse_translate(elem.attrib.get("transform"))
         cur_x = tx + edx
         cur_y = ty + edy
-        tag = _local_tag(elem.tag)
 
         if tag == "rect":
-            fill_str = elem.attrib.get("fill")
-            if fill_str and not fill_str.startswith("url(") and fill_str != "none":
+            fill_str, missing_var = resolve_fill(elem, tag, ancestors, is_first, inherited=None)
+            if missing_var is not None:
+                failures.append(
+                    ContrastFailure(
+                        source=source,
+                        label=f"[{mode}] <rect>",
+                        ratio=0.0,
+                        minimum=NORMAL_AAA_MIN_RATIO if high_contrast else NORMAL_AA_MIN_RATIO,
+                        detail=f"Missing CSS custom property {missing_var!r}",
+                    )
+                )
+            elif fill_str and not fill_str.startswith("url(") and fill_str != "none":
                 parsed = parse_color(fill_str)
                 if parsed is not None:
                     opacity = _parse_float(elem.attrib.get("fill-opacity"), 1.0)
@@ -193,8 +609,18 @@ def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
                         )
                     )
         elif tag == "circle":
-            fill_str = elem.attrib.get("fill")
-            if fill_str and not fill_str.startswith("url(") and fill_str != "none":
+            fill_str, missing_var = resolve_fill(elem, tag, ancestors, is_first, inherited=None)
+            if missing_var is not None:
+                failures.append(
+                    ContrastFailure(
+                        source=source,
+                        label=f"[{mode}] <circle>",
+                        ratio=0.0,
+                        minimum=NORMAL_AAA_MIN_RATIO if high_contrast else NORMAL_AA_MIN_RATIO,
+                        detail=f"Missing CSS custom property {missing_var!r}",
+                    )
+                )
+            elif fill_str and not fill_str.startswith("url(") and fill_str != "none":
                 parsed = parse_color(fill_str)
                 if parsed is not None:
                     opacity = _parse_float(elem.attrib.get("fill-opacity"), 1.0)
@@ -215,32 +641,45 @@ def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
             x = cur_x + _parse_float(elem.attrib.get("x"))
             y = cur_y + _parse_float(elem.attrib.get("y"))
             base_size = _parse_float(elem.attrib.get("font-size"), 12.0)
-            # Sample slightly above baseline (y - 0.35 * size) to land inside the glyph box
             sample_y = y - 0.35 * base_size
-            bg_rgb = _background_at(x, sample_y, shapes)
+            bg_rgb = _background_at(x, sample_y, shapes, default_canvas)
 
             def check_segment(
                 label_tag: str,
                 raw_text: str | None,
-                fill_str: str,
+                fill_str: str | None,
+                missing_var: str | None,
                 font_size: float,
                 font_weight: str | None,
             ) -> None:
                 snippet = (raw_text or "").strip()
                 if not snippet:
                     return
-                if fill_str.strip().lower() == "none":
+                minimum = _min_ratio_for_font(font_size, font_weight, high_contrast=high_contrast)
+                prefix = f"[{mode}] " if mode != "fallback" else ""
+                if missing_var is not None:
+                    failures.append(
+                        ContrastFailure(
+                            source=source,
+                            label=f'{prefix}<{label_tag} "{snippet[:40]}">',
+                            ratio=0.0,
+                            minimum=minimum,
+                            detail=f"Missing CSS custom property {missing_var!r}",
+                        )
+                    )
                     return
-                minimum = _min_ratio_for_font(font_size, font_weight)
-                fg = parse_color(fill_str)
+                eff_fill_str = fill_str if fill_str is not None else "#000000"
+                if eff_fill_str.strip().lower() == "none":
+                    return
+                fg = parse_color(eff_fill_str)
                 if fg is None:
                     failures.append(
                         ContrastFailure(
                             source=source,
-                            label=f'<{label_tag} "{snippet[:40]}">',
+                            label=f'{prefix}<{label_tag} "{snippet[:40]}">',
                             ratio=0.0,
                             minimum=minimum,
-                            detail=f"unparseable fill={fill_str!r}",
+                            detail=f"unparseable fill={eff_fill_str!r}",
                         )
                     )
                     return
@@ -250,62 +689,188 @@ def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
                     failures.append(
                         ContrastFailure(
                             source=source,
-                            label=f'<{label_tag} "{snippet[:40]}">',
+                            label=f'{prefix}<{label_tag} "{snippet[:40]}">',
                             ratio=ratio,
                             minimum=minimum,
-                            detail=f"fill={fill_str} on {_format_rgb(bg_rgb)}",
+                            detail=f"fill={eff_fill_str} on {_format_rgb(bg_rgb)}",
                         )
                     )
 
             def walk_text(
                 node: ET.Element,
+                node_tag: str,
+                node_ancestors: list[tuple[ET.Element, str, bool]],
+                node_first: bool,
                 inherited_fill: str,
                 inherited_size: float,
                 inherited_weight: str | None,
             ) -> None:
-                node_tag = _local_tag(node.tag)
-                node_fill = node.attrib.get("fill", inherited_fill)
+                if mode == "fallback":
+                    raw_attr_fill = (node.attrib.get("fill") or "").strip().lower()
+                    if raw_attr_fill in FORBIDDEN_FALLBACK_TEXT_FILLS:
+                        failures.append(
+                            ContrastFailure(
+                                source=source,
+                                label=f'<{node_tag} "{(node.text or "").strip()[:40]}">',
+                                ratio=0.0,
+                                minimum=NORMAL_AA_MIN_RATIO,
+                                detail=f"Forbidden legacy low-contrast fallback fill {raw_attr_fill!r}",
+                            )
+                        )
+                resolved_fill, missing_var = resolve_fill(
+                    node,
+                    node_tag,
+                    node_ancestors,
+                    node_first,
+                    inherited=inherited_fill,
+                )
+                node_fill = resolved_fill if resolved_fill is not None else inherited_fill
                 node_size = _parse_float(node.attrib.get("font-size"), inherited_size)
                 node_weight = node.attrib.get("font-weight", inherited_weight)
 
-                check_segment(node_tag, node.text, node_fill, node_size, node_weight)
+                check_segment(node_tag, node.text, resolved_fill, missing_var, node_size, node_weight)
 
+                seen_child_tags: set[str] = set()
+                child_ancestors = [*node_ancestors, (node, node_tag, node_first)]
                 for child in node:
-                    if _local_tag(child.tag) == "tspan":
-                        walk_text(child, node_fill, node_size, node_weight)
-                    check_segment(node_tag, child.tail, node_fill, node_size, node_weight)
+                    ctag = _local_tag(child.tag)
+                    cfirst = ctag not in seen_child_tags
+                    seen_child_tags.add(ctag)
+                    if ctag == "tspan":
+                        walk_text(child, ctag, child_ancestors, cfirst, node_fill, node_size, node_weight)
+                    check_segment(node_tag, child.tail, resolved_fill, missing_var, node_size, node_weight)
 
-            walk_text(elem, "#000000", 12.0, None)
+            walk_text(elem, tag, ancestors, is_first, "#000000", 12.0, None)
             return
 
+        seen_tags: set[str] = set()
+        next_ancestors = [*ancestors, (elem, tag, is_first)]
         for child in elem:
-            walk(child, cur_x, cur_y)
+            ctag = _local_tag(child.tag)
+            child_first = ctag not in seen_tags
+            seen_tags.add(ctag)
+            walk(child, ctag, cur_x, cur_y, next_ancestors, child_first)
 
-    walk(root, 0.0, 0.0)
+    walk(root, _local_tag(root.tag), 0.0, 0.0, [], True)
     return failures
 
 
+def check_svg_text(
+    source: str,
+    svg_xml: str,
+    *,
+    require_theme_style: bool = False,
+) -> list[ContrastFailure]:
+    """Check WCAG contrast for every ``<text>`` and ``<tspan>`` in an SVG document."""
+    root = ET.fromstring(svg_xml)
+    failures: list[ContrastFailure] = []
+
+    style_text = ""
+    for elem in root.iter():
+        if _local_tag(elem.tag) == "style" and elem.get("id") == "skyborn-theme":
+            style_text = elem.text or ""
+            break
+
+    # Always verify literal XML fallback attributes (static proxy compatibility).
+    failures.extend(_check_svg_mode(source, root, mode="fallback", high_contrast=False, rules=[]))
+    failures.extend(_check_inline_text_whitespace(source, root))
+
+    if not style_text:
+        if require_theme_style:
+            failures.append(
+                ContrastFailure(
+                    source=source,
+                    label='<style id="skyborn-theme">',
+                    ratio=0.0,
+                    minimum=NORMAL_AA_MIN_RATIO,
+                    detail="Missing embedded <style id='skyborn-theme'> stylesheet",
+                )
+            )
+        return failures
+
+    rules = _parse_css_rules(style_text)
+    if require_theme_style:
+        for req_mode in ("dark", "hc_light", "hc_dark"):
+            has_mode_rules = any(
+                r.media is not None and _media_matches_mode(r.media, req_mode) for r in rules
+            )
+            if not has_mode_rules:
+                failures.append(
+                    ContrastFailure(
+                        source=source,
+                        label=f"[{req_mode}] @media rules",
+                        ratio=0.0,
+                        minimum=NORMAL_AAA_MIN_RATIO if req_mode.startswith("hc_") else NORMAL_AA_MIN_RATIO,
+                        detail=f"Missing @media theme rules for mode {req_mode!r}",
+                    )
+                )
+        failures.extend(_check_unused_css_selectors(source, root, rules))
+
+    for mode, is_hc in THEME_MODES:
+        failures.extend(_check_svg_mode(source, root, mode=mode, high_contrast=is_hc, rules=rules))
+
+    return failures
+
+
+def _load_svg_generator(repo_root: pathlib.Path) -> ModuleType | None:
+    """Import ``tools/generate_themed_svgs.py`` in-process (zero subprocess overhead)."""
+    gen_path = repo_root / "tools" / "generate_themed_svgs.py"
+    if not gen_path.is_file():
+        return None
+    mod_name = "_skyborn_generate_themed_svgs"
+    existing = sys.modules.get(mod_name)
+    if existing is not None and getattr(existing, "__file__", None) == str(gen_path):
+        return existing
+    spec = importlib.util.spec_from_file_location(mod_name, gen_path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def run_repo_checks(repo_root: pathlib.Path) -> tuple[int, list[ContrastFailure]]:
-    """Run WCAG AA contrast checks for all ``assets/*.svg`` diagrams."""
+    """Run WCAG AA/AAA contrast and generator sync checks for all ``assets/*.svg``."""
     checked = 0
     failures: list[ContrastFailure] = []
 
-    assets_dir = repo_root / "assets"
-    if assets_dir.is_dir():
-        for svg_path in sorted(assets_dir.glob("*.svg")):
-            checked += 1
-            failures.extend(
-                check_svg_text(
-                    str(svg_path.relative_to(repo_root)),
-                    svg_path.read_text(encoding="utf-8"),
+    generator = _load_svg_generator(repo_root)
+    if generator is not None:
+        svg_paths: list[pathlib.Path] = generator.discover_target_svgs(repo_root)
+    else:
+        assets_dir = repo_root / "assets"
+        svg_paths = sorted(assets_dir.glob("*.svg")) if assets_dir.is_dir() else []
+
+    for svg_path in svg_paths:
+        checked += 1
+        rel_str = str(svg_path.relative_to(repo_root))
+        svg_text = svg_path.read_text(encoding="utf-8")
+        if generator is not None:
+            expected = generator.transform_svg_text(svg_text)
+            if svg_text != expected:
+                failures.append(
+                    ContrastFailure(
+                        source=rel_str,
+                        label="generator-sync",
+                        ratio=0.0,
+                        minimum=NORMAL_AA_MIN_RATIO,
+                        detail="Out of sync with tools/generate_themed_svgs.py (run generator to update)",
+                    )
                 )
+        failures.extend(
+            check_svg_text(
+                rel_str,
+                svg_text,
+                require_theme_style=generator is not None,
             )
+        )
 
     return checked, failures
 
 
 def run_self_test() -> int:
-    """Verify the checker detects low-contrast and unparseable SVG text fills."""
+    """Verify detection of low-contrast light/dark/HC fills, missing vars, and inline text."""
     bad_svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">'
         '<rect x="0" y="0" width="120" height="40" fill="#ecfdf5"/>'
@@ -354,6 +919,67 @@ def run_self_test() -> int:
         print("SELF-TEST FAIL: expected unparseable fills to fail", file=sys.stderr)
         return 1
 
+    # Unthemed fill="black" and unmapped hex must fail in Dark and Dark HC modes.
+    unthemed_dark_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="40">'
+        '<style id="skyborn-theme">'
+        '@media (prefers-color-scheme:dark){rect[x="0"][y="0"]{fill:#0d1117}}'
+        '@media (prefers-contrast:more){rect[x="0"][y="0"]{fill:#fff}}'
+        '@media (prefers-color-scheme:dark) and (prefers-contrast:more){rect[x="0"][y="0"]{fill:#000}}'
+        "</style>"
+        '<rect x="0" y="0" width="220" height="40" fill="#ffffff"/>'
+        '<text x="20" y="24" font-size="10" fill="black">unthemed black</text>'
+        '<text x="120" y="24" font-size="10" fill="#1e293b">unmapped hex</text>'
+        "</svg>"
+    )
+    dark_failures = check_svg_text("synthetic-unthemed-dark.svg", unthemed_dark_svg, require_theme_style=True)
+    if not any("[dark]" in f.label and "unthemed black" in f.label for f in dark_failures):
+        print("SELF-TEST FAIL: expected unthemed fill='black' to fail in dark mode", file=sys.stderr)
+        return 1
+    if not any("[hc_dark]" in f.label and "unmapped hex" in f.label for f in dark_failures):
+        print("SELF-TEST FAIL: expected unmapped hex to fail in hc_dark mode", file=sys.stderr)
+        return 1
+
+    # Missing CSS var(--svg-missing) must report a clean failure (no KeyError).
+    missing_var_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40">'
+        '<style id="skyborn-theme">'
+        ":root{--svg-bg:#fff}.f-ink{fill:var(--svg-missing)}"
+        "@media (prefers-color-scheme:dark){:root{--svg-bg:#0d1117}}"
+        "@media (prefers-contrast:more){:root{--svg-bg:#fff}}"
+        "@media (prefers-color-scheme:dark) and (prefers-contrast:more){:root{--svg-bg:#000}}"
+        "</style>"
+        '<rect x="0" y="0" width="160" height="40" fill="#ffffff"/>'
+        '<text x="20" y="24" font-size="10" fill="#0f172a" class="f-ink">missing var</text>'
+        "</svg>"
+    )
+    missing_var_failures = check_svg_text("synthetic-missing-var.svg", missing_var_svg)
+    if not any("--svg-missing" in f.detail for f in missing_var_failures):
+        print("SELF-TEST FAIL: expected missing CSS var to report ContrastFailure", file=sys.stderr)
+        return 1
+
+    # Verify generator preserves inline <tspan> math formulas verbatim and keeps unrelated classes.
+    generator = _load_svg_generator(REPO_ROOT)
+    if generator is not None:
+        formula_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="40">'
+            '<rect x="0" y="0" width="240" height="40" fill="#ffffff" class="keep-me"/>'
+            '<text x="10" y="24" font-size="10" fill="#334155">'
+            '<tspan font-style="italic">W</tspan><tspan dy="2.5" font-size="8">ax</tspan>'
+            "</text>"
+            "</svg>"
+        )
+        themed = generator.transform_svg_text(formula_svg)
+        if '<tspan font-style="italic">W</tspan><tspan dy="2.5" font-size="8">ax</tspan>' not in themed:
+            print("SELF-TEST FAIL: generator corrupted contiguous inline <tspan> markup", file=sys.stderr)
+            return 1
+        if 'class="keep-me"' not in themed:
+            print("SELF-TEST FAIL: generator stripped unrelated class attribute", file=sys.stderr)
+            return 1
+        if check_svg_text("synthetic-themed-formula.svg", themed, require_theme_style=True):
+            print("SELF-TEST FAIL: expected generated themed SVG to pass all 5 modes", file=sys.stderr)
+            return 1
+
     good_svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40">'
         '<rect x="0" y="0" width="160" height="40" fill="#ecfdf5"/>'
@@ -372,7 +998,9 @@ def run_self_test() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify WCAG 2.2 AA color contrast for SVG assets.")
+    parser = argparse.ArgumentParser(
+        description="Verify WCAG 2.2 AA/AAA contrast and theme sync for SVG assets."
+    )
     parser.add_argument(
         "--root",
         type=pathlib.Path,
@@ -382,7 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Run built-in unit self-tests verifying failure on sub-4.5:1 inputs.",
+        help="Run built-in unit self-tests verifying failure on sub-threshold inputs.",
     )
     args = parser.parse_args(argv)
 
