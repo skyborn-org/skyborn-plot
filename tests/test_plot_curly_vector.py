@@ -1648,6 +1648,495 @@ class TestCurlyVectorKeyHelper:
 
         plt.close(fig)
 
+    def test_curly_vector_key_flat_quiverkey_kwargs_and_precedence(self, mock_curly_vector_set):
+        from matplotlib.font_manager import FontProperties
+
+        fig, ax = plt.subplots(figsize=(8, 6))
+        try:
+            key = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=5.0,
+                color="crimson",
+                labelcolor="navy",
+                fontproperties={"size": 13, "weight": "bold"},
+                zorder=25,
+                linewidth=2.8,
+                alpha=0.7,
+                linestyle="--",
+            )
+            fig.canvas.draw()
+
+            assert key.arrow.get_color() == "crimson"
+            assert key.arrow.get_linewidth() == pytest.approx(2.8)
+            assert key.arrow.get_alpha() == pytest.approx(0.7)
+            assert key.arrow.get_linestyle() == "--"
+            assert key.text.get_color() == "navy"
+            assert key.text.get_fontsize() == pytest.approx(13.0)
+            assert key.text.get_fontweight() == "bold"
+            assert key.get_zorder() == pytest.approx(25.0)
+            assert key.patch.get_zorder() == pytest.approx(24.0)
+            assert key.arrow.get_zorder() == pytest.approx(25.0)
+            assert key.text.get_zorder() == pytest.approx(25.0)
+
+            # Explicit arrow_props/text_props override flat shortcuts; zorder=None keeps default 10.
+            fp = FontProperties(size=15, style="italic")
+            key_override = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=5.0,
+                color="crimson",
+                labelcolor="navy",
+                fontproperties=fp,
+                zorder=None,
+                linewidth=2.8,
+                arrow_props={"color": "darkgreen", "linewidth": 1.2},
+                text_props={"color": "purple", "fontsize": 11},
+            )
+            fig.canvas.draw()
+
+            assert key_override.arrow.get_color() == "darkgreen"
+            assert key_override.arrow.get_linewidth() == pytest.approx(1.2)
+            assert key_override.text.get_color() == "purple"
+            assert key_override.text.get_fontsize() == pytest.approx(11.0)
+            assert key_override.text.get_fontstyle() == "italic"
+            assert key_override.get_zorder() == pytest.approx(10.0)
+            assert key_override.patch.get_zorder() == pytest.approx(9.0)
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_key_labelsep_controls_gap_vertical_and_horizontal(self, mock_curly_vector_set):
+        fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            key_h_tight = curly_vector_key(ax, mock_curly_vector_set, U=5.0, labelpos="E", labelsep=0.05)
+            key_h_wide = curly_vector_key(ax, mock_curly_vector_set, U=5.0, labelpos="E", labelsep=0.35)
+            key_v_tight = curly_vector_key(ax, mock_curly_vector_set, U=5.0, labelpos="N", labelsep=0.05)
+            key_v_wide = curly_vector_key(ax, mock_curly_vector_set, U=5.0, labelpos="N", labelsep=0.35)
+            fig.canvas.draw()
+
+            gap_h_tight = float(key_h_tight.text.get_position()[0]) - float(key_h_tight.arrow.get_xdata()[1])
+            gap_h_wide = float(key_h_wide.text.get_position()[0]) - float(key_h_wide.arrow.get_xdata()[1])
+            assert gap_h_wide > gap_h_tight + 0.03
+            assert key_v_wide.patch.get_height() > key_v_tight.patch.get_height()
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("angle", [45.0, 90.0, 180.0])
+    @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
+    def test_curly_vector_key_angle_rotates_arrow_preserving_display_length(
+        self, angle: float, arrowstyle: str
+    ):
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
+        try:
+            ax.set(xlim=(0, 10), ylim=(0, 10))
+            grid = np.arange(11.0)
+            u = np.full((11, 11), 10.0)
+            glyphs = curly_vector(
+                ax,
+                grid,
+                grid,
+                u,
+                np.zeros_like(u),
+                start_points=np.array([[5.0, 5.0]]),
+                ref_magnitude=10,
+                ref_length_px=40,
+                arrowstyle=arrowstyle,
+            )
+            key = curly_vector_key(ax, glyphs, U=10, angle=angle, arrowstyle=arrowstyle)
+            fig.canvas.draw()
+
+            if arrowstyle == "->":
+                endpoints = key.arrow.get_transform().transform(key.arrow.get_xydata())
+                start_disp, tip_disp = endpoints[0], endpoints[1]
+            else:
+                start_disp = key.arrow.get_transform().transform(key.arrow.get_xydata())[0]
+                tip_disp = key.head_fill.get_transform().transform(key.head_fill.get_xy())[0]
+
+            dx = float(tip_disp[0] - start_disp[0])
+            dy = float(tip_disp[1] - start_disp[1])
+            assert np.hypot(dx, dy) == pytest.approx(40.0, rel=1e-3)
+            actual_deg = np.degrees(np.arctan2(dy, dx)) % 360.0
+            assert actual_deg == pytest.approx(angle % 360.0, abs=1e-2)
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize(
+        ("coordinates", "xy"),
+        [
+            ("axes", (0.75, 0.85)),
+            ("figure", (0.50, 0.06)),
+            ("data", (3.0, 7.0)),
+            ("inches", (2.5, 1.2)),
+        ],
+    )
+    def test_curly_vector_key_coordinates_modes_preserve_anchor_and_arrow_length(
+        self, coordinates: str, xy: tuple[float, float]
+    ):
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
+        try:
+            ax.set(xlim=(0, 10), ylim=(0, 10))
+            grid = np.arange(11.0)
+            u = np.full((11, 11), 10.0)
+            glyphs = curly_vector(
+                ax,
+                grid,
+                grid,
+                u,
+                np.zeros_like(u),
+                start_points=np.array([[5.0, 5.0]]),
+                ref_magnitude=10,
+                ref_length_px=36,
+            )
+            key = curly_vector_key(
+                ax,
+                glyphs,
+                U=10,
+                x=xy[0],
+                y=xy[1],
+                coordinates=coordinates,  # type: ignore[arg-type]
+                labelpos="E",
+            )
+            fig.canvas.draw()
+
+            expected_anchor_disp = key.get_transform().transform(xy)
+            patch_disp = key.patch.get_transform().transform((0.0, 0.0))
+            assert patch_disp[0] == pytest.approx(expected_anchor_disp[0], abs=1e-2)
+            assert patch_disp[1] == pytest.approx(expected_anchor_disp[1], abs=1e-2)
+
+            endpoints = key.arrow.get_transform().transform(key.arrow.get_xydata())
+            arrow_len_disp = float(
+                np.hypot(endpoints[1, 0] - endpoints[0, 0], endpoints[1, 1] - endpoints[0, 1])
+            )
+            assert arrow_len_disp == pytest.approx(36.0, rel=1e-3)
+
+            renderer = fig.canvas.get_renderer()
+            extent = key.get_window_extent(renderer)
+            assert extent.width > 0.0 and extent.height > 0.0
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_key_shared_multipanel_figure_coordinates(self):
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4), dpi=100)
+        try:
+            fig.subplots_adjust(bottom=0.25)
+            grid = np.arange(11.0)
+            u = np.full((11, 11), 10.0)
+            v = np.zeros_like(u)
+            ax1.set(xlim=(0, 10), ylim=(0, 10))
+            ax2.set(xlim=(0, 10), ylim=(0, 10))
+            cv1 = curly_vector(
+                ax1,
+                grid,
+                grid,
+                u,
+                v,
+                start_points=np.array([[5.0, 5.0]]),
+                ref_magnitude=10,
+                ref_length_px=30,
+            )
+            curly_vector(
+                ax2,
+                grid,
+                grid,
+                u,
+                v,
+                start_points=np.array([[5.0, 5.0]]),
+                ref_magnitude=10,
+                ref_length_px=30,
+            )
+            key = curly_vector_key(
+                ax1,
+                cv1,
+                U=10,
+                x=0.45,
+                y=0.04,
+                coordinates="figure",
+                labelpos="E",
+                show_description=False,
+            )
+            fig.canvas.draw()
+
+            assert key.get_transform() is fig.transFigure
+            renderer = fig.canvas.get_renderer()
+            extent = key.get_window_extent(renderer)
+            # Placed below both subplots in figure coordinates
+            assert extent.y1 < ax1.bbox.y0
+            assert extent.x0 == pytest.approx(0.45 * fig.bbox.width, abs=2.0)
+
+            endpoints = key.arrow.get_transform().transform(key.arrow.get_xydata())
+            assert endpoints[1, 0] - endpoints[0, 0] == pytest.approx(30.0, rel=1e-3)
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize(
+        ("bad_kwargs", "match"),
+        [
+            ({"coordinates": "screen"}, "coordinates must be one of"),
+            ({"angle": np.nan}, "angle must be a finite number"),
+            ({"labelsep": -0.1}, "labelsep must be a finite non-negative number"),
+            ({"labelsep": np.inf}, "labelsep must be a finite non-negative number"),
+            ({"zorder": np.nan}, "zorder must be a finite number"),
+        ],
+    )
+    def test_curly_vector_key_rejects_invalid_quiverkey_kwargs(
+        self, mock_curly_vector_set, bad_kwargs: dict[str, object], match: str
+    ):
+        fig, ax = plt.subplots(figsize=(6, 4))
+        try:
+            with pytest.raises(ValueError, match=match):
+                curly_vector_key(ax, mock_curly_vector_set, U=4.0, **bad_kwargs)  # type: ignore[arg-type]
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("param", ["angle", "labelsep", "zorder"])
+    @pytest.mark.parametrize("bad_bool", [True, False, np.bool_(True), np.bool_(False)])
+    def test_curly_vector_key_rejects_bool_for_numeric_kwargs(
+        self, mock_curly_vector_set, param: str, bad_bool: object
+    ):
+        fig, ax = plt.subplots(figsize=(6, 4))
+        try:
+            with pytest.raises(TypeError, match="not bool"):
+                curly_vector_key(ax, mock_curly_vector_set, U=4.0, **{param: bad_bool})  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match="not bool"):
+                CurlyVectorKey(ax, mock_curly_vector_set, U=4.0, **{param: bad_bool})  # type: ignore[arg-type]
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_key_transform_and_clip_on_kwargs(self, mock_curly_vector_set):
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=100)
+        try:
+            ax.set(xlim=(0.0, 10.0), ylim=(0.0, 10.0))
+
+            key_axes = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=10.0,
+                x=0.5,
+                y=0.5,
+                transform=ax.transAxes,
+            )
+            fig.canvas.draw()
+            assert key_axes.get_transform() is ax.transAxes
+            assert key_axes.arrow.get_transform() is ax.transAxes
+            expected_axes = ax.transAxes.transform((0.5, 0.5))
+            actual_axes = key_axes.patch.get_transform().transform((0.0, 0.0))
+            assert actual_axes[0] == pytest.approx(expected_axes[0], abs=1e-2)
+            assert actual_axes[1] == pytest.approx(expected_axes[1], abs=1e-2)
+
+            key_fig = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=10.0,
+                x=0.45,
+                y=0.06,
+                transform=fig.transFigure,
+            )
+            fig.canvas.draw()
+            assert key_fig.get_transform() is fig.transFigure
+            expected_fig = fig.transFigure.transform((0.45, 0.06))
+            actual_fig = key_fig.patch.get_transform().transform((0.0, 0.0))
+            assert actual_fig[0] == pytest.approx(expected_fig[0], abs=1e-2)
+            assert actual_fig[1] == pytest.approx(expected_fig[1], abs=1e-2)
+
+            key_data = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=10.0,
+                x=4.0,
+                y=6.0,
+                transform=ax.transData,
+            )
+            fig.canvas.draw()
+            x_before = float(key_data.patch.get_transform().transform((0.0, 0.0))[0])
+            ax.set_xlim(0.0, 20.0)
+            fig.canvas.draw()
+            x_after = float(key_data.patch.get_transform().transform((0.0, 0.0))[0])
+            expected_after = float(ax.transData.transform((4.0, 6.0))[0])
+            assert x_after == pytest.approx(expected_after, abs=1e-2)
+            assert x_after < x_before
+
+            key_clipped = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=10.0,
+                x=0.5,
+                y=0.5,
+                clip_on=True,
+            )
+            fig.canvas.draw()
+            assert key_clipped.get_clip_on() is True
+            parent_clip_box = key_clipped.get_clip_box()
+            assert parent_clip_box is not None
+            np.testing.assert_allclose(parent_clip_box.extents, ax.bbox.extents)
+            for child in key_clipped.get_children():
+                assert child.get_clip_on() is True
+                child_clip_box = child.get_clip_box()
+                assert child_clip_box is not None
+                np.testing.assert_allclose(child_clip_box.extents, ax.bbox.extents)
+
+            key_clipped.set_clip_on(False)
+            fig.canvas.draw()
+            assert key_clipped.get_clip_on() is False
+            for child in key_clipped.get_children():
+                assert child.get_clip_on() is False
+
+            key_prop_overrides = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=10.0,
+                x=0.2,
+                y=0.2,
+                arrow_props={"transform": ax.transAxes, "clip_on": True},
+                patch_props={"transform": ax.transAxes, "clip_on": True},
+            )
+            fig.canvas.draw()
+            assert key_prop_overrides.arrow.get_clip_on() is True
+            assert key_prop_overrides.patch.get_clip_on() is True
+
+            with pytest.raises(TypeError, match="transform must be"):
+                curly_vector_key(
+                    ax,
+                    mock_curly_vector_set,
+                    U=10.0,
+                    transform="axes",  # type: ignore[arg-type]
+                )
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_key_fontproperties_fontsize_alias_and_precedence(self, mock_curly_vector_set):
+        fig, ax = plt.subplots(figsize=(6, 4))
+        try:
+            fp_alias = {"fontsize": 11, "weight": "bold"}
+            key_alias = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=5.0,
+                fontproperties=fp_alias,
+            )
+            fig.canvas.draw()
+            assert fp_alias == {"fontsize": 11, "weight": "bold"}
+            assert key_alias.text.get_fontsize() == pytest.approx(11.0)
+            assert key_alias.text.get_fontweight() == "bold"
+
+            fp_both = {"size": 14, "fontsize": 11}
+            key_both = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=5.0,
+                fontproperties=fp_both,
+            )
+            fig.canvas.draw()
+            assert fp_both == {"size": 14, "fontsize": 11}
+            assert key_both.text.get_fontsize() == pytest.approx(14.0)
+
+            fp_none_size = {"size": None, "fontsize": 12}
+            key_none_size = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=5.0,
+                fontproperties=fp_none_size,
+            )
+            fig.canvas.draw()
+            assert fp_none_size == {"size": None, "fontsize": 12}
+            assert key_none_size.text.get_fontsize() == pytest.approx(12.0)
+
+            key_text_override = curly_vector_key(
+                ax,
+                mock_curly_vector_set,
+                U=5.0,
+                fontproperties={"weight": "bold"},
+                text_props={"fontsize": 15},
+            )
+            fig.canvas.draw()
+            assert key_text_override.text.get_fontsize() == pytest.approx(15.0)
+            assert key_text_override.text.get_fontweight() == "bold"
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_key_legacy_positional_init_signature(self, mock_curly_vector_set):
+        fig, ax = plt.subplots(figsize=(6, 4))
+        try:
+            key = CurlyVectorKey(
+                ax,
+                mock_curly_vector_set,
+                10.0,
+                "m/s",
+                None,
+                None,
+                0.15,
+                0.10,
+                "lower right",
+                0.5,
+                0.5,
+                "E",
+            )
+            fig.canvas.draw()
+            assert key.labelpos == "E"
+            assert key.coordinates == "axes"
+            assert key.x == pytest.approx(0.5)
+            assert key.y == pytest.approx(0.5)
+            assert key.U == pytest.approx(10.0)
+
+            key_full = CurlyVectorKey(
+                ax,
+                mock_curly_vector_set,
+                8.0,
+                "m/s",
+                "8 m/s",
+                None,
+                0.16,
+                0.11,
+                "upper left",
+                None,
+                None,
+                "S",
+                0.09,
+                {"color": "navy"},
+                {"facecolor": "ivory"},
+                {"fontsize": 9},
+                0.015,
+                0.025,
+                3.0,
+                True,
+                False,
+                False,
+            )
+            fig.canvas.draw()
+            assert key_full.labelpos == "S"
+            assert key_full.max_arrow_length == pytest.approx(0.09)
+            assert key_full.frameon is False
+            assert key_full.show_description is False
+            assert key_full.coordinates == "axes"
+
+            with pytest.raises(TypeError):
+                CurlyVectorKey(
+                    ax,
+                    mock_curly_vector_set,
+                    8.0,
+                    "m/s",
+                    None,
+                    None,
+                    0.15,
+                    0.10,
+                    "lower right",
+                    None,
+                    None,
+                    "N",
+                    0.08,
+                    None,
+                    None,
+                    None,
+                    0.012,
+                    0.02,
+                    2.0,
+                    None,
+                    True,
+                    True,
+                    "figure",  # type: ignore[misc]
+                )
+        finally:
+            plt.close(fig)
+
 
 class TestDatasetCurlyVectorIntegration:
     """Integration tests for dataset curly-vector plotting."""

@@ -103,8 +103,15 @@ if TYPE_CHECKING:  # pragma: no cover
         loc: Literal["lower left", "lower right", "upper left", "upper right"]
         x: float | None
         y: float | None
+        coordinates: Literal["axes", "figure", "data", "inches"]
         labelpos: Literal["N", "S", "E", "W"]
+        labelsep: float | None
         max_arrow_length: float
+        color: Any
+        labelcolor: Any
+        fontproperties: Any
+        angle: float
+        zorder: float | None
         arrow_props: dict[str, Any] | None
         patch_props: dict[str, Any] | None
         text_props: dict[str, Any] | None
@@ -114,6 +121,15 @@ if TYPE_CHECKING:  # pragma: no cover
         center_label: bool | None
         frameon: bool
         show_description: bool
+        linewidth: float
+        alpha: float
+        facecolor: Any
+        edgecolor: Any
+        arrowstyle: str
+        linestyle: Any
+        rasterized: bool
+        transform: Any
+        clip_on: bool
 
 
 __all__ = [
@@ -1627,8 +1643,15 @@ def curly_vector_key(
     loc: Literal["lower left", "lower right", "upper left", "upper right"] = "lower right",
     x: float | None = None,
     y: float | None = None,
+    coordinates: Literal["axes", "figure", "data", "inches"] = "axes",
     labelpos: Literal["N", "S", "E", "W"] = "N",
+    labelsep: float | None = None,
     max_arrow_length: float = 0.08,
+    color: Any = None,
+    labelcolor: Any = None,
+    fontproperties: Any = None,
+    angle: float = 0.0,
+    zorder: float | None = None,
     arrow_props: dict[str, Any] | None = None,
     patch_props: dict[str, Any] | None = None,
     text_props: dict[str, Any] | None = None,
@@ -1638,6 +1661,7 @@ def curly_vector_key(
     center_label: bool | None = None,
     frameon: bool = True,
     show_description: bool = True,
+    **kwargs: Any,
 ) -> CurlyVectorKey:
     """Add an NCL-like reference-vector annotation to axes.
 
@@ -1659,24 +1683,45 @@ def curly_vector_key(
     description : str, optional
         Optional secondary description line shown with the reference key.
     width, height : float, optional
-        Size of the reference-key box in axes coordinates.
+        Minimum size of the reference-key box in axes coordinates.
     loc : {"lower left", "lower right", "upper left", "upper right"}, optional
-        Preset box location used when explicit ``x``/``y`` axes coordinates are
+        Preset box location used when explicit ``x``/``y`` coordinates are
         not provided.
     x, y : float, optional
-        Explicit box anchor position in axes coordinates. These two parameters
+        Explicit box anchor position in ``coordinates``. These two parameters
         must be provided together and override ``loc``.
+    coordinates : {"axes", "figure", "data", "inches"}, optional
+        Coordinate system used to interpret ``x`` and ``y`` (and ``loc`` when
+        ``coordinates`` is ``"figure"`` or ``"inches"``). Defaults to
+        ``"axes"``.
     labelpos : {"N", "S", "E", "W"}, optional
         Relative label placement around the reference arrow.
+    labelsep : float, optional
+        Distance in inches between the reference arrow and label text. When
+        omitted, the NCL-style padding-derived spacing is used.
     max_arrow_length : float, optional
         Maximum arrow length used by the fallback reference-arrow geometry.
+    color : color-like, optional
+        Flat shortcut for the reference-arrow color. Explicit ``color`` inside
+        ``arrow_props`` takes precedence.
+    labelcolor : color-like, optional
+        Flat shortcut for the label text color. Explicit ``color`` inside
+        ``text_props`` takes precedence.
+    fontproperties : dict or matplotlib.font_manager.FontProperties, optional
+        Font properties for the key label text. Explicit keys inside
+        ``text_props`` take precedence.
+    angle : float, optional
+        Rotation angle of the reference arrow in degrees anti-clockwise from
+        the horizontal axis. Defaults to ``0.0``.
+    zorder : float, optional
+        Drawing order for the key artist. Defaults to ``10`` when omitted.
     arrow_props, patch_props, text_props : dict, optional
         Styling dictionaries forwarded to the low-level arrow, frame, and text
         artists.
     padding : float, optional
         Internal padding between the frame and the reference-arrow/text layout.
     margin : float, optional
-        Margin from the axes edge when ``loc`` is used.
+        Margin from the axes or figure edge when ``loc`` is used.
     reference_speed : float, optional
         Fallback reference speed used when the plot set cannot provide a usable
         scale mapping.
@@ -1688,7 +1733,9 @@ def curly_vector_key(
     show_description : bool, optional
         Whether to render the description text when one is available.
     **kwargs
-        Additional keyword arguments forwarded to :class:`CurlyVectorKey`.
+        Additional keyword arguments forwarded to :class:`CurlyVectorKey` and
+        applied to the reference arrow artist (e.g. ``linewidth``, ``alpha``,
+        ``linestyle``). Explicit keys inside ``arrow_props`` take precedence.
 
     Returns
     -------
@@ -1748,8 +1795,15 @@ def curly_vector_key(
         loc=loc,
         x=x,
         y=y,
+        coordinates=coordinates,
         labelpos=labelpos,
+        labelsep=labelsep,
         max_arrow_length=max_arrow_length,
+        color=color,
+        labelcolor=labelcolor,
+        fontproperties=fontproperties,
+        angle=angle,
+        zorder=zorder,
         arrow_props=arrow_props,
         patch_props=patch_props,
         text_props=text_props,
@@ -1759,4 +1813,5 @@ def curly_vector_key(
         center_label=center_label,
         frameon=frameon,
         show_description=show_description,
+        **kwargs,
     )
