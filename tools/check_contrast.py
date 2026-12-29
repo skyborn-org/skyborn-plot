@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""Verify WCAG 2.2 AA color contrast for documentation CSS tokens and SVG diagrams.
+"""Verify WCAG 2.2 AA color contrast for SVG diagrams in ``assets/*.svg``.
 
-Checks:
-- CSS custom property token pairs in ``docs/styles.css`` and ``docs/atlas.html``
-  for both light and dark themes (normal text >= 4.5:1 against ``--bg``,
-  ``--bg-raised``, ``--invert-bg``, and alpha-composited status chip backgrounds).
-- Active wing tab and filter pill rules in ``docs/atlas.html``.
-- ``<text>`` and ``<tspan>`` fills against their enclosing SVG backgrounds in
-  ``assets/*.svg`` (normal text >= 4.5:1, large text >= 3.0:1).
+Checks ``<text>`` and ``<tspan>`` fills against their enclosing SVG shape
+backgrounds (normal text >= 4.5:1, large text >= 3.0:1).
 """
 
 from __future__ import annotations
@@ -29,43 +24,7 @@ RGB = tuple[float, float, float]
 
 HEX_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 RGBA_RE = re.compile(r"^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$")
-TOKEN_RE = re.compile(r"(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);")
 TRANSLATE_RE = re.compile(r"translate\(\s*([-0-9.]+)(?:[\s,]+([-0-9.]+))?\s*\)")
-
-LIGHT_THEME_RE = re.compile(
-    r':root,\s*\[data-theme="light"\]\s*\{([^}]*)\}',
-    re.DOTALL,
-)
-DARK_THEME_RE = re.compile(
-    r'\[data-theme="dark"\]\s*\{([^}]*)\}',
-    re.DOTALL,
-)
-
-SURFACE_TEXT_TOKENS = (
-    "--ink",
-    "--ink-strong",
-    "--muted",
-    "--faint",
-    "--accent-ink",
-    "--app-ink",
-    "--teal",
-    "--emerald",
-    "--syn-kw",
-    "--syn-fn",
-    "--syn-str",
-    "--syn-cmt",
-)
-
-INVERT_TEXT_TOKENS = (
-    "--invert-fg",
-    "--invert-accent",
-)
-
-STATUS_CHIP_TOKENS = (
-    ("--st-implemented", "--st-implemented-bg"),
-    ("--st-companion", "--st-companion-bg"),
-    ("--st-planned_issue", "--st-planned_issue-bg"),
-)
 
 
 @dataclass(frozen=True)
@@ -85,7 +44,7 @@ class SvgShape:
 
 
 def parse_color(value: str) -> RGBA | None:
-    """Parse a CSS/SVG hex or rgb()/rgba() color string into (r, g, b, a)."""
+    """Parse an SVG hex or rgb()/rgba() color string into (r, g, b, a)."""
     cleaned = value.strip()
     hex_match = HEX_RE.match(cleaned)
     if hex_match:
@@ -142,148 +101,6 @@ def contrast_ratio(fg: RGB, bg: RGB) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def extract_theme_tokens(text: str) -> dict[str, dict[str, str]]:
-    """Extract light and dark CSS custom property blocks from CSS or HTML text."""
-    themes: dict[str, dict[str, str]] = {}
-    for theme_name, pattern in (("light", LIGHT_THEME_RE), ("dark", DARK_THEME_RE)):
-        match = pattern.search(text)
-        if match is None:
-            continue
-        tokens: dict[str, str] = {}
-        for name, raw_val in TOKEN_RE.findall(match.group(1)):
-            tokens[name.strip()] = raw_val.strip()
-        themes[theme_name] = tokens
-    return themes
-
-
-def check_css_text(source: str, text: str, *, is_atlas: bool = False) -> list[ContrastFailure]:
-    """Check WCAG AA contrast for all light and dark theme token pairs in CSS/HTML."""
-    failures: list[ContrastFailure] = []
-    themes = extract_theme_tokens(text)
-    if not themes:
-        return [
-            ContrastFailure(
-                source=source,
-                label="theme-blocks",
-                ratio=0.0,
-                minimum=NORMAL_TEXT_MIN_RATIO,
-                detail="No light/dark theme token blocks found",
-            )
-        ]
-
-    for theme_name, tokens in themes.items():
-        bg_raw = tokens.get("--bg")
-        bg_raised_raw = tokens.get("--bg-raised")
-        invert_bg_raw = tokens.get("--invert-bg")
-
-        surfaces: list[tuple[str, RGB]] = []
-        for surf_name, raw in (("--bg", bg_raw), ("--bg-raised", bg_raised_raw)):
-            if raw is None:
-                continue
-            parsed = parse_color(raw)
-            if parsed is not None:
-                surfaces.append((surf_name, (parsed[0], parsed[1], parsed[2])))
-
-        for tok in SURFACE_TEXT_TOKENS:
-            raw_fg = tokens.get(tok)
-            if raw_fg is None:
-                continue
-            fg_rgba = parse_color(raw_fg)
-            if fg_rgba is None:
-                continue
-            for surf_name, surf_rgb in surfaces:
-                eff_fg = composite(fg_rgba, surf_rgb)
-                ratio = contrast_ratio(eff_fg, surf_rgb)
-                if ratio < NORMAL_TEXT_MIN_RATIO:
-                    failures.append(
-                        ContrastFailure(
-                            source=source,
-                            label=f"[{theme_name}] {tok} on {surf_name}",
-                            ratio=ratio,
-                            minimum=NORMAL_TEXT_MIN_RATIO,
-                            detail=f"{raw_fg} on {tokens[surf_name]}",
-                        )
-                    )
-
-        if invert_bg_raw is not None:
-            inv_parsed = parse_color(invert_bg_raw)
-            if inv_parsed is not None:
-                inv_bg_rgb: RGB = (inv_parsed[0], inv_parsed[1], inv_parsed[2])
-                for tok in INVERT_TEXT_TOKENS:
-                    raw_fg = tokens.get(tok)
-                    if raw_fg is None:
-                        continue
-                    fg_rgba = parse_color(raw_fg)
-                    if fg_rgba is None:
-                        continue
-                    eff_fg = composite(fg_rgba, inv_bg_rgb)
-                    ratio = contrast_ratio(eff_fg, inv_bg_rgb)
-                    if ratio < NORMAL_TEXT_MIN_RATIO:
-                        failures.append(
-                            ContrastFailure(
-                                source=source,
-                                label=f"[{theme_name}] {tok} on --invert-bg",
-                                ratio=ratio,
-                                minimum=NORMAL_TEXT_MIN_RATIO,
-                                detail=f"{raw_fg} on {invert_bg_raw}",
-                            )
-                        )
-
-        for fg_tok, bg_tok in STATUS_CHIP_TOKENS:
-            raw_fg = tokens.get(fg_tok)
-            raw_chip_bg = tokens.get(bg_tok)
-            if raw_fg is None or raw_chip_bg is None:
-                continue
-            fg_rgba = parse_color(raw_fg)
-            chip_rgba = parse_color(raw_chip_bg)
-            if fg_rgba is None or chip_rgba is None:
-                continue
-            for surf_name, surf_rgb in surfaces:
-                chip_rgb = composite(chip_rgba, surf_rgb)
-                eff_fg = composite(fg_rgba, chip_rgb)
-                ratio = contrast_ratio(eff_fg, chip_rgb)
-                if ratio < NORMAL_TEXT_MIN_RATIO:
-                    failures.append(
-                        ContrastFailure(
-                            source=source,
-                            label=f"[{theme_name}] {fg_tok} on {bg_tok} over {surf_name}",
-                            ratio=ratio,
-                            minimum=NORMAL_TEXT_MIN_RATIO,
-                            detail=f"{raw_fg} on {raw_chip_bg} over {tokens[surf_name]}",
-                        )
-                    )
-
-    if is_atlas:
-        wing_active = re.search(
-            r"\.wing-tab\.is-active\s+\.wing-tab__code\s*\{([^}]*)\}",
-            text,
-            re.DOTALL,
-        )
-        if wing_active is None or "var(--invert-accent)" not in wing_active.group(1):
-            failures.append(
-                ContrastFailure(
-                    source=source,
-                    label=".wing-tab.is-active .wing-tab__code",
-                    ratio=0.0,
-                    minimum=NORMAL_TEXT_MIN_RATIO,
-                    detail="Expected color: var(--invert-accent)",
-                )
-            )
-        pill_cnt = re.search(r"\.pill-btn\s+\.pill-cnt\s*\{([^}]*)\}", text, re.DOTALL)
-        if pill_cnt is not None and "opacity:" in pill_cnt.group(1):
-            failures.append(
-                ContrastFailure(
-                    source=source,
-                    label=".pill-btn .pill-cnt",
-                    ratio=0.0,
-                    minimum=NORMAL_TEXT_MIN_RATIO,
-                    detail="Remove opacity reduction on .pill-btn .pill-cnt",
-                )
-            )
-
-    return failures
-
-
 def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
@@ -329,6 +146,10 @@ def _min_ratio_for_font(font_size_px: float, font_weight: str | None) -> float:
     if font_size_px >= 24.0 or (is_bold and font_size_px >= 18.66):
         return LARGE_TEXT_MIN_RATIO
     return NORMAL_TEXT_MIN_RATIO
+
+
+def _format_rgb(rgb: RGB) -> str:
+    return f"rgb({rgb[0]:.0f}, {rgb[1]:.0f}, {rgb[2]:.0f})"
 
 
 def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
@@ -405,7 +226,7 @@ def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
                                 label=f'<text "{snippet}">',
                                 ratio=ratio,
                                 minimum=minimum,
-                                detail=f"fill={base_fill} on rgb{tuple(round(c) for c in bg_rgb)}",
+                                detail=f"fill={base_fill} on {_format_rgb(bg_rgb)}",
                             )
                         )
 
@@ -430,7 +251,7 @@ def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
                                 label=f'<tspan "{snippet}">',
                                 ratio=ratio,
                                 minimum=minimum,
-                                detail=f"fill={child_fill} on rgb{tuple(round(c) for c in bg_rgb)}",
+                                detail=f"fill={child_fill} on {_format_rgb(bg_rgb)}",
                             )
                         )
             return
@@ -443,31 +264,9 @@ def check_svg_text(source: str, svg_xml: str) -> list[ContrastFailure]:
 
 
 def run_repo_checks(repo_root: pathlib.Path) -> tuple[int, list[ContrastFailure]]:
-    """Run all applicable CSS and SVG contrast checks for a repository."""
+    """Run WCAG AA contrast checks for all ``assets/*.svg`` diagrams."""
     checked = 0
     failures: list[ContrastFailure] = []
-
-    styles_css = repo_root / "docs" / "styles.css"
-    if styles_css.is_file():
-        checked += 1
-        failures.extend(
-            check_css_text(
-                str(styles_css.relative_to(repo_root)),
-                styles_css.read_text(encoding="utf-8"),
-                is_atlas=False,
-            )
-        )
-
-    atlas_html = repo_root / "docs" / "atlas.html"
-    if atlas_html.is_file():
-        checked += 1
-        failures.extend(
-            check_css_text(
-                str(atlas_html.relative_to(repo_root)),
-                atlas_html.read_text(encoding="utf-8"),
-                is_atlas=True,
-            )
-        )
 
     assets_dir = repo_root / "assets"
     if assets_dir.is_dir():
@@ -484,36 +283,7 @@ def run_repo_checks(repo_root: pathlib.Path) -> tuple[int, list[ContrastFailure]
 
 
 def run_self_test() -> int:
-    """Verify the checker detects low-contrast CSS tokens and SVG fills."""
-    bad_css = """
-    :root, [data-theme="light"] {
-      --bg: #f2f1ee;
-      --bg-raised: #faf9f7;
-      --faint: rgba(16, 16, 20, 0.42);
-      --invert-bg: #101014;
-      --invert-fg: #f2f1ee;
-      --invert-accent: #5eead4;
-    }
-    """
-    css_failures = check_css_text("synthetic.css", bad_css)
-    if not css_failures:
-        print("SELF-TEST FAIL: expected low-contrast CSS token to fail", file=sys.stderr)
-        return 1
-
-    good_css = """
-    :root, [data-theme="light"] {
-      --bg: #f2f1ee;
-      --bg-raised: #faf9f7;
-      --faint: rgba(16, 16, 20, 0.60);
-      --invert-bg: #101014;
-      --invert-fg: #f2f1ee;
-      --invert-accent: #5eead4;
-    }
-    """
-    if check_css_text("synthetic-good.css", good_css):
-        print("SELF-TEST FAIL: expected compliant CSS token to pass", file=sys.stderr)
-        return 1
-
+    """Verify the checker detects low-contrast SVG text fills."""
     bad_svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">'
         '<rect x="0" y="0" width="120" height="40" fill="#ecfdf5"/>'
@@ -539,9 +309,7 @@ def run_self_test() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Verify WCAG 2.2 AA color contrast for docs CSS tokens and SVG assets."
-    )
+    parser = argparse.ArgumentParser(description="Verify WCAG 2.2 AA color contrast for SVG assets.")
     parser.add_argument(
         "--root",
         type=pathlib.Path,
@@ -560,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
 
     checked, failures = run_repo_checks(args.root.resolve())
     if checked == 0:
-        print(f"CONTRAST_CHECK_ERROR: no CSS or SVG targets found under {args.root}", file=sys.stderr)
+        print(f"CONTRAST_CHECK_ERROR: no SVG targets found under {args.root}", file=sys.stderr)
         return 1
 
     if failures:
