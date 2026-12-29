@@ -21,9 +21,7 @@ def _display_points_to_data(
         return None
 
     try:
-        inverse = (
-            transform.inverted() if inverse_transform is None else inverse_transform
-        )
+        inverse = transform.inverted() if inverse_transform is None else inverse_transform
         data_points = inverse.transform(display_points)
     except Exception:
         return None
@@ -66,9 +64,7 @@ def _display_step_to_data(jacobian, display_step):
     return data_step
 
 
-def _candidate_data_from_display_step(
-    current_data, current_display, candidate_display, jacobian, transform
-):
+def _candidate_data_from_display_step(current_data, current_display, candidate_display, jacobian, transform):
     display_step = np.asarray(candidate_display, dtype=float) - np.asarray(
         current_display,
         dtype=float,
@@ -175,18 +171,12 @@ def _evaluate_ncl_display_curve(
     if total_turn > max_total_turn:
         return None, False
 
-    cross = (
-        directions[:-1, 0] * directions[1:, 1] - directions[:-1, 1] * directions[1:, 0]
-    )
+    cross = directions[:-1, 0] * directions[1:, 1] - directions[:-1, 1] * directions[1:, 0]
     pos_turn = float(np.sum(turn_angles[cross > 1e-6]))
     neg_turn = float(np.sum(turn_angles[cross < -1e-6]))
     minor_turn = min(pos_turn, neg_turn)
     turn_sign = np.sign(cross[np.abs(cross) > 1e-6])
-    sign_changes = (
-        int(np.count_nonzero(turn_sign[1:] * turn_sign[:-1] < 0))
-        if len(turn_sign) > 1
-        else 0
-    )
+    sign_changes = int(np.count_nonzero(turn_sign[1:] * turn_sign[:-1] < 0)) if len(turn_sign) > 1 else 0
 
     if minor_turn > max_inflection_minor_turn:
         return None, False
@@ -218,12 +208,8 @@ def _local_display_jacobian(transform, point, grid):
     except Exception:
         return None
 
-    x_step = _finite_difference_step(
-        point[0], grid.x_origin, grid.x_origin + grid.width, grid.dx / 2.0
-    )
-    y_step = _finite_difference_step(
-        point[1], grid.y_origin, grid.y_origin + grid.height, grid.dy / 2.0
-    )
+    x_step = _finite_difference_step(point[0], grid.x_origin, grid.x_origin + grid.width, grid.dx / 2.0)
+    y_step = _finite_difference_step(point[1], grid.y_origin, grid.y_origin + grid.height, grid.dy / 2.0)
     if abs(x_step) <= 1e-12 or abs(y_step) <= 1e-12:
         return None
 

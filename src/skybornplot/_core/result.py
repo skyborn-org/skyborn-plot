@@ -168,8 +168,7 @@ class CurlyVectorPlotSet(_VectorPlotSetBase):
 
         if self.max_magnitude is not None and float(self.max_magnitude) > 0.0:
             return max(
-                float(self.resolution)
-                * np.clip(magnitude_value / float(self.max_magnitude), 0.0, 1.0),
+                float(self.resolution) * np.clip(magnitude_value / float(self.max_magnitude), 0.0, 1.0),
                 0.0,
             )
 
@@ -258,9 +257,7 @@ class RepelLabelSet(_PlotSetBase):
         self.iterations = int(iterations)
         self.positions = np.asarray(positions, dtype=np.float64)
         self._active_mask = (
-            [bool(flag) for flag in active_mask]
-            if active_mask is not None
-            else [True] * len(self.texts)
+            [bool(flag) for flag in active_mask] if active_mask is not None else [True] * len(self.texts)
         )
         self._refresh_hook = refresh_hook
         self._geometry = geometry
@@ -278,9 +275,7 @@ class RepelLabelSet(_PlotSetBase):
         flag = bool(visible)
         for idx, text in enumerate(self.texts):
             if text is not None and hasattr(text, "set_visible"):
-                is_active = (
-                    self._active_mask[idx] if idx < len(self._active_mask) else True
-                )
+                is_active = self._active_mask[idx] if idx < len(self._active_mask) else True
                 text.set_visible(flag and bool(is_active))
         if self.leaders is not None and hasattr(self.leaders, "set_visible"):
             self.leaders.set_visible(flag)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import matplotlib.artist as martist
 import matplotlib.collections as mcollections
@@ -29,11 +29,7 @@ class _DynamicGeometry:
 
     def _view(self):
         axes = self.result.axes
-        dpi = (
-            float(axes.figure.dpi)
-            if getattr(axes, "figure", None) is not None
-            else 0.0
-        )
+        dpi = float(axes.figure.dpi) if getattr(axes, "figure", None) is not None else 0.0
         transform = self.transform if self.transform is not None else axes.transData
         return (
             tuple(axes.bbox.bounds),
@@ -60,7 +56,13 @@ class _DynamicGeometry:
                 self._refreshing = False
 
 
-class _DynamicGeometryOnDraw:
+if TYPE_CHECKING:
+    _DynamicOnDrawBase = martist.Artist
+else:
+    _DynamicOnDrawBase = object
+
+
+class _DynamicGeometryOnDraw(_DynamicOnDrawBase):
     """Mixin triggering :class:`_DynamicGeometry` refresh before Matplotlib draw."""
 
     geometry: _DynamicGeometry | None = None
@@ -78,6 +80,9 @@ class _DynamicLineCollection(_DynamicGeometryOnDraw, mcollections.LineCollection
 
 class _DynamicPolyCollection(_DynamicGeometryOnDraw, mcollections.PolyCollection):
     """PolyCollection supporting automatic display-geometry recomputation on draw."""
+
+    _skyborn_head_scalars: Any = None
+    _skyborn_head_alpha: Any = None
 
 
 class _DynamicRefreshHook(martist.Artist):

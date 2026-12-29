@@ -54,9 +54,7 @@ def _prepare_curly_vector_dataset_inputs_impl(
     maybe_as_scalar_field_fn=_grid_prepare_adapter._maybe_as_scalar_field,
     is_curvilinear_grid_fn=_grid_prepare_adapter._is_curvilinear_grid,
     normalize_regrid_shape_fn=_grid_prepare_adapter._normalize_regrid_shape,
-    default_curvilinear_regrid_shape_fn=(
-        _grid_prepare_adapter._default_curvilinear_regrid_shape
-    ),
+    default_curvilinear_regrid_shape_fn=(_grid_prepare_adapter._default_curvilinear_regrid_shape),
     regrid_curvilinear_vectors_fn=_grid_prepare_adapter._regrid_curvilinear_vectors,
     regrid_cartopy_vectors_fn=_cartopy_adapter._regrid_cartopy_vectors,
     default_cartopy_target_extent_fn=_cartopy_adapter._default_cartopy_target_extent,
@@ -88,9 +86,7 @@ def _prepare_curly_vector_dataset_inputs_impl(
             else default_curvilinear_regrid_shape_fn(x, density)
         )
         curvilinear_kwargs: dict[str, Any] = {"target_shape": target_shape}
-        effective_crs = (
-            src_crs if src_crs is not None else getattr(ax, "projection", None)
-        )
+        effective_crs = src_crs if src_crs is not None else getattr(ax, "projection", None)
         if effective_crs is not None and (
             hasattr(effective_crs, "is_geographic")
             or hasattr(effective_crs, "is_geodetic")
@@ -272,27 +268,21 @@ def _dispatch_plot_from_dataset(
     isel: Any = None,
     pass_regridded: bool = False,
     resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
-    extract_curly_vector_dataset_source_fn=(
-        _dataset_adapter._extract_curly_vector_dataset_source
-    ),
+    extract_curly_vector_dataset_source_fn=(_dataset_adapter._extract_curly_vector_dataset_source),
     prepare_dataset_style_field_fn=_dataset_adapter._prepare_dataset_style_field,
     gca_fn=plt.gca,
     prepare_inputs_fn=_prepare_vector_inputs,
 ):
-    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
-        **style_aliases
-    )
+    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
 
-    x_arr, y_arr, u_arr, v_arr, source_metadata = (
-        extract_curly_vector_dataset_source_fn(
-            ds,
-            x,
-            y,
-            u,
-            v,
-            isel=isel,
-            return_metadata=True,
-        )
+    x_arr, y_arr, u_arr, v_arr, source_metadata = extract_curly_vector_dataset_source_fn(
+        ds,
+        x,
+        y,
+        u,
+        v,
+        isel=isel,
+        return_metadata=True,
     )
     color = prepare_dataset_style_field_fn(
         color,
@@ -395,13 +385,9 @@ def _dispatch_plot_from_arrays(
     asarray_fn=_filled_array_preserving_float32,
     prepare_inputs_fn=_prepare_vector_inputs,
 ):
-    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
-        **style_aliases
-    )
+    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
 
-    x, y, u, v, color, linewidth = _align_dataarray_fields_for_axes(
-        x, y, u, v, color, linewidth
-    )
+    x, y, u, v, color, linewidth = _align_dataarray_fields_for_axes(x, y, u, v, color, linewidth)
 
     x_arr = asarray_fn(x)
     y_arr = asarray_fn(y)

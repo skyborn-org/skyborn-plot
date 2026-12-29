@@ -50,14 +50,12 @@ class TestExpandCurvesToColoredSegments:
         vertex_scalars = np.array([1.0, 3.0, 5.0, 10.0, np.nan, np.inf, 14.0])
         glyph_linewidths = np.array([1.2, 2.4], dtype=float)
 
-        shaft_segments, seg_scalars, tip_scalars, seg_linewidths = (
-            _expand_curves_to_colored_segments(
-                shaft_points=shaft_points,
-                curve_offsets=curve_offsets,
-                vertex_scalars=vertex_scalars,
-                color_default=-99.0,
-                glyph_linewidths=glyph_linewidths,
-            )
+        shaft_segments, seg_scalars, tip_scalars, seg_linewidths = _expand_curves_to_colored_segments(
+            shaft_points=shaft_points,
+            curve_offsets=curve_offsets,
+            vertex_scalars=vertex_scalars,
+            color_default=-99.0,
+            glyph_linewidths=glyph_linewidths,
         )
 
         assert shaft_segments.shape == (5, 2, 2)
@@ -95,14 +93,12 @@ class TestExpandCurvesToColoredSegments:
         curve_offsets = np.array([0, 3, 5], dtype=np.intp)
         vertex_scalars = np.array([2.0, 6.0, np.nan, np.nan, np.nan])
 
-        _, seg_scalars, tip_scalars, seg_linewidths = (
-            _expand_curves_to_colored_segments(
-                shaft_points=shaft_points,
-                curve_offsets=curve_offsets,
-                vertex_scalars=vertex_scalars,
-                color_default=-5.0,
-                glyph_linewidths=None,
-            )
+        _, seg_scalars, tip_scalars, seg_linewidths = _expand_curves_to_colored_segments(
+            shaft_points=shaft_points,
+            curve_offsets=curve_offsets,
+            vertex_scalars=vertex_scalars,
+            color_default=-5.0,
+            glyph_linewidths=None,
         )
 
         np.testing.assert_allclose(seg_scalars, [4.0, 6.0, -5.0])
@@ -143,21 +139,15 @@ class TestCurlyVectorContinuousColor:
         fig2, ax2 = plt.subplots(figsize=(5, 4))
         try:
             res_default = curly_vector(ax1, x, y, u, v, color=scalar, density=0.8)
-            res_false = curly_vector(
-                ax2, x, y, u, v, color=scalar, density=0.8, color_along_curve=False
-            )
+            res_false = curly_vector(ax2, x, y, u, v, color=scalar, density=0.8, color_along_curve=False)
 
             segs_default = res_default.lines.get_segments()
             segs_false = res_false.lines.get_segments()
             assert len(segs_default) == len(segs_false)
             for s1, s2 in zip(segs_default, segs_false, strict=True):
                 np.testing.assert_array_equal(s1, s2)
-            np.testing.assert_array_equal(
-                res_default.lines.get_array(), res_false.lines.get_array()
-            )
-            np.testing.assert_array_equal(
-                res_default.lines.get_linewidth(), res_false.lines.get_linewidth()
-            )
+            np.testing.assert_array_equal(res_default.lines.get_array(), res_false.lines.get_array())
+            np.testing.assert_array_equal(res_default.lines.get_linewidth(), res_false.lines.get_linewidth())
         finally:
             plt.close(fig1)
             plt.close(fig2)
@@ -195,22 +185,17 @@ class TestCurlyVectorContinuousColor:
 
             # Verify segment scalars strictly match the linear scalar field x + 0.5*y
             shaft_arr = np.asarray(shaft_segs, dtype=float)
-            expected_shaft = (
-                0.5 * (shaft_arr[:, 0, 0] + shaft_arr[:, 1, 0])
-                + 0.25 * (shaft_arr[:, 0, 1] + shaft_arr[:, 1, 1])
+            expected_shaft = 0.5 * (shaft_arr[:, 0, 0] + shaft_arr[:, 1, 0]) + 0.25 * (
+                shaft_arr[:, 0, 1] + shaft_arr[:, 1, 1]
             )
-            np.testing.assert_allclose(
-                scalars[: len(shaft_segs)], expected_shaft, atol=1e-10
-            )
+            np.testing.assert_allclose(scalars[: len(shaft_segs)], expected_shaft, atol=1e-10)
             # Each glyph's segments vary smoothly along the curve
             assert np.ptp(scalars[: len(shaft_segs)]) > 0.5
 
             # Open 3-vertex V-polylines have apex at index 1 and scalar matching tip
             head_arr = np.asarray(head_segs, dtype=float)
             expected_tips = head_arr[:, 1, 0] + 0.5 * head_arr[:, 1, 1]
-            np.testing.assert_allclose(
-                scalars[len(shaft_segs) :], expected_tips, atol=1e-10
-            )
+            np.testing.assert_allclose(scalars[len(shaft_segs) :], expected_tips, atol=1e-10)
         finally:
             plt.close(fig)
 
@@ -262,12 +247,8 @@ class TestCurlyVectorContinuousColor:
             )
             heads_fe = res_face_edge.arrows[0]
             expected_gold = mcolors.to_rgba("gold")
-            np.testing.assert_allclose(
-                heads_fe.get_facecolor()[0], expected_gold, atol=1e-6
-            )
-            np.testing.assert_allclose(
-                heads_fe.get_edgecolor()[0], expected_gold, atol=1e-6
-            )
+            np.testing.assert_allclose(heads_fe.get_facecolor()[0], expected_gold, atol=1e-6)
+            np.testing.assert_allclose(heads_fe.get_edgecolor()[0], expected_gold, atol=1e-6)
 
             # Explicit edgecolor overriding automatic tip color
             res_edge = curly_vector(
@@ -285,9 +266,7 @@ class TestCurlyVectorContinuousColor:
             )
             heads_e = res_edge.arrows[0]
             expected_navy = mcolors.to_rgba("navy")
-            np.testing.assert_allclose(
-                heads_e.get_edgecolor()[0], expected_navy, atol=1e-6
-            )
+            np.testing.assert_allclose(heads_e.get_edgecolor()[0], expected_navy, atol=1e-6)
             np.testing.assert_allclose(
                 heads_e.get_facecolor(),
                 res_edge.lines.cmap(res_edge.lines.norm(expected_tips)),
@@ -325,9 +304,7 @@ class TestCurlyVectorContinuousColor:
             assert res_norm.lines.norm is norm
             assert res_norm.lines.get_alpha() == pytest.approx(0.55)
             assert res_norm.arrows[0].get_alpha() == pytest.approx(0.55)
-            assert np.allclose(
-                res_norm.arrows[0].get_facecolor()[:, 3], 0.55, atol=1e-6
-            )
+            assert np.allclose(res_norm.arrows[0].get_facecolor()[:, 3], 0.55, atol=1e-6)
 
             res_bounds = curly_vector(
                 ax2,
@@ -411,12 +388,8 @@ class TestCurlyVectorContinuousColor:
         fig3, ax3 = plt.subplots(figsize=(5, 4))
         try:
             res_str_off = curly_vector(ax1, x, y, u, v, color="crimson", density=0.7)
-            res_str_on = curly_vector(
-                ax2, x, y, u, v, color="crimson", density=0.7, color_along_curve=True
-            )
-            assert len(res_str_off.lines.get_segments()) == len(
-                res_str_on.lines.get_segments()
-            )
+            res_str_on = curly_vector(ax2, x, y, u, v, color="crimson", density=0.7, color_along_curve=True)
+            assert len(res_str_off.lines.get_segments()) == len(res_str_on.lines.get_segments())
             for s1, s2 in zip(
                 res_str_off.lines.get_segments(),
                 res_str_on.lines.get_segments(),
@@ -440,9 +413,7 @@ class TestCurlyVectorContinuousColor:
             expected_rgba = res_const.lines.cmap(res_const.lines.norm(3.25))
             np.testing.assert_allclose(
                 res_const.arrows[0].get_facecolor(),
-                np.broadcast_to(
-                    expected_rgba, res_const.arrows[0].get_facecolor().shape
-                ),
+                np.broadcast_to(expected_rgba, res_const.arrows[0].get_facecolor().shape),
                 atol=1e-6,
             )
         finally:
@@ -539,24 +510,17 @@ class TestCurlyVectorContinuousColor:
                 shaft_segs = [s for s in segs if len(s) == 2]
                 assert len(shaft_segs) > 0
                 shaft_arr = np.asarray(shaft_segs, dtype=float)
-                expected = (
-                    0.5 * (shaft_arr[:, 0, 0] + shaft_arr[:, 1, 0])
-                    + 0.25 * (shaft_arr[:, 0, 1] + shaft_arr[:, 1, 1])
+                expected = 0.5 * (shaft_arr[:, 0, 0] + shaft_arr[:, 1, 0]) + 0.25 * (
+                    shaft_arr[:, 0, 1] + shaft_arr[:, 1, 1]
                 )
                 np.testing.assert_allclose(arr[: len(shaft_segs)], expected, atol=1e-9)
                 widths = np.asarray(res.lines.get_linewidth(), dtype=float)
                 assert len(widths) == len(segs)
             # Filled heads also remain tip-matched after refresh
-            verts = np.asarray(
-                [p.vertices[:3] for p in res_filled.arrows[0].get_paths()]
-            )
+            verts = np.asarray([p.vertices[:3] for p in res_filled.arrows[0].get_paths()])
             tips = verts[:, 0, :]
-            expected_rgba = res_filled.lines.cmap(
-                res_filled.lines.norm(tips[:, 0] + 0.5 * tips[:, 1])
-            )
-            np.testing.assert_allclose(
-                res_filled.arrows[0].get_facecolor(), expected_rgba, atol=1e-6
-            )
+            expected_rgba = res_filled.lines.cmap(res_filled.lines.norm(tips[:, 0] + 0.5 * tips[:, 1]))
+            np.testing.assert_allclose(res_filled.arrows[0].get_facecolor(), expected_rgba, atol=1e-6)
         finally:
             plt.close(fig)
 

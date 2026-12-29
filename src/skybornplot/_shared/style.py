@@ -8,17 +8,13 @@ from typing import Any
 import numpy as np
 
 _SUPPORTED_CURLY_ARROWSTYLES = ("->", "-|>")
-_PROFILE_PRESET_NAMES = frozenset(
-    {"profile", "vertical_profile", "vertical-profile", "lat_pressure"}
-)
+_PROFILE_PRESET_NAMES = frozenset({"profile", "vertical_profile", "vertical-profile", "lat_pressure"})
 _OPEN_ARROW_HALF_ANGLE = 0.5
 _OPEN_ARROW_COS_HALF = math.cos(_OPEN_ARROW_HALF_ANGLE)
 _OPEN_ARROW_TWO_SIN_HALF = 2.0 * math.sin(_OPEN_ARROW_HALF_ANGLE)
 
 
-def _collect_named_kwargs(
-    scope: dict[str, Any], names: tuple[str, ...]
-) -> dict[str, Any]:
+def _collect_named_kwargs(scope: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
     """Collect a stable subset of keyword arguments from a local scope."""
     return {name: scope[name] for name in names}
 
@@ -207,8 +203,7 @@ def _resolve_curly_anchor_alias(anchor: Any, pivot: Any) -> Any:
         return anchor
     if str(anchor).strip().lower() != pivot_anchor:
         raise ValueError(
-            "anchor and pivot refer to different glyph anchors; "
-            f"got anchor={anchor!r} and pivot={pivot!r}"
+            f"anchor and pivot refer to different glyph anchors; got anchor={anchor!r} and pivot={pivot!r}"
         )
     return anchor
 

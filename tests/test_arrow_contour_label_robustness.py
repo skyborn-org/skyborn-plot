@@ -125,10 +125,7 @@ def test_arrow_contour_positions_with_corrupted_artist():
     cs = arrow_contour(X, Y, Z, levels=5, ax=ax)
 
     # Corrupt one of the arrow artists to trigger exception
-    if (
-        hasattr(cs, "_skyborn_arrow_contour_artists")
-        and cs._skyborn_arrow_contour_artists
-    ):
+    if hasattr(cs, "_skyborn_arrow_contour_artists") and cs._skyborn_arrow_contour_artists:
         # Create a mock artist that raises an exception
         bad_artist = Mock()
         bad_artist.get_segments.side_effect = RuntimeError("Simulated geometry error")

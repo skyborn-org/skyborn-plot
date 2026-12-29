@@ -37,7 +37,7 @@ class _PrecomputedQuadContourSet(QuadContourSet):
     """QuadContourSet variant backed by already-computed contour polygons."""
 
     def _process_args(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        return ContourSet._process_args(self, *args, **kwargs)
+        return getattr(ContourSet, "_process_args")(self, *args, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -198,9 +198,7 @@ def _resolve_hatch_edge_color(contour_set: Any) -> Any:
     return hatch_color
 
 
-def _compute_view_bounds(
-    ax: Any, margin: float
-) -> tuple[float, float, float, float, float, float]:
+def _compute_view_bounds(ax: Any, margin: float) -> tuple[float, float, float, float, float, float]:
     x_min, x_max = ax.get_xlim()
     y_min, y_max = ax.get_ylim()
     x_low, x_high = (x_min, x_max) if x_min <= x_max else (x_max, x_min)
@@ -247,9 +245,7 @@ def _path_touches_view_boundary(
         return False
 
     if view_bounds is None:
-        x_low, x_high, y_low, y_high, margin_x, margin_y = _compute_view_bounds(
-            ax, margin
-        )
+        x_low, x_high, y_low, y_high, margin_x, margin_y = _compute_view_bounds(ax, margin)
     else:
         x_low, x_high, y_low, y_high, margin_x, margin_y = view_bounds
 
@@ -261,9 +257,7 @@ def _path_touches_view_boundary(
         finite = np.all(np.isfinite(proj_verts), axis=1)
         if not bool(np.any(finite)):
             return False
-        data_verts = np.asarray(
-            ax.transData.inverted().transform(proj_verts[finite]), dtype=float
-        )
+        data_verts = np.asarray(ax.transData.inverted().transform(proj_verts[finite]), dtype=float)
         finite_data = np.all(np.isfinite(data_verts), axis=1)
         if not bool(np.any(finite_data)):
             return False
@@ -280,12 +274,7 @@ def _path_touches_view_boundary(
             float(extents.xmax),
             float(extents.ymax),
         )
-        if not (
-            np.isfinite(xmin)
-            and np.isfinite(xmax)
-            and np.isfinite(ymin)
-            and np.isfinite(ymax)
-        ):
+        if not (np.isfinite(xmin) and np.isfinite(xmax) and np.isfinite(ymin) and np.isfinite(ymax)):
             finite = np.all(np.isfinite(vertices), axis=1)
             if not bool(np.any(finite)):
                 return False
@@ -409,9 +398,7 @@ def _initialize_contour_xy(
     if z.ndim != 2:
         raise TypeError(f"Input z must be 2D, not {z.ndim}D")
     if z.shape[0] < 2 or z.shape[1] < 2:
-        raise TypeError(
-            f"Input z must be at least a (2, 2) shaped array, but has shape {z.shape}"
-        )
+        raise TypeError(f"Input z must be at least a (2, 2) shaped array, but has shape {z.shape}")
 
     ny, nx = z.shape
     if origin is None:
@@ -469,24 +456,16 @@ def _check_contour_xyz(
     if z.ndim != 2:
         raise TypeError(f"Input z must be 2D, not {z.ndim}D")
     if z.shape[0] < 2 or z.shape[1] < 2:
-        raise TypeError(
-            f"Input z must be at least a (2, 2) shaped array, but has shape {z.shape}"
-        )
+        raise TypeError(f"Input z must be at least a (2, 2) shaped array, but has shape {z.shape}")
 
     ny, nx = z.shape
     if x.ndim != y.ndim:
-        raise TypeError(
-            f"Number of dimensions of x ({x.ndim}) and y ({y.ndim}) do not match"
-        )
+        raise TypeError(f"Number of dimensions of x ({x.ndim}) and y ({y.ndim}) do not match")
     if x.ndim == 1:
         if x.shape[0] != nx:
-            raise TypeError(
-                f"Length of x ({x.shape[0]}) must match number of columns in z ({nx})"
-            )
+            raise TypeError(f"Length of x ({x.shape[0]}) must match number of columns in z ({nx})")
         if y.shape[0] != ny:
-            raise TypeError(
-                f"Length of y ({y.shape[0]}) must match number of rows in z ({ny})"
-            )
+            raise TypeError(f"Length of y ({y.shape[0]}) must match number of rows in z ({ny})")
         x, y = np.meshgrid(x, y)
     elif x.ndim == 2:
         if x.shape != z.shape:
@@ -610,8 +589,7 @@ def _resolve_contourpy_input(
 
 def _contourpy_supported(kwargs: dict[str, Any]) -> bool:
     return bool(
-        not _CONTOURPY_FALLBACK_KWARGS.intersection(kwargs)
-        and kwargs.get("extend", "neither") == "neither"
+        not _CONTOURPY_FALLBACK_KWARGS.intersection(kwargs) and kwargs.get("extend", "neither") == "neither"
     )
 
 
@@ -620,9 +598,7 @@ def _contourpy_generator_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     mpl.rcParams.validate["contour.algorithm"](algorithm)
     corner_mask = kwargs.get("corner_mask", None)
     if corner_mask is None:
-        corner_mask = (
-            False if algorithm == "mpl2005" else mpl.rcParams["contour.corner_mask"]
-        )
+        corner_mask = False if algorithm == "mpl2005" else mpl.rcParams["contour.corner_mask"]
 
     generator_kwargs = {
         "name": algorithm,
@@ -667,7 +643,8 @@ def _contourpy_contourf(
     allsegs = []
     allkinds = []
     for lower, upper in zip(contour_input.levels[:-1], contour_input.levels[1:]):
-        segs, kinds = contour_generator.filled(float(lower), float(upper))
+        filled_result = contour_generator.filled(float(lower), float(upper))
+        segs, kinds = filled_result[0], filled_result[1]
         allsegs.append(segs)
         allkinds.append(kinds)
     if not any(segs for segs in allsegs):
@@ -725,9 +702,7 @@ def _infer_contour_grid_orientation_sign(
     data = kwargs.get("data")
     resolved_args = list(args)
     if data is not None:
-        resolved_args = [
-            data[a] if isinstance(a, str) and a in data else a for a in resolved_args
-        ]
+        resolved_args = [data[a] if isinstance(a, str) and a in data else a for a in resolved_args]
 
     nargs = len(resolved_args)
     if nargs in (1, 2):
@@ -744,12 +719,7 @@ def _infer_contour_grid_orientation_sign(
                 x0, x1, y0, y1 = (float(v) for v in extent)
             except (TypeError, ValueError):
                 return 0.0
-            if (
-                np.isfinite(x0)
-                and np.isfinite(x1)
-                and np.isfinite(y0)
-                and np.isfinite(y1)
-            ):
+            if np.isfinite(x0) and np.isfinite(x1) and np.isfinite(y0) and np.isfinite(y1):
                 dx = x1 - x0
                 dy = y1 - y0
                 if dx == 0.0 or dy == 0.0:
@@ -903,9 +873,7 @@ def arrow_contour(*args: Any, **kwargs: Any):
     )
     arrow_length_points = kwargs.pop("arrow_length_points", None)
     if arrow_length_points is not None:
-        arrow_length_points = _validate_positive_float(
-            arrow_length_points, "arrow_length_points"
-        )
+        arrow_length_points = _validate_positive_float(arrow_length_points, "arrow_length_points")
     arrow_max_length = _validate_positive_float(
         kwargs.pop("arrow_max_length", 10.0),
         "arrow_max_length",
@@ -920,26 +888,18 @@ def arrow_contour(*args: Any, **kwargs: Any):
     arrow_style = kwargs.pop("arrow_style", "swept")
     if arrow_style not in {"filled", "line", "swept"}:
         raise ValueError("arrow_style must be 'line', 'swept', or 'filled'")
-    arrow_angle = _validate_positive_float(
-        kwargs.pop("arrow_angle", 22.5), "arrow_angle"
-    )
+    arrow_angle = _validate_positive_float(kwargs.pop("arrow_angle", 22.5), "arrow_angle")
     arrow_min_spacing = kwargs.pop("arrow_min_spacing", None)
     if arrow_min_spacing is not None:
-        arrow_min_spacing = _validate_positive_float(
-            arrow_min_spacing, "arrow_min_spacing"
-        )
+        arrow_min_spacing = _validate_positive_float(arrow_min_spacing, "arrow_min_spacing")
     arrow_min_path_length = kwargs.pop("arrow_min_path_length", None)
     if arrow_min_path_length is not None:
-        arrow_min_path_length = _validate_non_negative_float(
-            arrow_min_path_length, "arrow_min_path_length"
-        )
+        arrow_min_path_length = _validate_non_negative_float(arrow_min_path_length, "arrow_min_path_length")
 
     remaining_args = list(args)
     if remaining_args and _looks_like_axes(remaining_args[0]):
         if ax is not None:
-            raise TypeError(
-                "arrow_contour() received Axes both positionally and via ax="
-            )
+            raise TypeError("arrow_contour() received Axes both positionally and via ax=")
         ax = remaining_args.pop(0)
 
     if ax is None:
@@ -948,9 +908,7 @@ def arrow_contour(*args: Any, **kwargs: Any):
     contour_set = ax.contour(*remaining_args, **kwargs)
     arrow_artists: list[Any] = []
     if arrows_enabled:
-        grid_orientation_sign = _infer_contour_grid_orientation_sign(
-            ax, remaining_args, kwargs
-        )
+        grid_orientation_sign = _infer_contour_grid_orientation_sign(ax, remaining_args, kwargs)
         arrow_artists = _add_contour_arrows(
             contour_set,
             ax,
@@ -1054,9 +1012,7 @@ def shadow_contourf(*args: Any, **kwargs: Any):
     shadow_blur = float(kwargs.pop("shadow_blur", 1.2))
     shadow_boundary_margin = float(kwargs.pop("shadow_boundary_margin", 0.1))
     if "shadow_backend" in kwargs and "shadow_engine" in kwargs:
-        raise TypeError(
-            "shadow_contourf() received both shadow_backend and shadow_engine"
-        )
+        raise TypeError("shadow_contourf() received both shadow_backend and shadow_engine")
     if "shadow_engine" in kwargs:
         import warnings
 
@@ -1076,9 +1032,7 @@ def shadow_contourf(*args: Any, **kwargs: Any):
     remaining_args = list(args)
     if remaining_args and _looks_like_axes(remaining_args[0]):
         if ax is not None:
-            raise TypeError(
-                "shadow_contourf() received Axes both positionally and via ax="
-            )
+            raise TypeError("shadow_contourf() received Axes both positionally and via ax=")
         ax = remaining_args.pop(0)
 
     if ax is None:
@@ -1105,13 +1059,15 @@ def shadow_contourf(*args: Any, **kwargs: Any):
         )
         _install_layered_remove_hook(contour_set, shadow_artists)
 
-    contour_set._skyborn_shadow_artists = shadow_artists
-    contour_set._skyborn_shadow_backend = (
-        "fast" if isinstance(contour_set, _PrecomputedQuadContourSet) else "standard"
+    setattr(contour_set, "_skyborn_shadow_artists", shadow_artists)
+    setattr(
+        contour_set,
+        "_skyborn_shadow_backend",
+        "fast" if isinstance(contour_set, _PrecomputedQuadContourSet) else "standard",
     )
-    contour_set._skyborn_shadow_engine = (
-        "contourpy"
-        if isinstance(contour_set, _PrecomputedQuadContourSet)
-        else "matplotlib"
+    setattr(
+        contour_set,
+        "_skyborn_shadow_engine",
+        ("contourpy" if isinstance(contour_set, _PrecomputedQuadContourSet) else "matplotlib"),
     )
     return contour_set

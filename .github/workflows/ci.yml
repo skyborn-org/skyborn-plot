@@ -317,18 +317,23 @@ jobs:
         with:
           args: check --no-cache src tests tools
 
+      - name: Check Python formatting with Ruff
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: format --check --no-cache src tests tools
+
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
 
-      - name: Static typecheck tools with Mypy (Python 3.10 & 3.12)
+      - name: Static typecheck package and tools with Mypy (Python 3.10 & 3.12)
         shell: bash
         run: |
           set -euo pipefail
-          python -B -m pip install --upgrade pip "mypy>=1.10"
-          python -B -m mypy --config-file pyproject.toml --python-version 3.10 --no-incremental --cache-dir /dev/null tools
-          python -B -m mypy --config-file pyproject.toml --python-version 3.12 --no-incremental --cache-dir /dev/null tools
+          python -B -m pip install --upgrade pip "mypy>=1.10" numpy matplotlib
+          python -B -m mypy --config-file pyproject.toml --python-version 3.10 --no-incremental --cache-dir /dev/null src/skybornplot tools
+          python -B -m mypy --config-file pyproject.toml --python-version 3.12 --no-incremental --cache-dir /dev/null src/skybornplot tools
 
       - name: Lint GitHub Actions workflows
         env:

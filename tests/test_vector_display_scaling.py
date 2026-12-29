@@ -18,11 +18,7 @@ def _shaft_length_px(lines):
 @pytest.mark.parametrize("projection", ["rectilinear", "PlateCarree"])
 @pytest.mark.parametrize("vertical", [False, True])
 def test_reference_length_survives_layout_and_resize(projection, vertical):
-    crs = (
-        pytest.importorskip("cartopy.crs").PlateCarree()
-        if projection == "PlateCarree"
-        else None
-    )
+    crs = pytest.importorskip("cartopy.crs").PlateCarree() if projection == "PlateCarree" else None
     fig, ax = plt.subplots(
         figsize=(8, 4),
         dpi=100,

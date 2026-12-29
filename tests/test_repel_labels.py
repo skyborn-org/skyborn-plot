@@ -88,8 +88,7 @@ def test_repel_inplace_texts_and_custom_alignment() -> None:
     ax.scatter(x, y, s=16)
 
     texts = [
-        ax.text(xi, yi, f"M{i}", ha="left", va="bottom", fontsize=7.5)
-        for i, (xi, yi) in enumerate(zip(x, y))
+        ax.text(xi, yi, f"M{i}", ha="left", va="bottom", fontsize=7.5) for i, (xi, yi) in enumerate(zip(x, y))
     ]
     res = splt.repel_labels(ax, texts, padding_pt=2.0, point_padding_pt=4.0)
 
@@ -132,9 +131,7 @@ def test_repel_log_and_polar_axes() -> None:
             assert not bboxes_log[i].overlaps(bboxes_log[j])
 
     # Polar axes
-    fig_pol, ax_pol = plt.subplots(
-        figsize=(4.8, 4.8), dpi=100, subplot_kw={"projection": "polar"}
-    )
+    fig_pol, ax_pol = plt.subplots(figsize=(4.8, 4.8), dpi=100, subplot_kw={"projection": "polar"})
     theta = np.linspace(0.2, 1.1, 10)
     radii = np.linspace(0.45, 0.55, 10)
     ax_pol.scatter(theta, radii)

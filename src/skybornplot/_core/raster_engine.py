@@ -180,9 +180,7 @@ def _render_projected_raster(
         lon_span_deg=init_bounds_args[3],
         initial_setup=(existing_result is None),
     )
-    width, height = _resolve_axes_raster_shape(
-        axes, resolution=resolution, oversample=oversample
-    )
+    width, height = _resolve_axes_raster_shape(axes, resolution=resolution, oversample=oversample)
 
     if proj_spec is not None:
         proj_name, proj_params, proj_label = proj_spec
@@ -212,9 +210,7 @@ def _render_projected_raster(
 
     edge_rgba_img = None
     if show_edges and cell_ids_2d is not None:
-        edge_rgba_img = _rs_build_cell_edge_rgba(
-            cell_ids_2d, width, height, edge_rgba=edge_rgba
-        )
+        edge_rgba_img = _rs_build_cell_edge_rgba(cell_ids_2d, width, height, edge_rgba=edge_rgba)
 
     mpl_extent = (extent[0], extent[2], extent[1], extent[3])
     if existing_result is not None:
@@ -463,9 +459,7 @@ def _healpix_plot_impl(
     alpha_val = _normalize_artist_alpha(alpha)
     zorder_val = _resolve_zorder(zorder)
     edge_alpha_val = _normalize_artist_alpha(edge_alpha)
-    edge_rgba = _parse_edge_color_rgba(
-        edge_color, 0.55 if edge_alpha_val is None else edge_alpha_val
-    )
+    edge_rgba = _parse_edge_color_rgba(edge_color, 0.55 if edge_alpha_val is None else edge_alpha_val)
     vmin_val, vmax_val = _validate_vmin_vmax(vmin, vmax)
     vals_1d, nside_val, ord_str = _coerce_healpix_inputs(
         values, nside=nside, ordering=ordering, grid_spec=grid_spec
@@ -529,9 +523,7 @@ def _geo_raster_impl(
         grid_spec=grid_spec,
     )
     if kind == "rectilinear":
-        return _raster_pcolormesh_impl(
-            axes, lon, lat, data, sampling=sampling, **kwargs
-        )
+        return _raster_pcolormesh_impl(axes, lon, lat, data, sampling=sampling, **kwargs)
     if kind == "reduced_gg":
         return _reduced_gg_plot_impl(
             axes,

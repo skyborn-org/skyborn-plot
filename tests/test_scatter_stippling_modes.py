@@ -16,12 +16,8 @@ def _directional_spacing_ratio(pts_px: np.ndarray, cone_deg: float = 15.0) -> fl
     dist = np.hypot(diff[..., 0], diff[..., 1])
     np.fill_diagonal(dist, np.inf)
     ang = np.abs(np.degrees(np.arctan2(diff[..., 1], diff[..., 0])))
-    horiz = np.where((ang < cone_deg) | (ang > 180.0 - cone_deg), dist, np.inf).min(
-        axis=1
-    )
-    vert = np.where(
-        (ang > 90.0 - cone_deg) & (ang < 90.0 + cone_deg), dist, np.inf
-    ).min(axis=1)
+    horiz = np.where((ang < cone_deg) | (ang > 180.0 - cone_deg), dist, np.inf).min(axis=1)
+    vert = np.where((ang > 90.0 - cone_deg) & (ang < 90.0 + cone_deg), dist, np.inf).min(axis=1)
     h_med = float(np.median(horiz[np.isfinite(horiz)]))
     v_med = float(np.median(vert[np.isfinite(vert)]))
     return h_med / v_med
@@ -147,9 +143,7 @@ class TestPatternModesIssue37:
             ax.set_xlim(0.0, 10.0)
             ax.set_ylim(0.0, 5.0)
             fig.canvas.draw()
-            c_default = public_scatter(
-                ax, x, y, where=mask, placement="pattern", distance=0.05, s=3, c="k"
-            )
+            c_default = public_scatter(ax, x, y, where=mask, placement="pattern", distance=0.05, s=3, c="k")
             c_hex = public_scatter(
                 ax,
                 x,
@@ -161,9 +155,7 @@ class TestPatternModesIssue37:
                 s=3,
                 c="k",
             )
-            c_auto = public_scatter(
-                ax, x, y, where=mask, pattern="hex", distance=0.05, s=3, c="k"
-            )
+            c_auto = public_scatter(ax, x, y, where=mask, pattern="hex", distance=0.05, s=3, c="k")
             np.testing.assert_allclose(c_default.get_offsets(), c_hex.get_offsets())
             np.testing.assert_allclose(c_auto.get_offsets(), c_hex.get_offsets())
         finally:
@@ -177,9 +169,7 @@ class TestPatternModesIssue37:
         ],
     )
     @pytest.mark.parametrize("pattern", ["hex", "ncl", "poisson"])
-    def test_pattern_modes_are_isotropic_on_non_square_axes(
-        self, pattern, figsize, xlim, ylim
-    ):
+    def test_pattern_modes_are_isotropic_on_non_square_axes(self, pattern, figsize, xlim, ylim):
         x = np.linspace(xlim[0] + 1.0, xlim[1] - 1.0, 60)
         y = np.linspace(ylim[0] + 1.0, ylim[1] - 1.0, 60)
         mask = np.ones((y.size, x.size), dtype=bool)
@@ -388,9 +378,7 @@ class TestPatternModesIssue37:
         )
         fig_geo = plt.figure(figsize=(8, 4), dpi=100)
         try:
-            ax_geo = fig_geo.add_subplot(
-                111, projection=ccrs.Robinson(central_longitude=180)
-            )
+            ax_geo = fig_geo.add_subplot(111, projection=ccrs.Robinson(central_longitude=180))
             ax_geo.set_global()
             lon = np.linspace(0.0, 355.0, 72)
             lat = np.linspace(-80.0, 80.0, 33)
@@ -427,9 +415,7 @@ class TestPatternModesIssue37:
         )
         fig_dl = plt.figure(figsize=(6, 4), dpi=100)
         try:
-            ax_dl = fig_dl.add_subplot(
-                111, projection=ccrs.Robinson(central_longitude=180)
-            )
+            ax_dl = fig_dl.add_subplot(111, projection=ccrs.Robinson(central_longitude=180))
             ax_dl.set_extent([165.0, 200.0, 0.0, 25.0], crs=ccrs.PlateCarree())
             sc_dl = public_scatter(
                 ax_dl,
@@ -497,9 +483,7 @@ class TestPointThinningModesIssue37:
             ax.set_ylim(0.0, 60.0)
             ax.set_aspect("equal")
             fig.canvas.draw()
-            base = public_scatter(
-                ax, x, y, thin_method="hexbin", distance=0.04, s=4, c="k"
-            )
+            base = public_scatter(ax, x, y, thin_method="hexbin", distance=0.04, s=4, c="k")
             base_offs = np.asarray(base.get_offsets(), dtype=float)
             assert len(base_offs) > 10
             for px, py in base_offs:
@@ -521,12 +505,8 @@ class TestPointThinningModesIssue37:
             plt.close(fig)
 
     def test_priority_and_poisson_thinning_including_dataarray_and_nan(self):
-        lon = xr.DataArray(
-            np.arange(0.0, 20.0, 1.0), dims=("lon",), coords={"lon": np.arange(20.0)}
-        )
-        lat = xr.DataArray(
-            np.arange(0.0, 10.0, 1.0), dims=("lat",), coords={"lat": np.arange(10.0)}
-        )
+        lon = xr.DataArray(np.arange(0.0, 20.0, 1.0), dims=("lon",), coords={"lon": np.arange(20.0)})
+        lat = xr.DataArray(np.arange(0.0, 10.0, 1.0), dims=("lat",), coords={"lat": np.arange(10.0)})
         mask = np.ones((10, 20), dtype=bool)
         prio_arr = np.zeros((20, 10), dtype=float)
         prio_arr[10, 5] = 999.0
@@ -552,35 +532,23 @@ class TestPointThinningModesIssue37:
             assert np.any((offs[:, 0] == 10.0) & (offs[:, 1] == 5.0))
             assert not np.any((offs[:, 0] == 9.0) & (offs[:, 1] == 5.0))
 
-            c_p1 = public_scatter(
-                ax, lon, lat, where=mask, thin_method="poisson", distance=0.08, seed=7
-            )
-            c_p2 = public_scatter(
-                ax, lon, lat, where=mask, thin_method="poisson", distance=0.08, seed=7
-            )
-            c_p3 = public_scatter(
-                ax, lon, lat, where=mask, thin_method="poisson", distance=0.08, seed=8
-            )
+            c_p1 = public_scatter(ax, lon, lat, where=mask, thin_method="poisson", distance=0.08, seed=7)
+            c_p2 = public_scatter(ax, lon, lat, where=mask, thin_method="poisson", distance=0.08, seed=7)
+            c_p3 = public_scatter(ax, lon, lat, where=mask, thin_method="poisson", distance=0.08, seed=8)
             np.testing.assert_array_equal(c_p1.get_offsets(), c_p2.get_offsets())
             assert not np.array_equal(c_p1.get_offsets(), c_p3.get_offsets())
 
             # Flattened, pre-filtered, and MaskedArray priority inputs.
             sel_mask = np.zeros((10, 20), dtype=bool)
             sel_mask[5, 9:12] = True
-            prio_ma = np.ma.array(
-                np.array([1.0, 50.0, 2.0]), mask=np.array([False, True, False])
-            )
-            c_pref = public_scatter(
-                ax, lon, lat, where=sel_mask, priority=prio_ma, distance=0.25
-            )
+            prio_ma = np.ma.array(np.array([1.0, 50.0, 2.0]), mask=np.array([False, True, False]))
+            c_pref = public_scatter(ax, lon, lat, where=sel_mask, priority=prio_ma, distance=0.25)
             pref_offs = np.asarray(c_pref.get_offsets(), dtype=float)
             np.testing.assert_allclose(pref_offs, np.array([[11.0, 5.0]]))
 
             prio_flat = np.zeros(200, dtype=float)
             prio_flat[5 * 20 + 10] = 42.0
-            c_flat = public_scatter(
-                ax, lon, lat, where=mask, priority=prio_flat, distance=0.25
-            )
+            c_flat = public_scatter(ax, lon, lat, where=mask, priority=prio_flat, distance=0.25)
             flat_offs = np.asarray(c_flat.get_offsets(), dtype=float)
             assert np.any((flat_offs[:, 0] == 10.0) & (flat_offs[:, 1] == 5.0))
         finally:
@@ -594,9 +562,7 @@ class TestPointThinningModesIssue37:
             ((3, 9), (0.0, 60.0), (0.0, 180.0)),
         ],
     )
-    def test_point_thinning_modes_are_isotropic_on_non_square_axes(
-        self, thin_method, figsize, xlim, ylim
-    ):
+    def test_point_thinning_modes_are_isotropic_on_non_square_axes(self, thin_method, figsize, xlim, ylim):
         x = np.arange(xlim[0] + 0.5, xlim[1], 1.0)
         y = np.arange(ylim[0] + 0.5, ylim[1], 1.0)
         x2d, y2d = np.meshgrid(x, y)
@@ -639,9 +605,7 @@ class TestPointThinningModesIssue37:
             with pytest.raises(ValueError, match="pattern must be one of"):
                 public_scatter(ax, x, y, where=mask, placement="pattern", pattern="bad")
             with pytest.raises(ValueError, match="thin_method cannot be used"):
-                public_scatter(
-                    ax, x, y, where=mask, placement="pattern", thin_method="hexbin"
-                )
+                public_scatter(ax, x, y, where=mask, placement="pattern", thin_method="hexbin")
             with pytest.raises(ValueError, match="priority cannot be used"):
                 public_scatter(
                     ax,
@@ -654,17 +618,13 @@ class TestPointThinningModesIssue37:
             with pytest.raises(ValueError, match="thin_method must be one of"):
                 public_scatter(ax, x, y, where=mask, thin_method="bad")
             with pytest.raises(ValueError, match="angle"):
-                public_scatter(
-                    ax, x, y, where=mask, placement="pattern", angle=float("nan")
-                )
+                public_scatter(ax, x, y, where=mask, placement="pattern", angle=float("nan"))
             with pytest.raises(ValueError, match="seed"):
                 public_scatter(ax, x, y, where=mask, thin_method="poisson", seed=-1)
             with pytest.raises(ValueError, match="seed"):
                 public_scatter(ax, x, y, where=mask, thin_method="poisson", seed=True)
             with pytest.raises(ValueError, match="seed"):
-                public_scatter(
-                    ax, x, y, where=mask, thin_method="poisson", seed=1 << 64
-                )
+                public_scatter(ax, x, y, where=mask, thin_method="poisson", seed=1 << 64)
             with pytest.raises(ValueError, match="seed"):
                 public_scatter(
                     ax,
@@ -676,12 +636,8 @@ class TestPointThinningModesIssue37:
                     seed=1 << 64,
                 )
             # seed=0 must be accepted cleanly and remain deterministic.
-            c_s0_a = public_scatter(
-                ax, x, y, where=mask, thin_method="poisson", distance=0.1, seed=0
-            )
-            c_s0_b = public_scatter(
-                ax, x, y, where=mask, thin_method="poisson", distance=0.1, seed=0
-            )
+            c_s0_a = public_scatter(ax, x, y, where=mask, thin_method="poisson", distance=0.1, seed=0)
+            c_s0_b = public_scatter(ax, x, y, where=mask, thin_method="poisson", distance=0.1, seed=0)
             np.testing.assert_array_equal(c_s0_a.get_offsets(), c_s0_b.get_offsets())
             with pytest.raises(ValueError, match="priority shape"):
                 public_scatter(ax, x, y, where=mask, priority=np.ones((3, 3)))

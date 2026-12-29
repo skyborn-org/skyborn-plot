@@ -63,9 +63,7 @@ def raster_pcolormesh(
     - ``raster_pcolormesh(ax, lon, lat, data, ...)``
     - ``raster_pcolormesh(lon, lat, data, ax=ax, ...)``
     """
-    axes, rest = _resolve_axes_and_args(
-        args, ax, name="raster_pcolormesh", min_rest=3, max_rest=3
-    )
+    axes, rest = _resolve_axes_and_args(args, ax, name="raster_pcolormesh", min_rest=3, max_rest=3)
     lon, lat, data = rest
     return _raster_engine._raster_pcolormesh_impl(
         axes,
@@ -114,9 +112,7 @@ def reduced_gg_plot(
     - ``reduced_gg_plot(ax, values, pl, latitudes, ...)``
     - ``reduced_gg_plot(ax, values, grid_spec=gribx.grid_spec(...), ...)``
     """
-    axes, rest = _resolve_axes_and_args(
-        args, ax, name="reduced_gg_plot", min_rest=1, max_rest=3
-    )
+    axes, rest = _resolve_axes_and_args(args, ax, name="reduced_gg_plot", min_rest=1, max_rest=3)
     values = rest[0]
     if len(rest) >= 2:
         if pl is not None:
@@ -124,9 +120,7 @@ def reduced_gg_plot(
         pl = rest[1]
     if len(rest) == 3:
         if latitudes is not None:
-            raise TypeError(
-                "reduced_gg_plot() received latitudes both positionally and as keyword"
-            )
+            raise TypeError("reduced_gg_plot() received latitudes both positionally and as keyword")
         latitudes = rest[2]
 
     return _raster_engine._reduced_gg_plot_impl(
@@ -177,9 +171,7 @@ def healpix_plot(
     - ``healpix_plot(ax, values, nside, ordering, ...)``
     - ``healpix_plot(ax, values, grid_spec=gribx.grid_spec(...), ...)``
     """
-    axes, rest = _resolve_axes_and_args(
-        args, ax, name="healpix_plot", min_rest=1, max_rest=3
-    )
+    axes, rest = _resolve_axes_and_args(args, ax, name="healpix_plot", min_rest=1, max_rest=3)
     values = rest[0]
     if len(rest) >= 2:
         if nside is not None:
@@ -187,9 +179,7 @@ def healpix_plot(
         nside = rest[1]
     if len(rest) == 3:
         if ordering is not None:
-            raise TypeError(
-                "healpix_plot() received ordering both positionally and as keyword"
-            )
+            raise TypeError("healpix_plot() received ordering both positionally and as keyword")
         ordering = rest[2]
 
     return _raster_engine._healpix_plot_impl(
@@ -227,17 +217,13 @@ def geo_raster(
     **kwargs: Any,
 ) -> ProjectedRasterPlotSet:
     """Unified screen-space rasterizer auto-dispatching rectilinear, reduced Gaussian, and HEALPix."""
-    axes, rest = _resolve_axes_and_args(
-        args, ax, name="geo_raster", min_rest=1, max_rest=3
-    )
+    axes, rest = _resolve_axes_and_args(args, ax, name="geo_raster", min_rest=1, max_rest=3)
     if len(rest) == 3 and lon is None and lat is None:
         lon, lat, data = rest
     elif len(rest) == 1:
         data = rest[0]
     else:
-        raise TypeError(
-            "geo_raster() expects (ax, data, ...) or (ax, lon, lat, data, ...)"
-        )
+        raise TypeError("geo_raster() expects (ax, data, ...) or (ax, lon, lat, data, ...)")
     return _raster_engine._geo_raster_impl(
         axes,
         data,

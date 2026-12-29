@@ -36,14 +36,12 @@ def _resolve_ncl_min_distance_fraction(density, min_distance, ncl_preset=None):
     if _is_bool_like(density):
         raise ValueError("density must be numeric, not bool")
     if np.isscalar(density):
-        density_scalar = max(float(density), 0.1)
+        density_scalar = max(float(np.asarray(density, dtype=float).item()), 0.1)
     else:
         density_raw = np.asarray(density)
         if np.issubdtype(density_raw.dtype, np.bool_):
             raise ValueError("density must be numeric, not bool")
-        density_xy = np.broadcast_to(np.asarray(density_raw, dtype=float), 2).astype(
-            float
-        )
+        density_xy = np.broadcast_to(np.asarray(density_raw, dtype=float), 2).astype(float)
         density_scalar = float(np.mean(np.maximum(density_xy, 0.1)))
 
     spacing_frac = 0.9 / (30.0 * density_scalar)
@@ -143,9 +141,7 @@ def _prepare_ncl_display_sampler(grid, transform):
     node_x, node_y = np.meshgrid(xs, ys, indexing="xy")
 
     try:
-        display_points = transform.transform(
-            np.column_stack([node_x.ravel(), node_y.ravel()])
-        )
+        display_points = transform.transform(np.column_stack([node_x.ravel(), node_y.ravel()]))
     except Exception:
         return None
 

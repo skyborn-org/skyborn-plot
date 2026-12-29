@@ -253,7 +253,9 @@ def test_lic_validation_guards_and_lazy_import() -> None:
         "assert 'lic_plot' in splt.__all__\n"
         "assert 'LicPlotSet' in splt.__all__\n"
     )
-    proc = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, env=env, check=True)
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", code], capture_output=True, text=True, env=env, check=True
+    )
     assert proc.returncode == 0
 
 

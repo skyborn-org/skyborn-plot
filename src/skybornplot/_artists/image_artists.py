@@ -13,6 +13,7 @@ from .dynamic import _DynamicGeometryOnDraw
 
 from .._shared.style import _is_bool_like
 
+
 class _DynamicAxesImage(_DynamicGeometryOnDraw, mimage.AxesImage):
     """AxesImage supporting automatic screen-space re-rasterization on draw."""
 

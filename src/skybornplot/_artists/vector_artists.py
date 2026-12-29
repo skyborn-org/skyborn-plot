@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from typing import Any
 
 import matplotlib as mpl
 import matplotlib.colors as mcolors
@@ -140,9 +141,7 @@ def _expand_curves_to_colored_segments(
 
     if has_linewidths:
         seg_counts = np.maximum(lengths - 1, 0)
-        seg_linewidths = np.repeat(
-            np.asarray(glyph_linewidths, dtype=float), seg_counts
-        )
+        seg_linewidths = np.repeat(np.asarray(glyph_linewidths, dtype=float), seg_counts)
     else:
         seg_linewidths = None
 
@@ -220,19 +219,13 @@ def _build_open_arrow_segments_batch(
 
     display_segments, source_positions = native_result
     display_segments = np.asarray(display_segments, dtype=float)
-    if (
-        display_segments.ndim != 3
-        or display_segments.shape[2] != 2
-        or display_segments.shape[1] < 2
-    ):
+    if display_segments.ndim != 3 or display_segments.shape[2] != 2 or display_segments.shape[1] < 2:
         return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
     if len(display_segments) == 0:
         return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
     n_verts = display_segments.shape[1]
     try:
-        inverse = (
-            transform.inverted() if inverse_transform is None else inverse_transform
-        )
+        inverse = transform.inverted() if inverse_transform is None else inverse_transform
         data_points = inverse.transform(display_segments.reshape(-1, 2))
     except Exception:
         return np.empty((0, 3, 2), dtype=float), np.empty(0, dtype=int)
@@ -296,17 +289,11 @@ def _assemble_open_head_streamlines(
     if source_positions.shape != (len(head_segments),):
         raise ValueError("source_positions must match head_segments")
 
-    head_lw_arr = (
-        np.asarray(head_linewidths, dtype=float)
-        if head_linewidths is not None
-        else None
-    )
+    head_lw_arr = np.asarray(head_linewidths, dtype=float) if head_linewidths is not None else None
     if head_lw_arr is not None and head_lw_arr.shape != (len(head_segments),):
         raise ValueError("head_linewidths must match head_segments")
 
-    if len(source_positions) > 1 and np.any(
-        source_positions[1:] < source_positions[:-1]
-    ):
+    if len(source_positions) > 1 and np.any(source_positions[1:] < source_positions[:-1]):
         order = np.argsort(source_positions, kind="stable")
         source_positions = source_positions[order]
         head_segments = head_segments[order]
@@ -339,9 +326,8 @@ def _assemble_open_head_streamlines(
             line_widths = list(shaft_linewidths)
         return streamlines, line_colors, line_widths
 
-    if (
-        len(head_segments) == shaft_count
-        and np.array_equal(source_positions, np.arange(shaft_count, dtype=source_positions.dtype))
+    if len(head_segments) == shaft_count and np.array_equal(
+        source_positions, np.arange(shaft_count, dtype=source_positions.dtype)
     ):
         streamlines = [None] * total_streamlines
         streamlines[0::2] = shafts
@@ -399,9 +385,7 @@ def _assemble_open_head_streamlines(
         if seg_count == 1:
             streamlines[cursor + 1] = head_segments[seg_start]
         elif seg_count > 1:
-            streamlines[cursor + 1 : cursor + 1 + seg_count] = list(
-                head_segments[seg_start:seg_end]
-            )
+            streamlines[cursor + 1 : cursor + 1 + seg_count] = list(head_segments[seg_start:seg_end])
 
         style_span = 1 + seg_count
         if line_colors is not None and not colors_is_ndarray:
@@ -410,13 +394,9 @@ def _assemble_open_head_streamlines(
             if head_lw_arr is not None:
                 line_widths[cursor] = shaft_linewidths[idx]
                 if seg_count > 0:
-                    line_widths[cursor + 1 : cursor + 1 + seg_count] = head_lw_arr[
-                        seg_start:seg_end
-                    ]
+                    line_widths[cursor + 1 : cursor + 1 + seg_count] = head_lw_arr[seg_start:seg_end]
             elif not widths_is_ndarray:
-                line_widths[cursor : cursor + style_span] = [
-                    shaft_linewidths[idx]
-                ] * style_span
+                line_widths[cursor : cursor + style_span] = [shaft_linewidths[idx]] * style_span
 
         cursor += style_span
 
@@ -507,10 +487,7 @@ def _is_per_item_color_list(value, count):
         return False
     return not (
         count in (3, 4)
-        and all(
-            isinstance(item, (int, float, np.number)) and not isinstance(item, bool)
-            for item in value
-        )
+        and all(isinstance(item, (int, float, np.number)) and not isinstance(item, bool) for item in value)
     )
 
 
@@ -570,9 +547,8 @@ def _assemble_filled_head_artists(
         polygon_edgecolors, polygon_linewidths)``.
     """
 
-    streamlines = (
-        shafts if isinstance(shafts, np.ndarray) and shafts.ndim == 3 else list(shafts)
-    )
+    streamlines = shafts if isinstance(shafts, np.ndarray) and shafts.ndim == 3 else list(shafts)
+    line_colors: Any
     if not use_multicolor_lines:
         line_colors = None
     elif isinstance(shaft_colors, np.ndarray):
@@ -580,6 +556,7 @@ def _assemble_filled_head_artists(
     else:
         line_colors = list(shaft_colors)
 
+    line_widths: Any
     if not use_linewidth_field:
         line_widths = None
     elif isinstance(shaft_linewidths, np.ndarray):
@@ -599,31 +576,24 @@ def _assemble_filled_head_artists(
     if _is_per_item_color_ndarray(facecolors, source_count):
         polygon_facecolors = facecolors[polygon_sources]
     elif _is_per_item_color_list(facecolors, source_count):
-        polygon_facecolors = [
-            facecolors[int(source_idx)] for source_idx in polygon_sources
-        ]
+        polygon_facecolors = [facecolors[int(source_idx)] for source_idx in polygon_sources]
     else:
         polygon_facecolors = facecolors
 
     if _is_per_item_color_ndarray(edgecolors, source_count):
         polygon_edgecolors = edgecolors[polygon_sources]
     elif _is_per_item_color_list(edgecolors, source_count):
-        polygon_edgecolors = [
-            edgecolors[int(source_idx)] for source_idx in polygon_sources
-        ]
+        polygon_edgecolors = [edgecolors[int(source_idx)] for source_idx in polygon_sources]
     else:
         polygon_edgecolors = edgecolors
 
     if isinstance(lw_source, np.ndarray):
-        polygon_linewidths = np.maximum(
-            lw_source[polygon_sources] * 0.5, 0.5
-        )
+        polygon_linewidths = np.maximum(lw_source[polygon_sources] * 0.5, 0.5)
     elif np.isscalar(lw_source):
-        polygon_linewidths = max(float(lw_source) * 0.5, 0.5)
+        polygon_linewidths = max(float(np.asarray(lw_source, dtype=float).item()) * 0.5, 0.5)
     else:
         polygon_linewidths = [
-            max(float(lw_source[int(source_idx)]) * 0.5, 0.5)
-            for source_idx in polygon_sources
+            max(float(lw_source[int(source_idx)]) * 0.5, 0.5) for source_idx in polygon_sources
         ]
     return (
         streamlines,
@@ -637,7 +607,7 @@ def _assemble_filled_head_artists(
 
 def _resolve_cmap(cmap, *, allow_none=False):
     if cmap is None:
-        return None if allow_none else mpl.colormaps.get_cmap(None)
+        return None if allow_none else mpl.colormaps.get_cmap(mpl.rcParams["image.cmap"])
     if isinstance(cmap, mcolors.Colormap):
         return cmap
     return mpl.colormaps.get_cmap(cmap)
@@ -648,9 +618,7 @@ def _finite_plot_field_values(field, field_name):
     finite_values = np.asarray(field, dtype=float)
     finite_values = finite_values[np.isfinite(finite_values)]
     if finite_values.size == 0:
-        raise ValueError(
-            f"{field_name} field must contain at least one finite value after masking"
-        )
+        raise ValueError(f"{field_name} field must contain at least one finite value after masking")
     return finite_values
 
 
@@ -668,16 +636,10 @@ def _coerce_style_fields(
     """Validate and resolve 2D color/linewidth fields plus colormap/norm defaults."""
     color_field, color_is_field = _coerce_matching_plot_field(color, grid_shape)
     if color_field is None and color_is_field:
-        raise ValueError(
-            "If 'color' is given, it must match the shape of the (x, y) grid"
-        )
-    line_width_field, linewidth_is_field = _coerce_matching_plot_field(
-        linewidth, grid_shape
-    )
+        raise ValueError("If 'color' is given, it must match the shape of the (x, y) grid")
+    line_width_field, linewidth_is_field = _coerce_matching_plot_field(linewidth, grid_shape)
     if line_width_field is None and linewidth_is_field:
-        raise ValueError(
-            "If 'linewidth' is given, it must match the shape of the (x, y) grid"
-        )
+        raise ValueError("If 'linewidth' is given, it must match the shape of the (x, y) grid")
 
     use_multicolor_lines = color_field is not None
     color_default = None
@@ -691,18 +653,12 @@ def _coerce_style_fields(
         else:
             if norm is None:
                 norm = mcolors.Normalize(
-                    float(np.min(finite_color_values))
-                    if vmin is None
-                    else float(vmin),
-                    float(np.max(finite_color_values))
-                    if vmax is None
-                    else float(vmax),
+                    float(np.min(finite_color_values)) if vmin is None else float(vmin),
+                    float(np.max(finite_color_values)) if vmax is None else float(vmax),
                 )
             cmap = _resolve_cmap(cmap)
     if line_width_field is not None:
-        finite_line_width_values = _finite_plot_field_values(
-            line_width_field, "linewidth"
-        )
+        finite_line_width_values = _finite_plot_field_values(line_width_field, "linewidth")
         line_width_default = float(np.mean(finite_line_width_values))
 
     return (
@@ -840,9 +796,7 @@ def _handle_empty_magnitude_result(
     }
     if use_colormapping:
         resolved_cmap = _resolve_cmap(cmap)
-        resolved_norm = (
-            norm if norm is not None else mcolors.Normalize(vmin=vmin, vmax=vmax)
-        )
+        resolved_norm = norm if norm is not None else mcolors.Normalize(vmin=vmin, vmax=vmax)
         lc_kwargs["cmap"] = resolved_cmap
         lc_kwargs["norm"] = resolved_norm
 
@@ -892,15 +846,15 @@ def _bind_filled_head_colormap_sync(
                 finite = finite[np.isfinite(finite)]
                 if finite.size > 0:
                     mappable.norm.autoscale_None(finite)
-        rgba = np.asarray(mappable.to_rgba(scalars, alpha=getattr(heads, "_skyborn_head_alpha", None)), dtype=float)
+        rgba = np.asarray(
+            mappable.to_rgba(scalars, alpha=getattr(heads, "_skyborn_head_alpha", None)), dtype=float
+        )
         if sync_face:
             heads.set_facecolor(rgba)
         if sync_edge:
             heads.set_edgecolor(rgba)
 
-    lines._skyborn_head_sync_cid = lines.callbacks.connect(
-        "changed", _on_lines_changed
-    )
+    lines._skyborn_head_sync_cid = lines.callbacks.connect("changed", _on_lines_changed)
 
 
 def _prepare_filled_head_artists_with_style(
@@ -1032,9 +986,7 @@ def _sync_or_create_stream_artists(
                     if use_multicolor_lines:
                         if facecolor is None:
                             heads.set_facecolor(polygon_facecolors)
-                        if edgecolor is None or (
-                            edgecolor == "face" and facecolor is None
-                        ):
+                        if edgecolor is None or (edgecolor == "face" and facecolor is None):
                             heads.set_edgecolor(polygon_edgecolors)
                     if use_linewidth_field:
                         heads.set_linewidth(polygon_linewidths)
@@ -1086,19 +1038,9 @@ def _sync_or_create_stream_artists(
             head_edge = polygon_edgecolors
             head_widths = polygon_linewidths
         else:
-            head_face = (
-                facecolor
-                if facecolor is not None
-                else ([] if use_multicolor_lines else color)
-            )
-            head_edge = (
-                edgecolor
-                if edgecolor is not None
-                else ([] if use_multicolor_lines else color)
-            )
-            head_widths = (
-                [] if use_linewidth_field else max(float(linewidth) * 0.5, 0.5)
-            )
+            head_face = facecolor if facecolor is not None else ([] if use_multicolor_lines else color)
+            head_edge = edgecolor if edgecolor is not None else ([] if use_multicolor_lines else color)
+            head_widths = [] if use_linewidth_field else max(float(linewidth) * 0.5, 0.5)
         heads = _DynamicPolyCollection(
             filled_polygons,
             closed=True,
@@ -1121,9 +1063,7 @@ def _sync_or_create_stream_artists(
         line_kw["color"] = color
 
     if use_linewidth_field:
-        line_kw["linewidths"] = (
-            line_widths if line_widths is not None else np.empty(0, dtype=float)
-        )
+        line_kw["linewidths"] = line_widths if line_widths is not None else np.empty(0, dtype=float)
     else:
         line_kw["linewidth"] = linewidth
     if alpha is not None:
@@ -1132,9 +1072,7 @@ def _sync_or_create_stream_artists(
     lc = _DynamicLineCollection(streamlines, transform=artist_transform, **line_kw)
     if use_multicolor_lines:
         lc.set_array(
-            np.asarray(line_scalars, dtype=float)
-            if line_scalars is not None
-            else np.empty(0, dtype=float)
+            np.asarray(line_scalars, dtype=float) if line_scalars is not None else np.empty(0, dtype=float)
         )
         lc.update_scalarmappable()
     if rasterized is not None:

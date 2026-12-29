@@ -70,12 +70,7 @@ def _align_dataarray_fields(
     *fields: Any,
 ) -> tuple[Any, ...]:
     """Transpose 2D ``xarray.DataArray`` fields from ``(x_dim, y_dim)`` to ``(y_dim, x_dim)``."""
-    if (
-        _is_xarray_dataarray(x)
-        and _is_xarray_dataarray(y)
-        and x.ndim == 1
-        and y.ndim == 1
-    ):
+    if _is_xarray_dataarray(x) and _is_xarray_dataarray(y) and x.ndim == 1 and y.ndim == 1:
         x_dim = x.dims[0]
         y_dim = y.dims[0]
         if x_dim != y_dim:
@@ -83,11 +78,7 @@ def _align_dataarray_fields(
             target_dims = (y_dim, x_dim)
             return tuple(
                 field.transpose(*target_dims)
-                if (
-                    _is_xarray_dataarray(field)
-                    and field.ndim == 2
-                    and field.dims == source_dims
-                )
+                if (_is_xarray_dataarray(field) and field.ndim == 2 and field.dims == source_dims)
                 else field
                 for field in fields
             )
@@ -153,8 +144,7 @@ def _normalize_coordinates(
     )
     if not grid_like:
         grid_like = any(
-            _infer_grid_from_reference(field, grid_shape, target_dims)
-            for field in reference_fields
+            _infer_grid_from_reference(field, grid_shape, target_dims) for field in reference_fields
         )
 
     if grid_like:
@@ -190,8 +180,7 @@ def _normalize_selection_mask(
     selector_array = _subset_ready_array(selector)
     if selector_array.shape != candidate_shape:
         raise ValueError(
-            f"Selection mask shape {selector_array.shape} must match candidate shape "
-            f"{candidate_shape}"
+            f"Selection mask shape {selector_array.shape} must match candidate shape {candidate_shape}"
         )
 
     if np.issubdtype(selector_array.dtype, np.bool_):
@@ -348,9 +337,7 @@ def _unwrap_longitudes_2d(lon2d: Any) -> np.ndarray:
             if np.any(overlap):
                 delta = float(np.median(work[row, overlap] - ref[overlap]))
             else:
-                delta = float(
-                    np.median(work[row, valid]) - np.median(ref[np.isfinite(ref)])
-                )
+                delta = float(np.median(work[row, valid]) - np.median(ref[np.isfinite(ref)]))
             shift = -360.0 * np.round(delta / 360.0)
             if shift != 0.0:
                 work[row, valid] += shift
@@ -400,13 +387,9 @@ def _rectilinear_cell_edges(
     if x_axis is None or y_axis is None:
         return None
 
-    if x_values.ndim == 2 and not np.allclose(
-        x_values, x_axis[np.newaxis, :], equal_nan=True
-    ):
+    if x_values.ndim == 2 and not np.allclose(x_values, x_axis[np.newaxis, :], equal_nan=True):
         return None
-    if y_values.ndim == 2 and not np.allclose(
-        y_values, y_axis[:, np.newaxis], equal_nan=True
-    ):
+    if y_values.ndim == 2 and not np.allclose(y_values, y_axis[:, np.newaxis], equal_nan=True):
         return None
 
     if unwrap_x and x_axis.size >= 3:
@@ -466,9 +449,7 @@ def _center_grid_to_corner_grid(values: Any) -> np.ndarray:
         padded[-1, 0] = array[0, 0]
         padded[-1, -1] = array[0, 0]
 
-    return 0.25 * (
-        padded[:-1, :-1] + padded[1:, :-1] + padded[:-1, 1:] + padded[1:, 1:]
-    )
+    return 0.25 * (padded[:-1, :-1] + padded[1:, :-1] + padded[:-1, 1:] + padded[1:, 1:])
 
 
 def _scatter_cell_geometry(
@@ -543,22 +524,16 @@ def _extract_meshgrid_axes(x: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
         return x_values, y_values
 
     if x_values.ndim != 2 or y_values.ndim != 2:
-        raise ValueError(
-            "allow_non_uniform_grid requires 1D axes or meshgrid-like 2D x/y coordinates"
-        )
+        raise ValueError("allow_non_uniform_grid requires 1D axes or meshgrid-like 2D x/y coordinates")
     if x_values.shape != y_values.shape:
         raise ValueError("2D x and y coordinates must have the same shape")
 
     x_axis = x_values[0, :]
     y_axis = y_values[:, 0]
     if not np.allclose(x_values, x_axis[np.newaxis, :], equal_nan=True):
-        raise ValueError(
-            "2D x coordinates must be meshgrid-like when allow_non_uniform_grid=True"
-        )
+        raise ValueError("2D x coordinates must be meshgrid-like when allow_non_uniform_grid=True")
     if not np.allclose(y_values, y_axis[:, np.newaxis], equal_nan=True):
-        raise ValueError(
-            "2D y coordinates must be meshgrid-like when allow_non_uniform_grid=True"
-        )
+        raise ValueError("2D y coordinates must be meshgrid-like when allow_non_uniform_grid=True")
     return x_axis, y_axis
 
 
@@ -620,9 +595,7 @@ def _filled_array_preserving_float32(values: Any) -> np.ndarray:
     """Return a plain float ndarray (preserving float32) with masks filled to NaN."""
     if np.ma.isMaskedArray(values):
         dtype = np.float32 if values.dtype == np.float32 else float
-        return np.asarray(
-            np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype
-        )
+        return np.asarray(np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype)
     arr = np.asarray(values)
     if arr.dtype in (np.float32, np.float64):
         return arr

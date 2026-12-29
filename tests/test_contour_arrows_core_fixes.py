@@ -32,9 +32,7 @@ def test_point_at_distance_handles_non_contiguous():
     from skybornplot._core.contour_arrows_core import point_at_distance
 
     # Create non-contiguous array via slicing
-    vertices_full = np.array(
-        [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [1.5, 0.5], [2.0, 0.0]], dtype=np.float64
-    )
+    vertices_full = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [1.5, 0.5], [2.0, 0.0]], dtype=np.float64)
     vertices_strided = vertices_full[::2]  # Non-contiguous
 
     assert not vertices_strided.flags["C_CONTIGUOUS"]
@@ -89,9 +87,7 @@ def test_select_arrow_end_distances_handles_non_contiguous():
     """Test that select_arrow_end_distances handles non-contiguous arrays."""
     from skybornplot._core.contour_arrows_core import select_arrow_end_distances
 
-    vertices_full = np.array(
-        [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [1.5, 0.5], [2.0, 0.0]], dtype=np.float64
-    )
+    vertices_full = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [1.5, 0.5], [2.0, 0.0]], dtype=np.float64)
     vertices_strided = vertices_full[::2]
 
     assert not vertices_strided.flags["C_CONTIGUOUS"]

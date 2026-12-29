@@ -67,23 +67,17 @@ def _assert_all_arrows_on_projected_contours(contour_set, ax, truth_polylines) -
         assert atr == ax.transData
         if hasattr(artist, "get_segments"):
             for seg in artist.get_segments():
-                assert np.all(
-                    np.isfinite(seg)
-                ), "Found non-finite LineCollection vertex"
+                assert np.all(np.isfinite(seg)), "Found non-finite LineCollection vertex"
         if hasattr(artist, "get_paths"):
             for path in artist.get_paths():
-                assert np.all(
-                    np.isfinite(path.vertices)
-                ), "Found non-finite PolyCollection vertex"
+                assert np.all(np.isfinite(path.vertices)), "Found non-finite PolyCollection vertex"
         for start, end in getattr(artist, "_skyborn_contour_arrow_segments", []):
             tip_count += 1
             assert np.all(np.isfinite(start))
             assert np.all(np.isfinite(end))
             tip_disp = atr.transform(np.atleast_2d(end))[0]
             assert np.all(np.isfinite(tip_disp))
-            dist = min(
-                _point_to_polyline_dist(tip_disp, poly) for poly in truth_polylines
-            )
+            dist = min(_point_to_polyline_dist(tip_disp, poly) for poly in truth_polylines)
             assert dist < 1.5, f"Floating arrow tip detected: {dist:.2f} px from path"
     assert tip_count > 0
     return tip_count
@@ -541,9 +535,7 @@ def _make_batched_rust_stubs(call_counts: dict[str, int]):
                 seg_order.append(key)
                 seg_polys[key] = []
                 seg_meta[key] = (bool(raw_closed_flags[i]), int(orient_modes[i]))
-            seg_polys[key].append(
-                vertices[int(poly_offsets[i]) : int(poly_offsets[i + 1])]
-            )
+            seg_polys[key].append(vertices[int(poly_offsets[i]) : int(poly_offsets[i + 1])])
 
         for gid, sid in seg_order:
             raw_cl, omode = seg_meta[(gid, sid)]
@@ -562,9 +554,7 @@ def _make_batched_rust_stubs(call_counts: dict[str, int]):
         out_lengths = []
         for gid, items in by_group.items():
             omode = items[0][2]
-            reunited = arrow_mod._stitch_level_cyclic_subpaths(
-                [(p, rc) for p, rc, _ in items], tol=tol_px
-            )
+            reunited = arrow_mod._stitch_level_cyclic_subpaths([(p, rc) for p, rc, _ in items], tol=tol_px)
             for pts, rc in reunited:
                 closed = arrow_mod._is_closed_path(pts)
                 if closed and omode != 0:
@@ -581,9 +571,7 @@ def _make_batched_rust_stubs(call_counts: dict[str, int]):
                     out_lengths.append(length)
 
         out_vertices = (
-            np.ascontiguousarray(
-                np.concatenate(out_verts_list, axis=0), dtype=np.float64
-            )
+            np.ascontiguousarray(np.concatenate(out_verts_list, axis=0), dtype=np.float64)
             if out_verts_list
             else np.empty((0, 2), dtype=np.float64)
         )
@@ -645,15 +633,9 @@ def _make_batched_rust_stubs(call_counts: dict[str, int]):
 
         empty_h_shape = (0, 3, 2) if arrow_style == "filled" else (0, 2, 2)
         heads = (
-            np.concatenate(heads_list, axis=0)
-            if heads_list
-            else np.empty(empty_h_shape, dtype=np.float64)
+            np.concatenate(heads_list, axis=0) if heads_list else np.empty(empty_h_shape, dtype=np.float64)
         )
-        meta = (
-            np.concatenate(meta_list, axis=0)
-            if meta_list
-            else np.empty((0, 2, 2), dtype=np.float64)
-        )
+        meta = np.concatenate(meta_list, axis=0) if meta_list else np.empty((0, 2, 2), dtype=np.float64)
         return (
             heads,
             np.asarray(head_offsets, dtype=np.intp),
@@ -672,10 +654,7 @@ def _make_batched_rust_stubs(call_counts: dict[str, int]):
         call_counts["labels"] += 1
         assert vertices.dtype == np.float64 and vertices.flags["C_CONTIGUOUS"]
         assert path_offsets.dtype == np.intp
-        assert (
-            arrow_midpoints.dtype == np.float64
-            and arrow_midpoints.flags["C_CONTIGUOUS"]
-        )
+        assert arrow_midpoints.dtype == np.float64 and arrow_midpoints.flags["C_CONTIGUOUS"]
         assert midpoint_offsets.dtype == np.intp
         assert closed_flags.dtype == bool
         assert n_candidates == 200
@@ -687,12 +666,8 @@ def _make_batched_rust_stubs(call_counts: dict[str, int]):
         valid = np.zeros(n_paths, dtype=bool)
         for i in range(n_paths):
             pts = vertices[int(path_offsets[i]) : int(path_offsets[i + 1])]
-            mids = arrow_midpoints[
-                int(midpoint_offsets[i]) : int(midpoint_offsets[i + 1])
-            ]
-            anchor = arrow_mod._label_anchor_away_from_arrows(
-                pts, mids, bool(closed_flags[i])
-            )
+            mids = arrow_midpoints[int(midpoint_offsets[i]) : int(midpoint_offsets[i + 1])]
+            anchor = arrow_mod._label_anchor_away_from_arrows(pts, mids, bool(closed_flags[i]))
             if anchor is not None and np.all(np.isfinite(anchor)):
                 anchors[i] = anchor
                 valid[i] = True
@@ -702,9 +677,7 @@ def _make_batched_rust_stubs(call_counts: dict[str, int]):
 
 
 @pytest.mark.parametrize("arrow_style", ["swept", "line", "filled"])
-def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(
-    monkeypatch, arrow_style
-):
+def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(monkeypatch, arrow_style):
     import skybornplot._core.contour_arrows as arrow_mod
 
     ccrs = pytest.importorskip("cartopy.crs")
@@ -733,13 +706,9 @@ def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(
     # Batched Rust-dispatch path via exact-contract stubs
     counts = {"stitch": 0, "arrows": 0, "labels": 0}
     stitch_stub, arrows_stub, labels_stub = _make_batched_rust_stubs(counts)
-    monkeypatch.setattr(
-        arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub
-    )
+    monkeypatch.setattr(arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub)
     monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", arrows_stub)
-    monkeypatch.setattr(
-        arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub
-    )
+    monkeypatch.setattr(arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub)
     fig_rs = plt.figure(figsize=(8, 4), dpi=100)
     ax_rs = fig_rs.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=180))
     ax_rs.set_global()
@@ -760,12 +729,8 @@ def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(
     assert counts == {"stitch": 1, "arrows": 1, "labels": 1}
 
     # Exact parity in artists, geometry, metadata, and label anchor positions
-    assert len(cs_rs._skyborn_arrow_contour_artists) == len(
-        cs_py._skyborn_arrow_contour_artists
-    )
-    for a_rs, a_py in zip(
-        cs_rs._skyborn_arrow_contour_artists, cs_py._skyborn_arrow_contour_artists
-    ):
+    assert len(cs_rs._skyborn_arrow_contour_artists) == len(cs_py._skyborn_arrow_contour_artists)
+    for a_rs, a_py in zip(cs_rs._skyborn_arrow_contour_artists, cs_py._skyborn_arrow_contour_artists):
         assert a_rs._skyborn_contour_level == a_py._skyborn_contour_level
         assert a_rs._skyborn_contour_direction == a_py._skyborn_contour_direction
         assert a_rs._skyborn_contour_kind == a_py._skyborn_contour_kind
@@ -780,9 +745,7 @@ def test_batched_rust_dispatch_matches_python_fallback_on_cartopy(
             paths_py = a_py.get_paths()
             assert len(paths_rs) == len(paths_py)
             for p_rs, p_py in zip(paths_rs, paths_py):
-                np.testing.assert_allclose(
-                    p_rs.vertices, p_py.vertices, rtol=1e-12, atol=1e-12
-                )
+                np.testing.assert_allclose(p_rs.vertices, p_py.vertices, rtol=1e-12, atol=1e-12)
         meta_rs = getattr(a_rs, "_skyborn_contour_arrow_segments", [])
         meta_py = getattr(a_py, "_skyborn_contour_arrow_segments", [])
         np.testing.assert_allclose(meta_rs, meta_py, rtol=1e-12, atol=1e-12)
@@ -807,13 +770,9 @@ def test_batched_rust_dispatch_respects_monkeypatches_and_warns_on_bad_transform
 
     counts = {"stitch": 0, "arrows": 0, "labels": 0}
     stitch_stub, arrows_stub, labels_stub = _make_batched_rust_stubs(counts)
-    monkeypatch.setattr(
-        arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub
-    )
+    monkeypatch.setattr(arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub)
     monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", arrows_stub)
-    monkeypatch.setattr(
-        arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub
-    )
+    monkeypatch.setattr(arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub)
 
     # Plain XY axes should NOT call stitch_stub, SHOULD call arrows_stub & labels_stub
     fig, ax = plt.subplots()
@@ -873,9 +832,9 @@ def test_arrow_contour_regional_cartopy_open_and_closed_rust_python_parity(
     lon = np.linspace(-20.0, 20.0, 41)
     lat = np.linspace(-10.0, 10.0, 29)
     lon2d, lat2d = np.meshgrid(lon, lat)
-    z = 6.0 * np.exp(
-        -(((lon2d + 10.0) / 14.0) ** 2 + (lat2d / 14.0) ** 2)
-    ) - 6.0 * np.exp(-(((lon2d - 10.0) / 14.0) ** 2 + (lat2d / 14.0) ** 2))
+    z = 6.0 * np.exp(-(((lon2d + 10.0) / 14.0) ** 2 + (lat2d / 14.0) ** 2)) - 6.0 * np.exp(
+        -(((lon2d - 10.0) / 14.0) ** 2 + (lat2d / 14.0) ** 2)
+    )
     if lat_order == "desc":
         lat = lat[::-1]
         z = z[::-1, :]
@@ -884,23 +843,13 @@ def test_arrow_contour_regional_cartopy_open_and_closed_rust_python_parity(
         if use_rust_stubs:
             counts = {"stitch": 0, "arrows": 0, "labels": 0}
             stitch_stub, arrows_stub, labels_stub = _make_batched_rust_stubs(counts)
-            monkeypatch.setattr(
-                arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub
-            )
-            monkeypatch.setattr(
-                arrow_mod, "_native_build_contour_arrows_batch", arrows_stub
-            )
-            monkeypatch.setattr(
-                arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub
-            )
+            monkeypatch.setattr(arrow_mod, "_native_stitch_display_contour_subpaths", stitch_stub)
+            monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", arrows_stub)
+            monkeypatch.setattr(arrow_mod, "_native_select_contour_label_anchors_batch", labels_stub)
         else:
-            monkeypatch.setattr(
-                arrow_mod, "_native_stitch_display_contour_subpaths", None
-            )
+            monkeypatch.setattr(arrow_mod, "_native_stitch_display_contour_subpaths", None)
             monkeypatch.setattr(arrow_mod, "_native_build_contour_arrows_batch", None)
-            monkeypatch.setattr(
-                arrow_mod, "_native_select_contour_label_anchors_batch", None
-            )
+            monkeypatch.setattr(arrow_mod, "_native_select_contour_label_anchors_batch", None)
 
         proj = proj_factory(ccrs)
         fig = plt.figure(figsize=(5, 4), dpi=100)
@@ -917,26 +866,14 @@ def test_arrow_contour_regional_cartopy_open_and_closed_rust_python_parity(
             positive_direction=positive_direction,
             colors="black",
         )
-        c_pos = ax.transData.transform(
-            proj.transform_point(-10.0, 0.0, ccrs.PlateCarree())
-        )
-        c_neg = ax.transData.transform(
-            proj.transform_point(10.0, 0.0, ccrs.PlateCarree())
-        )
+        c_pos = ax.transData.transform(proj.transform_point(-10.0, 0.0, ccrs.PlateCarree()))
+        c_neg = ax.transData.transform(proj.transform_point(10.0, 0.0, ccrs.PlateCarree()))
         by_level = {}
         for artist in cs._skyborn_arrow_contour_artists:
             lvl = float(artist._skyborn_contour_level)
             is_pos = lvl > 0.0
-            want_cw = (
-                positive_direction == "clockwise"
-                if is_pos
-                else positive_direction != "clockwise"
-            )
-            expected_dir = (
-                ("clockwise" if want_cw else "counterclockwise")
-                if abs(lvl) == 4.0
-                else "forward"
-            )
+            want_cw = positive_direction == "clockwise" if is_pos else positive_direction != "clockwise"
+            expected_dir = ("clockwise" if want_cw else "counterclockwise") if abs(lvl) == 4.0 else "forward"
             assert artist._skyborn_contour_direction == expected_dir
             center = c_pos if is_pos else c_neg
             segs = artist._skyborn_contour_arrow_segments
@@ -945,9 +882,7 @@ def test_arrow_contour_regional_cartopy_open_and_closed_rust_python_parity(
                 sd = ax.transData.transform([start])[0]
                 ed = ax.transData.transform([end])[0]
                 md = 0.5 * (sd + ed)
-                cross = (md[0] - center[0]) * (ed[1] - sd[1]) - (md[1] - center[1]) * (
-                    ed[0] - sd[0]
-                )
+                cross = (md[0] - center[0]) * (ed[1] - sd[1]) - (md[1] - center[1]) * (ed[0] - sd[0])
                 assert cross < 0.0 if want_cw else cross > 0.0
             by_level[lvl] = (
                 artist._skyborn_contour_direction,
@@ -965,6 +900,4 @@ def test_arrow_contour_regional_cartopy_open_and_closed_rust_python_parity(
         assert len(rs_out[lvl][1]) == len(py_out[lvl][1])
         for s_rs, s_py in zip(rs_out[lvl][1], py_out[lvl][1]):
             np.testing.assert_allclose(s_rs, s_py, rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(
-            rs_out[lvl][2], py_out[lvl][2], rtol=1e-12, atol=1e-12
-        )
+        np.testing.assert_allclose(rs_out[lvl][2], py_out[lvl][2], rtol=1e-12, atol=1e-12)

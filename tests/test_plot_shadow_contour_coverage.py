@@ -311,18 +311,11 @@ def test_arrow_validation_and_geometry_fallbacks():
     )
     flat = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
     np.testing.assert_allclose(
-        _orient_closed_vertices(
-            flat, clockwise=True, data_to_display_transform=IdentityTransform()
-        ),
+        _orient_closed_vertices(flat, clockwise=True, data_to_display_transform=IdentityTransform()),
         flat,
     )
     np.testing.assert_allclose(_arrow_end_distances(10.0, 2), [2.5, 7.5])
-    assert (
-        _local_straightness_score(
-            np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]), 1.0, 0.5
-        )
-        >= 0.0
-    )
+    assert _local_straightness_score(np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]), 1.0, 0.5) >= 0.0
 
 
 @pytest.mark.parametrize(
@@ -334,9 +327,7 @@ def test_arrow_validation_and_geometry_fallbacks():
     ],
 )
 def test_arrow_builders_skip_zero_length_vector(monkeypatch, builder):
-    monkeypatch.setattr(
-        arrow_module, "_select_arrow_end_distances", lambda *args: [1.0]
-    )
+    monkeypatch.setattr(arrow_module, "_select_arrow_end_distances", lambda *args: [1.0])
     monkeypatch.setattr(
         arrow_module,
         "_point_at_distance",
@@ -385,9 +376,7 @@ def test_copy_properties_supports_missing_and_fallback_attributes():
     ],
 )
 def test_arrow_builders_skip_invalid_and_use_tangent_fallback(monkeypatch, builder):
-    monkeypatch.setattr(
-        arrow_module, "_select_arrow_end_distances", lambda *args: np.array([1.0, 2.0])
-    )
+    monkeypatch.setattr(arrow_module, "_select_arrow_end_distances", lambda *args: np.array([1.0, 2.0]))
     monkeypatch.setattr(
         arrow_module,
         "_point_at_distance",
@@ -421,20 +410,13 @@ def test_arrow_native_wrapper_and_label_helpers_cover_empty_paths(monkeypatch):
         "_native_build_arrow_segments",
         lambda *args: (np.empty((0, 2, 2)), np.empty((0, 2, 2))),
     )
-    heads, metadata = _build_arrow_segments(
-        np.array([[0.0, 0.0], [1.0, 0.0]]), 1.0, 1, 0.2, 0.4
-    )
+    heads, metadata = _build_arrow_segments(np.array([[0.0, 0.0], [1.0, 0.0]]), 1.0, 1, 0.2, 0.4)
     assert heads.shape == (0, 2, 2)
     assert metadata.shape == (0, 2, 2)
 
     path = np.array([[0.0, 0.0], [0.0, 0.0]])
     assert _label_anchor_away_from_arrows(path, [], closed=False) is None
-    assert (
-        _label_anchor_away_from_arrows(
-            np.array([[0.0, 0.0], [1.0, 0.0]]), [], closed=False
-        )
-        is not None
-    )
+    assert _label_anchor_away_from_arrows(np.array([[0.0, 0.0], [1.0, 0.0]]), [], closed=False) is not None
     assert (
         _label_anchor_away_from_arrows(
             np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 0.0]]),
@@ -460,9 +442,7 @@ def test_arrow_native_wrapper_and_label_helpers_cover_empty_paths(monkeypatch):
         _skyborn_arrow_contour_artists=[valid_line],
         get_transform=lambda: IdentityTransform(),
     )
-    monkeypatch.setattr(
-        arrow_module, "_label_anchor_away_from_arrows", lambda *args: None
-    )
+    monkeypatch.setattr(arrow_module, "_label_anchor_away_from_arrows", lambda *args: None)
     assert _arrow_contour_label_positions(valid_set) == []
 
 
@@ -541,9 +521,7 @@ def test_arrow_add_artist_fallbacks_and_remove_hook(monkeypatch):
                 removed["count"] += 1
                 raise ValueError("already removed")
 
-        contour = SimpleNamespace(
-            remove=lambda: removed.__setitem__("count", removed["count"] + 1)
-        )
+        contour = SimpleNamespace(remove=lambda: removed.__setitem__("count", removed["count"] + 1))
         arrow_module._install_arrow_remove_hook(contour, [_Removable()])
         contour.remove()
         assert removed["count"] == 2
@@ -608,9 +586,7 @@ def test_contour_layer_iteration_filter_and_remove_hook():
     fallback = SimpleNamespace(collections=[collection], hatches=[])
     assert list(_iter_contour_layers(fallback))[0][2] == "x"
 
-    artist = SimpleNamespace(
-        set_agg_filter=lambda value: setattr(artist, "filter", value)
-    )
+    artist = SimpleNamespace(set_agg_filter=lambda value: setattr(artist, "filter", value))
     _apply_artist_filter(artist, object())
     _apply_artist_filter(SimpleNamespace(), None)
     assert hasattr(artist, "filter")
@@ -628,9 +604,7 @@ def test_contour_layer_iteration_filter_and_remove_hook():
             collections=[],
             remove=lambda: None,
         )
-        artists = _add_layered_shadow_artists(
-            cs, ax, (1.0, -1.0), "black", 0.3, 0.0, boundary_margin=0.0
-        )
+        artists = _add_layered_shadow_artists(cs, ax, (1.0, -1.0), "black", 0.3, 0.0, boundary_margin=0.0)
         assert len(artists) == 2
         removed = {"count": 0}
 
@@ -638,9 +612,7 @@ def test_contour_layer_iteration_filter_and_remove_hook():
             def remove(self):
                 raise ValueError("gone")
 
-        hook_target = SimpleNamespace(
-            remove=lambda: removed.__setitem__("count", removed["count"] + 1)
-        )
+        hook_target = SimpleNamespace(remove=lambda: removed.__setitem__("count", removed["count"] + 1))
         _install_layered_remove_hook(hook_target, [_AlreadyRemoved()])
         hook_target.remove()
         assert removed["count"] == 1
@@ -677,13 +649,9 @@ def test_contour_xyz_levels_and_contourpy_dispatch(monkeypatch):
         with pytest.raises(TypeError):
             _check_contour_xyz(ax, np.ones((2, 3, 1)), np.ones((2, 3, 1)), z, {})
 
-        assert _resolve_contourpy_levels(
-            np.array([[True, False]]), None, False
-        ).tolist() == [0.0, 0.5, 1.0]
+        assert _resolve_contourpy_levels(np.array([[True, False]]), None, False).tolist() == [0.0, 0.5, 1.0]
         assert _resolve_contourpy_levels(np.array([[1.0, 2.0]]), 3, False).ndim == 1
-        assert _resolve_contourpy_levels(
-            np.array([[1.0, 2.0]]), [1, 2, 3], False
-        ).tolist() == [1.0, 2.0, 3.0]
+        assert _resolve_contourpy_levels(np.array([[1.0, 2.0]]), [1, 2, 3], False).tolist() == [1.0, 2.0, 3.0]
         with pytest.raises(ValueError):
             _validate_contourpy_levels(np.array([1.0]))
         with pytest.raises(ValueError):
@@ -696,10 +664,7 @@ def test_contour_xyz_levels_and_contourpy_dispatch(monkeypatch):
         assert generated["corner_mask"] is False
         assert generated["chunk_size"] == 2
         assert (
-            _contourpy_generator_kwargs({"algorithm": "mpl2014", "corner_mask": True})[
-                "corner_mask"
-            ]
-            is True
+            _contourpy_generator_kwargs({"algorithm": "mpl2014", "corner_mask": True})["corner_mask"] is True
         )
         assert contour_module._precomputed_contour_kwargs(
             {
@@ -717,18 +682,14 @@ def test_contour_xyz_levels_and_contourpy_dispatch(monkeypatch):
             z=np.ma.asarray(z),
             levels_arg=3,
         )
-        monkeypatch.setattr(
-            contour_module, "_CONTOURPY_CALL_READERS", {2: lambda *args: call}
-        )
+        monkeypatch.setattr(contour_module, "_CONTOURPY_CALL_READERS", {2: lambda *args: call})
         assert _resolve_contourpy_input(ax, [z, 3], {}) is not None
         assert _resolve_contourpy_input(ax, [z, 3], {"levels": 4}) is None
         monkeypatch.setattr(contour_module, "_CONTOURPY_CALL_READERS", {})
         assert _resolve_contourpy_input(ax, [z], {}) is None
 
         assert _contourpy_contourf(ax, [z], {"locator": object()}) is None
-        monkeypatch.setattr(
-            contour_module, "_resolve_contourpy_input", lambda *args: None
-        )
+        monkeypatch.setattr(contour_module, "_resolve_contourpy_input", lambda *args: None)
         assert _contourpy_contourf(ax, [z], {}) is None
     finally:
         plt.close(fig)
@@ -741,9 +702,7 @@ def test_contourpy_empty_geometry_and_shadow_public_fallbacks(monkeypatch):
         monkeypatch.setattr(
             contour_module.contourpy,
             "contour_generator",
-            lambda *args, **kwargs: SimpleNamespace(
-                filled=lambda lower, upper: ([], [])
-            ),
+            lambda *args, **kwargs: SimpleNamespace(filled=lambda lower, upper: ([], [])),
         )
         assert _contourpy_contourf(ax, [z], {}) is None
         assert _auto_contour_levels(1.0, 1.0, 2).size >= 2
@@ -795,33 +754,21 @@ def test_vector_engine_remaining_fallback_branches():
         _warn_legacy_streamline_controls("bad", False)
     assert any(item.category is FutureWarning for item in caught)
 
-    assert _resolve_ncl_reference_length_px(
-        1.0, 5.0, 1.0, 0.0, 1.0, 10.0
-    ) == pytest.approx(2.0)
+    assert _resolve_ncl_reference_length_px(1.0, 5.0, 1.0, 0.0, 1.0, 10.0) == pytest.approx(2.0)
     scale = _resolve_ncl_length_scale(1.0, 5.0, 1.0, 0.0, 1.0, 10.0)
     assert scale["adjust_min"] is True
     assert _resolve_curly_anchor(None, "forward") == "tail"
 
     assert _corrected_ncl_display_origin([1, 2], None).tolist() == [1.0, 2.0]
-    assert _corrected_ncl_display_origin([2, 5], [1, 2]).tolist() == pytest.approx(
-        [1.6666667, 4.0]
-    )
+    assert _corrected_ncl_display_origin([2, 5], [1, 2]).tolist() == pytest.approx([1.6666667, 4.0])
 
     viewport = Bbox.from_extents(0.0, 0.0, 10.0, 10.0)
     assert _clip_display_step_to_viewport([5, 5], [6, 6], viewport)[1] is False
     assert _clip_display_step_to_viewport([5, 5], [np.nan, 6], viewport)[1] is True
-    assert _clip_display_step_to_viewport([5, 5], [20, 5], viewport)[0][
-        0
-    ] == pytest.approx(10.0)
-    assert _clip_display_step_to_viewport([5, 5], [-20, 5], viewport)[0][
-        0
-    ] == pytest.approx(0.0)
-    assert _clip_display_step_to_viewport([5, 5], [5, 20], viewport)[0][
-        1
-    ] == pytest.approx(10.0)
-    assert _clip_display_step_to_viewport([5, 5], [5, -20], viewport)[0][
-        1
-    ] == pytest.approx(0.0)
+    assert _clip_display_step_to_viewport([5, 5], [20, 5], viewport)[0][0] == pytest.approx(10.0)
+    assert _clip_display_step_to_viewport([5, 5], [-20, 5], viewport)[0][0] == pytest.approx(0.0)
+    assert _clip_display_step_to_viewport([5, 5], [5, 20], viewport)[0][1] == pytest.approx(10.0)
+    assert _clip_display_step_to_viewport([5, 5], [5, -20], viewport)[0][1] == pytest.approx(0.0)
 
     tiny_grid = SimpleNamespace(nx=1, ny=1)
     assert _default_ncl_box_center_candidates(tiny_grid).shape == (0, 2)
@@ -857,9 +804,7 @@ def test_vector_engine_selection_and_trace_retry_branches():
             1.0,
             1.0,
             axes.bbox,
-            trace_ncl_direction_fn=lambda *args, **kwargs: np.array(
-                [[0.0, 0.0], [1.0, 0.0]]
-            ),
+            trace_ncl_direction_fn=lambda *args, **kwargs: np.array([[0.0, 0.0], [1.0, 0.0]]),
         )
         is None
     )
@@ -882,11 +827,7 @@ def test_vector_engine_selection_and_trace_retry_branches():
 
     def trace_retry(**kwargs):
         attempts["count"] += 1
-        return (
-            np.array([[0.0, 0.0]])
-            if attempts["count"] == 1
-            else np.array([[0.0, 0.0], [1.0, 0.0]])
-        )
+        return np.array([[0.0, 0.0]]) if attempts["count"] == 1 else np.array([[0.0, 0.0], [1.0, 0.0]])
 
     curve = _build_ncl_curve(
         start_point=np.array([0.0, 0.0]),
@@ -915,45 +856,25 @@ def test_infer_contour_grid_orientation_sign_edge_cases(monkeypatch):
 
         # 1 or 2 positional args: origin and extent combinations
         assert _infer_contour_grid_orientation_sign(ax, [z], {}) == 1.0
+        assert _infer_contour_grid_orientation_sign(ax, [z, [0.5]], {"origin": "upper"}) == -1.0
         assert (
-            _infer_contour_grid_orientation_sign(ax, [z, [0.5]], {"origin": "upper"})
+            _infer_contour_grid_orientation_sign(ax, [z], {"origin": "lower", "extent": (0, 10, 10, 0)})
             == -1.0
         )
         assert (
-            _infer_contour_grid_orientation_sign(
-                ax, [z], {"origin": "lower", "extent": (0, 10, 10, 0)}
-            )
-            == -1.0
-        )
-        assert (
-            _infer_contour_grid_orientation_sign(
-                ax, [z], {"origin": "upper", "extent": (0, 10, 10, 0)}
-            )
+            _infer_contour_grid_orientation_sign(ax, [z], {"origin": "upper", "extent": (0, 10, 10, 0)})
             == 1.0
         )
         monkeypatch.setitem(contour_module.mpl.rcParams, "image.origin", "upper")
-        assert (
-            _infer_contour_grid_orientation_sign(ax, [z], {"origin": "image"}) == -1.0
-        )
+        assert _infer_contour_grid_orientation_sign(ax, [z], {"origin": "image"}) == -1.0
         monkeypatch.setitem(contour_module.mpl.rcParams, "image.origin", "lower")
         assert _infer_contour_grid_orientation_sign(ax, [z], {"origin": "image"}) == 1.0
 
         # Degenerate, non-finite, or malformed extent
-        assert (
-            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 0, 0, 1)})
-            == 0.0
-        )
-        assert (
-            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 1, 2, 2)})
-            == 0.0
-        )
-        assert (
-            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, np.nan, 0, 1)})
-            == 0.0
-        )
-        assert (
-            _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 1, 2)}) == 0.0
-        )
+        assert _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 0, 0, 1)}) == 0.0
+        assert _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 1, 2, 2)}) == 0.0
+        assert _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, np.nan, 0, 1)}) == 0.0
+        assert _infer_contour_grid_orientation_sign(ax, [z], {"extent": (0, 1, 2)}) == 0.0
 
         # Invalid positional arg count
         assert _infer_contour_grid_orientation_sign(ax, [], {}) == 0.0
@@ -973,9 +894,7 @@ def test_infer_contour_grid_orientation_sign_edge_cases(monkeypatch):
             == -1.0
         )
         assert (
-            _infer_contour_grid_orientation_sign(
-                ax, [np.array([1.0, 1.0, 1.0]), np.array([0.0, 1.0]), z], {}
-            )
+            _infer_contour_grid_orientation_sign(ax, [np.array([1.0, 1.0, 1.0]), np.array([0.0, 1.0]), z], {})
             == 0.0
         )
         assert (
@@ -984,19 +903,12 @@ def test_infer_contour_grid_orientation_sign_edge_cases(monkeypatch):
             )
             == 0.0
         )
-        assert (
-            _infer_contour_grid_orientation_sign(
-                ax, [np.array([1.0]), np.array([0.0, 1.0]), z], {}
-            )
-            == 0.0
-        )
+        assert _infer_contour_grid_orientation_sign(ax, [np.array([1.0]), np.array([0.0, 1.0]), z], {}) == 0.0
 
         # 2D curvilinear: tie, small grid, sampled-NaN fallback, all-NaN grid
         x_small = np.array([[0.0]])
         y_small = np.array([[0.0]])
-        assert (
-            _infer_contour_grid_orientation_sign(ax, [x_small, y_small, z], {}) == 0.0
-        )
+        assert _infer_contour_grid_orientation_sign(ax, [x_small, y_small, z], {}) == 0.0
 
         # Tie in 2 cells (one positive det, one negative det)
         x_tie = np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]])
@@ -1004,34 +916,22 @@ def test_infer_contour_grid_orientation_sign_edge_cases(monkeypatch):
         assert _infer_contour_grid_orientation_sign(ax, [x_tie, y_tie, z], {}) == 0.0
 
         # Sampled cells all NaN on a larger grid, while unsampled cells are valid
-        xx_big, yy_big = np.meshgrid(
-            np.linspace(0.0, 10.0, 17), np.linspace(0.0, 10.0, 17)
-        )
+        xx_big, yy_big = np.meshgrid(np.linspace(0.0, 10.0, 17), np.linspace(0.0, 10.0, 17))
         rows = np.linspace(0, 15, 8, dtype=np.intp)
         cols = np.linspace(0, 15, 8, dtype=np.intp)
         xx_nan = xx_big.copy()
         for r in rows:
             for c in cols:
                 xx_nan[r, c] = np.nan
-        assert (
-            _infer_contour_grid_orientation_sign(
-                ax, [xx_nan, yy_big, np.zeros_like(xx_nan)], {}
-            )
-            == 1.0
-        )
+        assert _infer_contour_grid_orientation_sign(ax, [xx_nan, yy_big, np.zeros_like(xx_nan)], {}) == 1.0
 
         # All-NaN 2D grid
         nan2d = np.full((3, 3), np.nan)
-        assert (
-            _infer_contour_grid_orientation_sign(ax, [nan2d, nan2d, nan2d], {}) == 0.0
-        )
+        assert _infer_contour_grid_orientation_sign(ax, [nan2d, nan2d, nan2d], {}) == 0.0
 
         # Mismatched 1D / 2D shapes
         assert (
-            _infer_contour_grid_orientation_sign(
-                ax, [np.array([0.0, 1.0]), np.zeros((2, 2)), z], {}
-            )
-            == 0.0
+            _infer_contour_grid_orientation_sign(ax, [np.array([0.0, 1.0]), np.zeros((2, 2)), z], {}) == 0.0
         )
 
         # data= mapping preserves caller args list
@@ -1049,12 +949,8 @@ def test_infer_contour_grid_orientation_sign_edge_cases(monkeypatch):
             convert_xunits=lambda raw: [0.0, 1.0] if raw == "ux" else object(),
             convert_yunits=lambda raw: [2.0, 0.0] if raw == "uy" else object(),
         )
-        assert (
-            _infer_contour_grid_orientation_sign(unit_ax, ["ux", "uy", z], {}) == -1.0
-        )
-        assert (
-            _infer_contour_grid_orientation_sign(unit_ax, ["bad", "uy", z], {}) == 0.0
-        )
+        assert _infer_contour_grid_orientation_sign(unit_ax, ["ux", "uy", z], {}) == -1.0
+        assert _infer_contour_grid_orientation_sign(unit_ax, ["bad", "uy", z], {}) == 0.0
     finally:
         plt.close(fig)
 
@@ -1069,18 +965,10 @@ def test_transform_orientation_sign_affine_and_non_projected_edge_cases():
 
     # Empty and all-NaN vertices return 0.0 without emitting NumPy All-NaN warnings
     non_affine = SimpleNamespace(is_affine=False, transform=lambda pts: pts)
-    assert (
-        _transform_orientation_sign(np.empty((0, 2)), non_affine, is_projected=False)
-        == 0.0
-    )
+    assert _transform_orientation_sign(np.empty((0, 2)), non_affine, is_projected=False) == 0.0
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", RuntimeWarning)
-        assert (
-            _transform_orientation_sign(
-                np.full((4, 2), np.nan), non_affine, is_projected=False
-            )
-            == 0.0
-        )
+        assert _transform_orientation_sign(np.full((4, 2), np.nan), non_affine, is_projected=False) == 0.0
     assert not any("All-NaN" in str(item.message) for item in caught)
 
     # Non-projected transform where +dx / +dy exceed upper domain bound (x>=1, y>=1)
@@ -1098,10 +986,7 @@ def test_transform_orientation_sign_affine_and_non_projected_edge_cases():
             return out
 
     verts = np.array([[0.99995, 0.99995], [0.99999, 0.99999]])
-    assert (
-        _transform_orientation_sign(verts, _BoundedFlipTransform(), is_projected=False)
-        == -1.0
-    )
+    assert _transform_orientation_sign(verts, _BoundedFlipTransform(), is_projected=False) == -1.0
 
     # Raising transform on +delta fallback and base transform failure
     class _RaisingTransform:
@@ -1114,21 +999,13 @@ def test_transform_orientation_sign_affine_and_non_projected_edge_cases():
             return np.column_stack([-arr[:, 0], arr[:, 1]])
 
     assert (
-        _transform_orientation_sign(
-            np.array([[1.0, 1.0]]), _RaisingTransform(), is_projected=False
-        )
-        == -1.0
+        _transform_orientation_sign(np.array([[1.0, 1.0]]), _RaisingTransform(), is_projected=False) == -1.0
     )
     failing = SimpleNamespace(
         is_affine=False,
         transform=Mock(side_effect=RuntimeError("boom")),
     )
-    assert (
-        _transform_orientation_sign(
-            np.array([[0.0, 0.0], [1.0, 1.0]]), failing, is_projected=False
-        )
-        == 0.0
-    )
+    assert _transform_orientation_sign(np.array([[0.0, 0.0], [1.0, 1.0]]), failing, is_projected=False) == 0.0
 
     # Projected seam-jump rejection (>50 px)
     class _SeamJumpTransform:

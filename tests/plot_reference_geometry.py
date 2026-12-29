@@ -11,9 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 
-def point_at_arc_distance_from_end_reference(
-    curve: np.ndarray, distance: float
-) -> np.ndarray:
+def point_at_arc_distance_from_end_reference(curve: np.ndarray, distance: float) -> np.ndarray:
     """Return the point located ``distance`` back from the curve tip."""
 
     array = np.asarray(curve, dtype=float)
@@ -50,9 +48,7 @@ def open_arrow_geometry_reference(
         return None
 
     tip_display = array[-1]
-    tail_display = point_at_arc_distance_from_end_reference(
-        array, head_length_px * 1.35
-    )
+    tail_display = point_at_arc_distance_from_end_reference(array, head_length_px * 1.35)
     direction = tip_display - tail_display
     norm = float(np.hypot(direction[0], direction[1]))
     if norm <= 1e-12:
@@ -84,9 +80,7 @@ def filled_arrow_geometry_reference(
         return None
 
     tip_display = array[-1]
-    tail_display = point_at_arc_distance_from_end_reference(
-        array, head_length_px * 1.25
-    )
+    tail_display = point_at_arc_distance_from_end_reference(array, head_length_px * 1.25)
     direction = tip_display - tail_display
     norm = float(np.hypot(direction[0], direction[1]))
     if norm <= 1e-12:

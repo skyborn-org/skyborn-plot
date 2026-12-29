@@ -77,9 +77,7 @@ def _transpose_2d_dataarray_to_dims(
     return da.transpose(*dims)
 
 
-def _extract_curly_vector_dataset_source(
-    ds, x, y, u, v, *, isel=None, return_metadata: bool = False
-):
+def _extract_curly_vector_dataset_source(ds, x, y, u, v, *, isel=None, return_metadata: bool = False):
     x_da = _get_plot_dataarray(ds, x, isel=isel, role="x")
     y_da = _get_plot_dataarray(ds, y, isel=isel, role="y")
     u_da = _get_plot_dataarray(ds, u, isel=isel, role="u")
@@ -119,8 +117,7 @@ def _extract_curly_vector_dataset_source(
         expected_shape = (y_da.size, x_da.size)
         if u_da.shape != expected_shape:
             raise ValueError(
-                f"u/v shape {u_da.shape} does not match the rectilinear x/y grid "
-                f"shape {expected_shape}"
+                f"u/v shape {u_da.shape} does not match the rectilinear x/y grid shape {expected_shape}"
             )
 
         if x_values.size > 1 and x_values[0] > x_values[-1]:
@@ -144,9 +141,7 @@ def _extract_curly_vector_dataset_source(
         if x_da.shape != y_da.shape:
             raise ValueError("2D x and y coordinates must have the same shape")
         if x_da.shape != u_da.shape:
-            raise ValueError(
-                f"2D x/y shape {x_da.shape} must match the u/v shape {u_da.shape}"
-            )
+            raise ValueError(f"2D x/y shape {x_da.shape} must match the u/v shape {u_da.shape}")
     else:
         raise ValueError("x and y must both be 1D or both be 2D")
 
@@ -181,11 +176,7 @@ def _prepare_dataset_style_field(
             array = _filled_scalar_field_array(da.data)
         else:
             raw_data = da.data
-            array = (
-                raw_data
-                if np.ma.isMaskedArray(raw_data)
-                else np.asarray(raw_data)
-            )
+            array = raw_data if np.ma.isMaskedArray(raw_data) else np.asarray(raw_data)
     elif np.ma.isMaskedArray(value):
         array = value
     else:

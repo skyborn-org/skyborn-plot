@@ -12,7 +12,7 @@ from .._shared.coords import (
 
 def _normalize_regrid_shape(regrid_shape):
     if np.isscalar(regrid_shape):
-        size = max(int(regrid_shape), 2)
+        size = max(int(np.asarray(regrid_shape).item()), 2)
         return size, size
     nx, ny = regrid_shape
     return max(int(nx), 2), max(int(ny), 2)
@@ -24,9 +24,7 @@ def _normalize_density_pair(density):
     raw = np.asarray(density)
     if raw.dtype == np.bool_:
         raise ValueError(f"density must be positive and finite, got {density!r}")
-    if raw.dtype == object and any(
-        item is None or isinstance(item, (bool, np.bool_)) for item in raw.flat
-    ):
+    if raw.dtype == object and any(item is None or isinstance(item, (bool, np.bool_)) for item in raw.flat):
         raise ValueError(f"density must be positive and finite, got {density!r}")
     try:
         density_pair = np.broadcast_to(np.asarray(raw, dtype=float), 2)
@@ -48,10 +46,7 @@ def _is_curvilinear_grid(x, y):
 
     x_mesh = np.broadcast_to(x[0, :], x.shape)
     y_mesh = np.broadcast_to(y[:, 0][:, None], y.shape)
-    return not (
-        np.allclose(x, x_mesh, equal_nan=True)
-        and np.allclose(y, y_mesh, equal_nan=True)
-    )
+    return not (np.allclose(x, x_mesh, equal_nan=True) and np.allclose(y, y_mesh, equal_nan=True))
 
 
 def _default_curvilinear_regrid_shape(x, density):
@@ -69,10 +64,7 @@ def _is_geographic_curvilinear_grid(x, y=None) -> bool:
     if not np.any(lon_finite):
         return False
     lon_vals = lon2d[lon_finite]
-    if (
-        float(np.min(lon_vals)) < -360.0 - 1e-6
-        or float(np.max(lon_vals)) > 360.0 + 1e-6
-    ):
+    if float(np.min(lon_vals)) < -360.0 - 1e-6 or float(np.max(lon_vals)) > 360.0 + 1e-6:
         return False
     if y is not None:
         lat2d = np.asarray(y, dtype=float)
@@ -80,10 +72,7 @@ def _is_geographic_curvilinear_grid(x, y=None) -> bool:
         if not np.any(lat_finite):
             return False
         lat_vals = lat2d[lat_finite]
-        if (
-            float(np.min(lat_vals)) < -90.0 - 1e-6
-            or float(np.max(lat_vals)) > 90.0 + 1e-6
-        ):
+        if float(np.min(lat_vals)) < -90.0 - 1e-6 or float(np.max(lat_vals)) > 90.0 + 1e-6:
             return False
     return True
 
@@ -118,20 +107,13 @@ def _unwrap_curvilinear_longitudes(lon2d):
         if finite_count == 0:
             continue
         if finite_count > 1:
-            lon_work[row, row_finite] = np.unwrap(
-                lon_work[row, row_finite], period=360.0
-            )
+            lon_work[row, row_finite] = np.unwrap(lon_work[row, row_finite], period=360.0)
         if has_ref:
             overlap = row_finite & ref_valid
             if np.any(overlap):
-                delta = float(
-                    np.median(lon_work[row, overlap] - ref_row[overlap])
-                )
+                delta = float(np.median(lon_work[row, overlap] - ref_row[overlap]))
             else:
-                delta = float(
-                    np.median(lon_work[row, row_finite])
-                    - np.median(ref_row[ref_valid])
-                )
+                delta = float(np.median(lon_work[row, row_finite]) - np.median(ref_row[ref_valid]))
             shift = -360.0 * round(delta / 360.0)
             if shift != 0.0:
                 lon_work[row, row_finite] += shift
@@ -150,18 +132,10 @@ def _build_curvilinear_target_grid(x, y, target_shape, *, unwrap: bool | None = 
     if not np.any(finite):
         raise ValueError("Curvilinear x/y coordinates contain no finite points")
 
-    should_unwrap = (
-        _is_geographic_curvilinear_grid(lon2d, lat2d)
-        if unwrap is None
-        else bool(unwrap)
-    )
+    should_unwrap = _is_geographic_curvilinear_grid(lon2d, lat2d) if unwrap is None else bool(unwrap)
     lon_work = _unwrap_curvilinear_longitudes(lon2d) if should_unwrap else lon2d
-    lon1d = np.linspace(
-        float(np.nanmin(lon_work[finite])), float(np.nanmax(lon_work[finite])), nx
-    )
-    lat1d = np.linspace(
-        float(np.nanmin(lat2d[finite])), float(np.nanmax(lat2d[finite])), ny
-    )
+    lon1d = np.linspace(float(np.nanmin(lon_work[finite])), float(np.nanmax(lon_work[finite])), nx)
+    lat1d = np.linspace(float(np.nanmin(lat2d[finite])), float(np.nanmax(lat2d[finite])), ny)
     return lon1d, lat1d
 
 
@@ -196,9 +170,7 @@ def _maybe_as_scalar_field(value, expected_shape):
     return _coerce_matching_plot_field(value, expected_shape)[0]
 
 
-def _regrid_curvilinear_vectors(
-    x, y, u, v, *scalars, target_shape, unwrap_longitudes: bool | None = None
-):
+def _regrid_curvilinear_vectors(x, y, u, v, *scalars, target_shape, unwrap_longitudes: bool | None = None):
     lon2d = np.asarray(x, dtype=float)
     lat2d = np.asarray(y, dtype=float)
     should_unwrap = (
@@ -207,12 +179,8 @@ def _regrid_curvilinear_vectors(
         else bool(unwrap_longitudes)
     )
     lon_work = _unwrap_curvilinear_longitudes(lon2d) if should_unwrap else lon2d
-    lon1d, lat1d = _build_curvilinear_target_grid(
-        lon_work, lat2d, target_shape, unwrap=False
-    )
-    regridded_fields = _rcm2rgrid_fields(
-        lat2d, lon_work, (u, v, *scalars), lat1d, lon1d
-    )
+    lon1d, lat1d = _build_curvilinear_target_grid(lon_work, lat2d, target_shape, unwrap=False)
+    regridded_fields = _rcm2rgrid_fields(lat2d, lon_work, (u, v, *scalars), lat1d, lon1d)
     u_reg, v_reg, *scalar_regs = regridded_fields
     return (lon1d, lat1d, u_reg, v_reg, *scalar_regs)
 
@@ -230,14 +198,10 @@ def _prepare_source_vector_grid(x, y, u, v, scalars=()):
         y = y[:, 0]
 
     if x.ndim != 1 or y.ndim != 1:
-        raise ValueError(
-            "Cartopy projection regridding requires 1D or meshgrid x/y coordinates"
-        )
+        raise ValueError("Cartopy projection regridding requires 1D or meshgrid x/y coordinates")
 
     if u.shape != (len(y), len(x)) or v.shape != (len(y), len(x)):
-        raise ValueError(
-            "u and v must match the source y/x grid shape for projection regridding"
-        )
+        raise ValueError("u and v must match the source y/x grid shape for projection regridding")
 
     if len(x) > 1 and x[0] > x[-1]:
         x = x[::-1]

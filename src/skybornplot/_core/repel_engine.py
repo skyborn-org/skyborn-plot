@@ -75,9 +75,7 @@ def _safe_transform_points(transform: Any, points: np.ndarray) -> np.ndarray:
         # Per-point fallback ensures one out-of-domain point does not blank valid siblings.
         for idx in np.flatnonzero(finite_src):
             try:
-                single = np.asarray(
-                    transform.transform(pts[idx : idx + 1]), dtype=np.float64
-                )
+                single = np.asarray(transform.transform(pts[idx : idx + 1]), dtype=np.float64)
                 if single.shape == (1, 2) and np.all(np.isfinite(single)):
                     out[idx] = single[0]
             except Exception:
@@ -116,14 +114,10 @@ def _coerce_obstacle_points(avoid_xy: Any) -> np.ndarray:
         return np.ascontiguousarray(arr[np.newaxis, :], dtype=np.float64)
     if arr.ndim == 2 and arr.shape[1] == 2:
         return np.ascontiguousarray(arr, dtype=np.float64)
-    raise ValueError(
-        "avoid_xy must have shape (M, 2) or be a tuple (x, y) of matching 1D arrays"
-    )
+    raise ValueError("avoid_xy must have shape (M, 2) or be a tuple (x, y) of matching 1D arrays")
 
 
-def _measure_text_box_and_offset(
-    axes: Any, text: Text, renderer: Any
-) -> tuple[float, float, float, float]:
+def _measure_text_box_and_offset(axes: Any, text: Text, renderer: Any) -> tuple[float, float, float, float]:
     """Return `(width_px, height_px, anchor_offset_x_px, anchor_offset_y_px)` for *text*."""
     orig_transform = text.get_transform()
     orig_pos = text.get_position()
@@ -253,9 +247,7 @@ def _apply_repelled_text_positions(
         cand_data = _display_points_to_data(axes.transData, targets_disp)
         if cand_data is not None and np.all(np.isfinite(cand_data)):
             try:
-                check_disp = np.asarray(
-                    axes.transData.transform(cand_data), dtype=np.float64
-                )
+                check_disp = np.asarray(axes.transData.transform(cand_data), dtype=np.float64)
             except Exception:
                 check_disp = None
             if check_disp is not None and np.allclose(
@@ -266,9 +258,7 @@ def _apply_repelled_text_positions(
     if data_coords is not None:
         for idx, spec in enumerate(active_specs):
             spec.artist.set_transform(axes.transData)
-            spec.artist.set_position(
-                (float(data_coords[idx, 0]), float(data_coords[idx, 1]))
-            )
+            spec.artist.set_position((float(data_coords[idx, 0]), float(data_coords[idx, 1])))
         return
 
     axes_coords = _display_points_to_data(axes.transAxes, targets_disp)
@@ -276,9 +266,7 @@ def _apply_repelled_text_positions(
         return
     for idx, spec in enumerate(active_specs):
         spec.artist.set_transform(axes.transAxes)
-        spec.artist.set_position(
-            (float(axes_coords[idx, 0]), float(axes_coords[idx, 1]))
-        )
+        spec.artist.set_position((float(axes_coords[idx, 0]), float(axes_coords[idx, 1])))
 
 
 def _build_text_specs_from_coordinates(
@@ -310,9 +298,7 @@ def _build_text_specs_from_coordinates(
     # Place newly created texts cleanly inside axes during measurement,
     # then solver repositions them relative to their true transformed anchors.
     user_transform = base_kw.pop("transform", None)
-    effective_transform = (
-        user_transform if user_transform is not None else data_transform
-    )
+    effective_transform = user_transform if user_transform is not None else data_transform
     if _is_cartopy_crs_like(effective_transform):
         effective_transform = effective_transform._as_mpl_transform(axes)
 
@@ -346,15 +332,11 @@ def _build_text_specs_from_artists(
     specs: list[_TextAnchorSpec] = []
     for item in text_list:
         if not isinstance(item, Text):
-            raise TypeError(
-                f"Expected matplotlib.text.Text instances, got {type(item).__name__!r}"
-            )
+            raise TypeError(f"Expected matplotlib.text.Text instances, got {type(item).__name__!r}")
         if item.axes is not None and item.axes is not axes:
             raise ValueError("All Text artists must belong to the target axes")
         pos = item.get_position()
-        anchor_transform = (
-            resolved_override if resolved_override is not None else item.get_transform()
-        )
+        anchor_transform = resolved_override if resolved_override is not None else item.get_transform()
         specs.append(
             _TextAnchorSpec(
                 artist=item,
@@ -411,9 +393,7 @@ def _solve_and_update_layout(
     active_mask: list[bool] = []
     for idx, spec in enumerate(specs):
         is_valid = bool(
-            spec.orig_visible
-            and np.isfinite(anchor_disp[idx, 0])
-            and np.isfinite(anchor_disp[idx, 1])
+            spec.orig_visible and np.isfinite(anchor_disp[idx, 0]) and np.isfinite(anchor_disp[idx, 1])
         )
         active_mask.append(is_valid)
         if is_valid:
@@ -440,15 +420,11 @@ def _solve_and_update_layout(
 
     if n_active > 0 and viewport_valid:
         active_specs = [specs[idx] for idx in active_indices]
-        active_anchors = np.ascontiguousarray(
-            anchor_disp[active_indices], dtype=np.float64
-        )
+        active_anchors = np.ascontiguousarray(anchor_disp[active_indices], dtype=np.float64)
         box_sizes = np.empty((n_active, 2), dtype=np.float64)
         offsets = np.empty((n_active, 2), dtype=np.float64)
         for local_i, spec in enumerate(active_specs):
-            bw, bh, ox, oy = _measure_text_box_and_offset(
-                axes, spec.artist, active_renderer
-            )
+            bw, bh, ox, oy = _measure_text_box_and_offset(axes, spec.artist, active_renderer)
             box_sizes[local_i, 0] = bw
             box_sizes[local_i, 1] = bh
             offsets[local_i, 0] = ox
@@ -468,45 +444,40 @@ def _solve_and_update_layout(
             else np.empty((0, 2), dtype=np.float64)
         )
 
-        positions, leader_segs_px, _, overlaps, point_overlaps, iterations = (
-            _rs_solve_repel_labels(
-                active_anchors,
-                box_sizes,
-                float(ax_bbox.x0),
-                float(ax_bbox.y0),
-                float(ax_bbox.x1),
-                float(ax_bbox.y1),
-                obstacles=obstacles_disp if obstacles_disp.size > 0 else None,
-                max_iter=int(max_iter),
-                force_repel=float(force_repel),
-                force_pull=float(force_pull),
-                padding_px=float(padding_pt) * px_per_pt,
-                point_padding_px=float(point_padding_pt) * px_per_pt,
-                xlim_pad_px=float(xlim_pad_pt) * px_per_pt,
-                ylim_pad_px=float(ylim_pad_pt) * px_per_pt,
-                leader_min_dist_px=float(leader_min_dist_pt) * px_per_pt,
-                leader_inset_px=float(solver_extra["leader_inset_pt"]) * px_per_pt,
-                seed=int(seed_val),
-                init_offset_x_px=float(solver_extra["init_offset_x_pt"]) * px_per_pt,
-                init_offset_y_px=float(solver_extra["init_offset_y_pt"]) * px_per_pt,
-                overlap_push_gain=float(solver_extra["overlap_push_gain"]),
-                overlap_push_bias_px=float(solver_extra["overlap_push_bias_pt"])
-                * px_per_pt,
-                max_step_px=float(solver_extra["max_step_pt"]) * px_per_pt,
-                spring_decay_frac=float(solver_extra["spring_decay_frac"]),
-                early_stop_min_iter=int(solver_extra["early_stop_min_iter"]),
-                settle_eps_px=float(solver_extra["settle_eps_pt"]) * px_per_pt,
-                broadphase_threshold=int(solver_extra["broadphase_threshold"]),
-                fallback_rings=int(solver_extra["fallback_rings"]),
-                fallback_angles=int(solver_extra["fallback_angles"]),
-                fallback_min_radius_px=float(solver_extra["fallback_min_radius_pt"])
-                * px_per_pt,
-                fallback_max_radius_px=float(solver_extra["fallback_max_radius_pt"])
-                * px_per_pt,
-                momentum=float(solver_extra["momentum"]),
-                bias_min_frac=float(solver_extra["bias_min_frac"]),
-                stall_patience=int(solver_extra["stall_patience"]),
-            )
+        positions, leader_segs_px, _, overlaps, point_overlaps, iterations = _rs_solve_repel_labels(
+            active_anchors,
+            box_sizes,
+            float(ax_bbox.x0),
+            float(ax_bbox.y0),
+            float(ax_bbox.x1),
+            float(ax_bbox.y1),
+            obstacles=obstacles_disp if obstacles_disp.size > 0 else None,
+            max_iter=int(max_iter),
+            force_repel=float(force_repel),
+            force_pull=float(force_pull),
+            padding_px=float(padding_pt) * px_per_pt,
+            point_padding_px=float(point_padding_pt) * px_per_pt,
+            xlim_pad_px=float(xlim_pad_pt) * px_per_pt,
+            ylim_pad_px=float(ylim_pad_pt) * px_per_pt,
+            leader_min_dist_px=float(leader_min_dist_pt) * px_per_pt,
+            leader_inset_px=float(solver_extra["leader_inset_pt"]) * px_per_pt,
+            seed=int(seed_val),
+            init_offset_x_px=float(solver_extra["init_offset_x_pt"]) * px_per_pt,
+            init_offset_y_px=float(solver_extra["init_offset_y_pt"]) * px_per_pt,
+            overlap_push_gain=float(solver_extra["overlap_push_gain"]),
+            overlap_push_bias_px=float(solver_extra["overlap_push_bias_pt"]) * px_per_pt,
+            max_step_px=float(solver_extra["max_step_pt"]) * px_per_pt,
+            spring_decay_frac=float(solver_extra["spring_decay_frac"]),
+            early_stop_min_iter=int(solver_extra["early_stop_min_iter"]),
+            settle_eps_px=float(solver_extra["settle_eps_pt"]) * px_per_pt,
+            broadphase_threshold=int(solver_extra["broadphase_threshold"]),
+            fallback_rings=int(solver_extra["fallback_rings"]),
+            fallback_angles=int(solver_extra["fallback_angles"]),
+            fallback_min_radius_px=float(solver_extra["fallback_min_radius_pt"]) * px_per_pt,
+            fallback_max_radius_px=float(solver_extra["fallback_max_radius_pt"]) * px_per_pt,
+            momentum=float(solver_extra["momentum"]),
+            bias_min_frac=float(solver_extra["bias_min_frac"]),
+            stall_patience=int(solver_extra["stall_patience"]),
         )
         solved_centers = np.asarray(positions, dtype=np.float64)
         solved_all[active_indices] = solved_centers
@@ -518,9 +489,7 @@ def _solve_and_update_layout(
                 np.asarray(leader_segs_px, dtype=np.float64).reshape(-1, 2),
             )
             if segs_axes is not None:
-                leader_segs_axes = np.asarray(segs_axes, dtype=np.float64).reshape(
-                    -1, 2, 2
-                )
+                leader_segs_axes = np.asarray(segs_axes, dtype=np.float64).reshape(-1, 2, 2)
 
     if existing_result is not None:
         if existing_result.leaders is not None:
@@ -537,20 +506,16 @@ def _solve_and_update_layout(
     if leader_lines:
         lc_kw = _prepare_leader_collection_kwargs(leader_kwargs, min_zorder - 0.5)
         leaders_lc = mcollections.LineCollection(
-            leader_segs_axes,
+            list(leader_segs_axes),
             transform=axes.transAxes,
             **lc_kw,
         )
         leaders_lc.set_clip_on(True)
         axes.add_collection(leaders_lc, autolim=False)
 
-    hook_transform = (
-        specs[0].anchor_transform if specs else obstacle_transform
-    )
+    hook_transform = specs[0].anchor_transform if specs else obstacle_transform
     hook_zorder = (
-        min(min_zorder, float(leaders_lc.get_zorder()))
-        if leaders_lc is not None
-        else min_zorder
+        min(min_zorder, float(leaders_lc.get_zorder())) if leaders_lc is not None else min_zorder
     ) - 1.0
     refresh_hook = _DynamicRefreshHook(zorder=hook_zorder)
     axes.add_artist(refresh_hook)
@@ -629,48 +594,28 @@ def _repel_labels_impl(
     seed_val = _resolve_seed(seed)
 
     extra_in = dict(solver_overrides) if solver_overrides is not None else {}
-    init_offset_x_pt = _resolve_nonneg_float(
-        extra_in.pop("init_offset_x_pt", 12.0), "init_offset_x_pt"
-    )
-    init_offset_y_pt = _resolve_nonneg_float(
-        extra_in.pop("init_offset_y_pt", 10.0), "init_offset_y_pt"
-    )
-    overlap_push_gain = _resolve_positive_float(
-        extra_in.pop("overlap_push_gain", 0.75), "overlap_push_gain"
-    )
+    init_offset_x_pt = _resolve_nonneg_float(extra_in.pop("init_offset_x_pt", 12.0), "init_offset_x_pt")
+    init_offset_y_pt = _resolve_nonneg_float(extra_in.pop("init_offset_y_pt", 10.0), "init_offset_y_pt")
+    overlap_push_gain = _resolve_positive_float(extra_in.pop("overlap_push_gain", 0.75), "overlap_push_gain")
     overlap_push_bias_pt = _resolve_nonneg_float(
         extra_in.pop("overlap_push_bias_pt", 0.5), "overlap_push_bias_pt"
     )
-    max_step_pt = _resolve_positive_float(
-        extra_in.pop("max_step_pt", 14.0), "max_step_pt"
-    )
+    max_step_pt = _resolve_positive_float(extra_in.pop("max_step_pt", 14.0), "max_step_pt")
     raw_decay = extra_in.pop("spring_decay_frac", 0.125)
     if isinstance(raw_decay, (bool, np.bool_)) or raw_decay is None:
         raise ValueError("spring_decay_frac must be finite and in (0, 1]")
     spring_decay_frac = float(raw_decay)
-    if (
-        not np.isfinite(spring_decay_frac)
-        or spring_decay_frac <= 0.0
-        or spring_decay_frac > 1.0
-    ):
+    if not np.isfinite(spring_decay_frac) or spring_decay_frac <= 0.0 or spring_decay_frac > 1.0:
         raise ValueError("spring_decay_frac must be finite and in (0, 1]")
-    early_stop_min_iter = _resolve_nonneg_int(
-        extra_in.pop("early_stop_min_iter", 10), "early_stop_min_iter"
-    )
-    settle_eps_pt = _resolve_nonneg_float(
-        extra_in.pop("settle_eps_pt", 0.15), "settle_eps_pt"
-    )
+    early_stop_min_iter = _resolve_nonneg_int(extra_in.pop("early_stop_min_iter", 10), "early_stop_min_iter")
+    settle_eps_pt = _resolve_nonneg_float(extra_in.pop("settle_eps_pt", 0.15), "settle_eps_pt")
     broadphase_threshold = _resolve_nonneg_int(
         extra_in.pop("broadphase_threshold", 32), "broadphase_threshold"
     )
     if broadphase_threshold < 1:
         raise ValueError("broadphase_threshold must be >= 1")
-    fallback_rings = _resolve_nonneg_int(
-        extra_in.pop("fallback_rings", 20), "fallback_rings"
-    )
-    fallback_angles = _resolve_nonneg_int(
-        extra_in.pop("fallback_angles", 32), "fallback_angles"
-    )
+    fallback_rings = _resolve_nonneg_int(extra_in.pop("fallback_rings", 20), "fallback_rings")
+    fallback_angles = _resolve_nonneg_int(extra_in.pop("fallback_angles", 32), "fallback_angles")
     fallback_min_radius_pt = _resolve_positive_float(
         extra_in.pop("fallback_min_radius_pt", 12.0), "fallback_min_radius_pt"
     )
@@ -679,20 +624,14 @@ def _repel_labels_impl(
     )
     if fallback_max_radius_pt < fallback_min_radius_pt:
         raise ValueError("fallback_max_radius_pt must be >= fallback_min_radius_pt")
-    leader_inset_pt = _resolve_nonneg_float(
-        extra_in.pop("leader_inset_pt", 1.0), "leader_inset_pt"
-    )
+    leader_inset_pt = _resolve_nonneg_float(extra_in.pop("leader_inset_pt", 1.0), "leader_inset_pt")
     momentum = _resolve_nonneg_float(extra_in.pop("momentum", 0.4), "momentum")
     if momentum >= 1.0:
         raise ValueError("momentum must be finite and in [0, 1)")
-    bias_min_frac = _resolve_positive_float(
-        extra_in.pop("bias_min_frac", 0.05), "bias_min_frac"
-    )
+    bias_min_frac = _resolve_positive_float(extra_in.pop("bias_min_frac", 0.05), "bias_min_frac")
     if bias_min_frac > 1.0:
         raise ValueError("bias_min_frac must be finite and in (0, 1]")
-    stall_patience = _resolve_nonneg_int(
-        extra_in.pop("stall_patience", 20), "stall_patience"
-    )
+    stall_patience = _resolve_nonneg_int(extra_in.pop("stall_patience", 20), "stall_patience")
 
     if extra_in:
         unknown = ", ".join(sorted(extra_in))

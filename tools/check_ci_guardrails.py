@@ -30,9 +30,7 @@ PRIVACY_PATTERNS: tuple[str, ...] = (
     "/data" + "3/",
     "/data" + "4/",
 )
-PRIVACY_REGEXES: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b" + "comp" + r"ute\d+\b"),
-)
+PRIVACY_REGEXES: tuple[re.Pattern[str], ...] = (re.compile(r"\b" + "comp" + r"ute\d+\b"),)
 BINARY_MEDIA_SUFFIXES = frozenset(
     {".zst", ".mp4", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff2", ".svg"}
 )
@@ -51,9 +49,7 @@ ALLOW_SAFETY_CLIPPY_RE = re.compile(
 )
 RUST_MILESTONE_TEST_RE = re.compile(r"\bfn\s+test_(?:phase|audit)")
 PY_MILESTONE_TEST_RE = re.compile(r"\bdef\s+test_(?:phase|audit)")
-INTERNAL_LIB_NAME_RE = re.compile(
-    r"(?:^|_)(?:numpy|np|xarray|xr|dask)(?:_|$)", re.IGNORECASE
-)
+INTERNAL_LIB_NAME_RE = re.compile(r"(?:^|_)(?:numpy|np|xarray|xr|dask)(?:_|$)", re.IGNORECASE)
 APPROVED_INTERNAL_LIB_SHIMS = frozenset({"_is_xarray_dataarray"})
 OVERSIZED_FILE_LINE_THRESHOLD = 3000
 TEST_ISSUE_SUFFIX_RE = re.compile(r"^test_.*_[0-9]+\.py$")
@@ -93,11 +89,7 @@ def _iter_tracked_files(root: pathlib.Path, roots: tuple[str, ...]) -> list[path
                 cwd=root,
                 stderr=subprocess.DEVNULL,
             )
-            paths = [
-                root / item.decode("utf-8", errors="ignore")
-                for item in out.split(b"\x00")
-                if item
-            ]
+            paths = [root / item.decode("utf-8", errors="ignore") for item in out.split(b"\x00") if item]
             return sorted(p for p in paths if p.is_file())
         except (OSError, subprocess.CalledProcessError):
             pass
@@ -112,12 +104,8 @@ def _iter_tracked_files(root: pathlib.Path, roots: tuple[str, ...]) -> list[path
 def scan_privacy_and_local_paths(root: pathlib.Path) -> list[str]:
     """Fail if tracked source, test, tool, workflow, or doc files leak local/private strings."""
     errors: list[str] = []
-    candidates = list(
-        _iter_tracked_files(root, ("rust", "src", "tests", "tools", ".github", "docs"))
-    )
-    candidates.extend(
-        p for p in _iter_tracked_files(root, (".",)) if p.parent == root
-    )
+    candidates = list(_iter_tracked_files(root, ("rust", "src", "tests", "tools", ".github", "docs")))
+    candidates.extend(p for p in _iter_tracked_files(root, (".",)) if p.parent == root)
     candidates.extend(sorted(p for p in root.glob("*.md") if p.is_file()))
     seen: set[pathlib.Path] = set()
     for path in candidates:
@@ -232,10 +220,7 @@ def check_test_filename_issue_suffix(name: str) -> str | None:
 def check_roadmap_stage_filename(name: str) -> str | None:
     """Flag source, test, fixture, or tool filenames encoding roadmap stage/phase labels."""
     if ROADMAP_STAGE_FILENAME_RE.search(name):
-        return (
-            "filename must use semantic domain naming instead of a roadmap "
-            f"stage/phase label: {name}"
-        )
+        return f"filename must use semantic domain naming instead of a roadmap stage/phase label: {name}"
     return None
 
 
@@ -271,7 +256,7 @@ def check_diff_added_line(path_str: str, lineno: str, line: str) -> str | None:
         if ALLOW_SAFETY_CLIPPY_RE.search(line):
             return (
                 f"new bare #[allow(clippy::...)] safety suppression in PR diff "
-                f"(fix the site or use #[expect(clippy::..., reason = \"...\")]): "
+                f'(fix the site or use #[expect(clippy::..., reason = "...")]): '
                 f"{path_str}:{lineno}: {line.strip()}"
             )
         if RUST_MILESTONE_TEST_RE.search(line):
@@ -279,9 +264,7 @@ def check_diff_added_line(path_str: str, lineno: str, line: str) -> str | None:
         if path_str.startswith("rust/skybornplot-py/src/") and pathlib.Path(path_str).name != "lib.rs":
             code = line.split("//", 1)[0]
             if "py.detach(" in code:
-                return (
-                    f"new raw py.detach( outside lib.rs in PR diff: {path_str}:{lineno}: {line.strip()}"
-                )
+                return f"new raw py.detach( outside lib.rs in PR diff: {path_str}:{lineno}: {line.strip()}"
     elif path_str.startswith("tests/") and path_str.endswith(".py"):
         if PY_MILESTONE_TEST_RE.search(line):
             return f"milestone test name in PR diff: {path_str}:{lineno}: {line.strip()}"
@@ -495,8 +478,7 @@ def _tokenize_parallel(
         step = max(1, len(tasks) // 4)
         with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
             future_to_idx = {
-                pool.submit(_tokenize_and_hash_worker, task): idx
-                for idx, task in enumerate(tasks)
+                pool.submit(_tokenize_and_hash_worker, task): idx for idx, task in enumerate(tasks)
             }
             done_count = 0
             for fut in concurrent.futures.as_completed(future_to_idx):
@@ -581,9 +563,7 @@ def _count_duplication_coverage(
     covered_tokens: dict[str, set[int]] = {}
     for m in matches:
         covered_lines.setdefault(m.file_b, set()).update(range(m.start_b, m.end_b + 1))
-        covered_tokens.setdefault(m.file_b, set()).update(
-            range(m.tok_start_b, m.tok_start_b + m.token_count)
-        )
+        covered_tokens.setdefault(m.file_b, set()).update(range(m.tok_start_b, m.tok_start_b + m.token_count))
     return covered_lines, covered_tokens
 
 
@@ -796,12 +776,15 @@ def run_self_test() -> None:
     )
     assert not check_lazy_imports_source("import numpy as np\n", "src/skybornplot/vector.py")
 
-    assert len(
-        check_internal_lib_helper_names_source(
-            "def _to_numpy_array(): pass\ndef _xr_helper(): pass\n",
-            "src/skybornplot/vector.py",
+    assert (
+        len(
+            check_internal_lib_helper_names_source(
+                "def _to_numpy_array(): pass\ndef _xr_helper(): pass\n",
+                "src/skybornplot/vector.py",
+            )
         )
-    ) == 2
+        == 2
+    )
     assert (
         check_internal_lib_helper_names_source(
             "def _is_xarray_dataarray(): pass\ndef _extract_grid(): pass\n",
@@ -815,21 +798,12 @@ def run_self_test() -> None:
     assert check_roadmap_stage_filename("phase2_contour.py") is not None
     assert check_roadmap_stage_filename("ci_guardrails.py") is None
 
-    assert check_diff_added_line(
-        "rust/skybornplot-core/src/lib.rs", "10", "#[allow(dead_code)]"
-    )
+    assert check_diff_added_line("rust/skybornplot-core/src/lib.rs", "10", "#[allow(dead_code)]")
     assert check_diff_added_line(
         "rust/skybornplot-core/src/contour.rs", "10", "#[allow(clippy::unwrap_used)]"
     )
-    assert check_diff_added_line(
-        "rust/skybornplot-py/src/contour_py.rs", "20", "py.detach(|| work())"
-    )
-    assert (
-        check_diff_added_line(
-            "rust/skybornplot-py/src/lib.rs", "20", "py.detach(|| work())"
-        )
-        is None
-    )
+    assert check_diff_added_line("rust/skybornplot-py/src/contour_py.rs", "20", "py.detach(|| work())")
+    assert check_diff_added_line("rust/skybornplot-py/src/lib.rs", "20", "py.detach(|| work())") is None
     assert check_oversized_file_growth("src/skybornplot/vector.py", 3050, 3100) is not None
     assert check_oversized_file_growth("src/skybornplot/vector.py", 3100, 3050) is None
 
@@ -839,9 +813,7 @@ def run_self_test() -> None:
         (tmp_path / "tools").mkdir(parents=True)
         (tmp_path / "assets").mkdir(parents=True)
         leaked = "/" + "Users/alice/work"
-        (tmp_path / "src" / "skybornplot" / "leak.py").write_text(
-            f'PATH = "{leaked}"\n', encoding="utf-8"
-        )
+        (tmp_path / "src" / "skybornplot" / "leak.py").write_text(f'PATH = "{leaked}"\n', encoding="utf-8")
         (tmp_path / "src" / "skybornplot" / "ok.py").write_text(
             f'AUTHOR = "Qianye Su <{PUBLIC_AUTHOR_EMAIL}>"\n', encoding="utf-8"
         )
@@ -852,9 +824,7 @@ def run_self_test() -> None:
         errs = scan_privacy_and_local_paths(tmp_path)
         assert len(errs) == 1 and "src/skybornplot/leak.py" in errs[0], errs
 
-        block = "\n".join(
-            f"    val_{i} = (alpha + beta * {i}) // 3 + len(items)" for i in range(34)
-        )
+        block = "\n".join(f"    val_{i} = (alpha + beta * {i}) // 3 + len(items)" for i in range(34))
         (tmp_path / "src" / "skybornplot" / "a.py").write_text(
             f"def compute_a(alpha, beta, items):\n{block}\n    return val_33\n",
             encoding="utf-8",

@@ -77,13 +77,9 @@ def _build_pixel_axis_coords(
         return np.ascontiguousarray(np.sqrt(edges[:-1] * edges[1:]), dtype=np.float64)
     if scale != "linear" and axis_obj is not None and hasattr(axis_obj, "get_transform"):
         tr = axis_obj.get_transform()
-        s_bounds = np.asarray(
-            tr.transform(np.array([lo, hi], dtype=np.float64)), dtype=np.float64
-        )
+        s_bounds = np.asarray(tr.transform(np.array([lo, hi], dtype=np.float64)), dtype=np.float64)
         if np.all(np.isfinite(s_bounds)):
-            s_edges = np.linspace(
-                float(s_bounds[0]), float(s_bounds[1]), n + 1, dtype=np.float64
-            )
+            s_edges = np.linspace(float(s_bounds[0]), float(s_bounds[1]), n + 1, dtype=np.float64)
             s_mid = 0.5 * (s_edges[:-1] + s_edges[1:])
             coords = np.asarray(tr.inverted().transform(s_mid), dtype=np.float64)
             if np.all(np.isfinite(coords)):
@@ -306,9 +302,7 @@ def _render_lic(
         period_x=eff_period,
         initial_setup=(existing_result is None),
     )
-    width, height = _resolve_axes_raster_shape(
-        axes, resolution=resolution, oversample=oversample
-    )
+    width, height = _resolve_axes_raster_shape(axes, resolution=resolution, oversample=oversample)
 
     common_kw: dict[str, Any] = dict(
         scalar=scalar_arr,
@@ -377,17 +371,11 @@ def _render_lic(
             uses_builtin = False
     else:
         if transform is not None and transform is not axes.transData:
-            raise NotImplementedError(
-                "lic_plot on Cartesian Axes does not yet support a custom transform"
-            )
+            raise NotImplementedError("lic_plot on Cartesian Axes does not yet support a custom transform")
         xscale = str(axes.get_xscale()).lower() if hasattr(axes, "get_xscale") else "linear"
         yscale = str(axes.get_yscale()).lower() if hasattr(axes, "get_yscale") else "linear"
-        x_px = _build_pixel_axis_coords(
-            extent[0], extent[2], width, xscale, getattr(axes, "xaxis", None)
-        )
-        y_px = _build_pixel_axis_coords(
-            extent[1], extent[3], height, yscale, getattr(axes, "yaxis", None)
-        )
+        x_px = _build_pixel_axis_coords(extent[0], extent[2], width, xscale, getattr(axes, "xaxis", None))
+        y_px = _build_pixel_axis_coords(extent[1], extent[3], height, yscale, getattr(axes, "yaxis", None))
         lic_field, sampled_scalar = _rs_compute_lic_rectilinear(
             x_coords,
             y_coords,
@@ -542,20 +530,13 @@ def _lic_plot_impl(
     eff_alpha = 1.0 if alpha_val is None else alpha_val
     zorder_val = _resolve_zorder(zorder)
     vmin_val, vmax_val = _validate_vmin_vmax(vmin, vmax)
-    eff_period_arg = (
-        None if period_x is None else _float_no_bool(period_x, "period_x")
-    )
+    eff_period_arg = None if period_x is None else _float_no_bool(period_x, "period_x")
 
-    x_coords, y_coords, u_arr, v_arr, scalar_arr, grayscale = _prepare_lic_fields(
-        x, y, u, v, scalar
-    )
+    x_coords, y_coords, u_arr, v_arr, scalar_arr, grayscale = _prepare_lic_fields(x, y, u, v, scalar)
 
     if transform is not None and (
         isinstance(transform, (bool, np.bool_, int, float, np.number, str, bytes))
-        or (
-            not _is_cartopy_crs_like(transform)
-            and not hasattr(transform, "transform")
-        )
+        or (not _is_cartopy_crs_like(transform) and not hasattr(transform, "transform"))
     ):
         raise TypeError("transform must be a Matplotlib Transform or Cartopy CRS")
 
