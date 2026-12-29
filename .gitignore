@@ -86,6 +86,7 @@ rust/target/
 !/tools/with_ramdisk.sh
 !/tools/fast_verify.py
 !/tools/check_ci_guardrails.py
+!/tools/check_contrast.py
 /analyze_coverage.py
 /check_lanczos_coverage.py
 /compile_and_test.bat

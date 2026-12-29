@@ -896,3 +896,196 @@ def test_arrow_contour_regional_cartopy_open_and_closed_rust_python_parity(
         for s_rs, s_py in zip(rs_out[lvl][1], py_out[lvl][1]):
             np.testing.assert_allclose(s_rs, s_py, rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(rs_out[lvl][2], py_out[lvl][2], rtol=1e-12, atol=1e-12)
+
+
+def test_cyclic_stitching_rust_python_parity_on_complex_seams():
+    """Native Rust and Python fallback cyclic stitchers must match on chains, loops, pinches, and saddles."""
+    import skybornplot._core.contour_arrows as arrow_mod
+
+    native_stitch = arrow_mod._native_stitch_display_contour_subpaths
+    assert native_stitch is not None
+
+    subpaths: list[tuple[np.ndarray, bool]] = []
+
+    # 30 multi-piece open chains (5 pieces each = 150 segments) in reversed piece order
+    for chain in range(30):
+        y = float(chain) * 15.0
+        for piece in reversed(range(5)):
+            x0 = float(piece) * 10.0
+            x1 = x0 + 5.0
+            x2 = x0 + 10.0 + (0.002 if piece < 4 else 0.0)
+            pts = np.array([[x0, y], [x1, y], [x2, y]], dtype=np.float64)
+            subpaths.append((pts, piece == 2))
+
+    # 15 closed circular loops split into 4 smooth arcs each (60 segments)
+    for loop_idx in range(15):
+        cx = 200.0 + float(loop_idx) * 40.0
+        cy = 100.0
+        r = 12.0
+        n_total = 40
+        for arc in range(4):
+            ks = np.arange(arc * 10, arc * 10 + 11) % n_total
+            th = 2.0 * np.pi * ks / float(n_total)
+            pts = np.column_stack((cx + r * np.cos(th), cy + r * np.sin(th)))
+            subpaths.append((pts, True))
+
+    # Pinch point: 3 open segments sharing a junction (degree > 2 -> must not merge)
+    subpaths.append((np.array([[-50.0, 0.0], [-40.0, 0.0]], dtype=np.float64), False))
+    subpaths.append((np.array([[-40.001, 0.0], [-30.0, 1.0]], dtype=np.float64), False))
+    subpaths.append((np.array([[-39.999, 0.0], [-30.0, -1.0]], dtype=np.float64), False))
+
+    # Saddle crossing: 90-degree turn (dot <= 0.5 -> must not merge)
+    subpaths.append((np.array([[-50.0, 50.0], [-40.0, 50.0]], dtype=np.float64), False))
+    subpaths.append((np.array([[-40.0, 50.002], [-40.0, 60.0]], dtype=np.float64), False))
+
+    # Pre-closed loop
+    subpaths.append(
+        (
+            np.array([[-100.0, -100.0], [-90.0, -100.0], [-90.0, -90.0], [-100.0, -100.0]], dtype=np.float64),
+            True,
+        )
+    )
+
+    # Extreme synthetic coordinates exceeding 2^52 and i64::MAX cell bounds
+    for base, step in ((1e16, 1e12), (1e25, 1e21)):
+        subpaths.append(
+            (
+                np.array([[base, 0.0], [base + step, 0.0], [base + 2.0 * step, 0.0]], dtype=np.float64),
+                False,
+            )
+        )
+        subpaths.append(
+            (
+                np.array(
+                    [[base + 2.0 * step, 0.0], [base + 3.0 * step, 0.0], [base + 4.0 * step, 0.0]],
+                    dtype=np.float64,
+                ),
+                False,
+            )
+        )
+
+    py_stitched = arrow_mod._stitch_level_cyclic_subpaths(subpaths, tol=1e-2)
+
+    packed = np.ascontiguousarray(np.concatenate([p for p, _ in subpaths], axis=0), dtype=np.float64)
+    offsets = np.empty(len(subpaths) + 1, dtype=np.intp)
+    offsets[0] = 0
+    np.cumsum([p.shape[0] for p, _ in subpaths], out=offsets[1:])
+    seg_ids = np.arange(len(subpaths), dtype=np.intp)
+    grp_ids = np.zeros(len(subpaths), dtype=np.intp)
+    raw_closed = np.asarray([rc for _, rc in subpaths], dtype=bool)
+    orient_modes = np.zeros(len(subpaths), dtype=np.int8)
+
+    rs_verts, rs_offsets, _, rs_raw_closed, _, _ = native_stitch(
+        packed,
+        offsets,
+        seg_ids,
+        grp_ids,
+        raw_closed,
+        orient_modes,
+        1e-2,
+        0.5,
+    )
+    rs_stitched = [
+        (rs_verts[int(rs_offsets[i]) : int(rs_offsets[i + 1])], bool(rs_raw_closed[i]))
+        for i in range(len(rs_offsets) - 1)
+    ]
+
+    # 30 chains + 15 closed loops + 3 pinch + 2 saddle + 1 pre-closed + 2 extreme chains = 53
+    assert len(py_stitched) == 53
+    assert len(rs_stitched) == len(py_stitched)
+    for (p_py, rc_py), (p_rs, rc_rs) in zip(py_stitched, rs_stitched):
+        assert rc_py == rc_rs
+        np.testing.assert_allclose(p_rs, p_py, rtol=1e-12, atol=1e-12)
+
+
+def test_prepare_projected_level_segments_constant_transform_calls_and_fallback():
+    """_prepare_projected_level_segments must vectorize orientation probes to O(1) transform calls per level."""
+    import skybornplot._core.contour_arrows as arrow_mod
+
+    class _CountingNonAffineTransform:
+        is_affine = False
+
+        def __init__(self, *, flip_y: bool = False, fail_large_query: bool = False) -> None:
+            self.calls = 0
+            self.flip_y = flip_y
+            self.fail_large_query = fail_large_query
+
+        def transform(self, pts: np.ndarray) -> np.ndarray:
+            self.calls += 1
+            arr = np.asarray(pts, dtype=float)
+            if self.fail_large_query and arr.shape[0] > 3:
+                raise ValueError("simulated vectorized domain error")
+            x = arr[:, 0] * 1.5 + 0.01 * np.sin(np.deg2rad(arr[:, 1]))
+            y = (-arr[:, 1] if self.flip_y else arr[:, 1]) * 1.2
+            return np.column_stack((x, y))
+
+    # Build a level with 25 closed loops, 20 cyclic-wrap ±360° loops (40 open segments),
+    # and 25 remaining open segments = 90 segments total.
+    segments: list[np.ndarray] = []
+    for i in range(25):
+        cx = -140.0 + i * 10.0
+        cy = -50.0 + (i % 5) * 20.0
+        # CCW square (positive raw signed area)
+        segments.append(
+            np.array(
+                [[cx, cy], [cx + 4.0, cy], [cx + 4.0, cy + 4.0], [cx, cy + 4.0], [cx, cy]],
+                dtype=float,
+            )
+        )
+    for i in range(20):
+        lat0 = -70.0 + i * 7.0
+        lat1 = lat0 + 2.0
+        # Two open arcs forming a closed CCW loop split across 0°/360° seam
+        seg_east = np.array([[0.0, lat0], [5.0, lat0], [5.0, lat1], [0.0, lat1]], dtype=float)
+        seg_west = np.array([[360.0, lat1], [355.0, lat1], [355.0, lat0], [360.0, lat0]], dtype=float)
+        segments.append(seg_east)
+        segments.append(seg_west)
+    for i in range(25):
+        lat0 = -60.0 + i * 4.5
+        segments.append(np.array([[-100.0, lat0], [-80.0, lat0 + 1.0], [-60.0, lat0]], dtype=float))
+
+    tr = _CountingNonAffineTransform(flip_y=False)
+    prepared = arrow_mod._prepare_projected_level_segments(
+        segments,
+        level=1.0,
+        clockwise=True,
+        transform=tr,
+        positive_clockwise=True,
+        grid_orientation_sign=1.0,
+    )
+    # Must invoke transform.transform at most once per level (not once per segment).
+    assert tr.calls == 1
+    assert len(prepared) == len(segments)
+    # All 25 originally closed + 40 cyclic-wrap members = 65 raw_closed=True, 25 remaining open
+    assert sum(1 for _, rc in prepared if rc) == 65
+    assert sum(1 for _, rc in prepared if not rc) == 25
+
+    # Verify fallback to per-segment probing when the vectorized transform raises a domain error
+    # produces identical results.
+    tr_fallback = _CountingNonAffineTransform(flip_y=False, fail_large_query=True)
+    prepared_fallback = arrow_mod._prepare_projected_level_segments(
+        segments,
+        level=1.0,
+        clockwise=True,
+        transform=tr_fallback,
+        positive_clockwise=True,
+        grid_orientation_sign=1.0,
+    )
+    assert tr_fallback.calls > 1
+    assert len(prepared_fallback) == len(prepared)
+    for (p_vec, rc_vec), (p_fb, rc_fb) in zip(prepared, prepared_fallback):
+        assert rc_vec == rc_fb
+        np.testing.assert_allclose(p_vec, p_fb, rtol=1e-12, atol=1e-12)
+
+    # Zero contour level still detects cyclic-wrap loops with zero transform calls.
+    tr_zero = _CountingNonAffineTransform(flip_y=False)
+    prepared_zero = arrow_mod._prepare_projected_level_segments(
+        segments,
+        level=0.0,
+        clockwise=True,
+        transform=tr_zero,
+        positive_clockwise=True,
+        grid_orientation_sign=1.0,
+    )
+    assert tr_zero.calls == 0
+    assert sum(1 for _, rc in prepared_zero if rc) == 65

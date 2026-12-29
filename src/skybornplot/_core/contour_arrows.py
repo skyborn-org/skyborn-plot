@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import types
+from collections import deque
 from collections.abc import Iterable
 from typing import Any
 
@@ -41,6 +43,22 @@ _native_select_contour_label_anchors_batch = getattr(
 
 _PROJECTED_SUBPATH_STITCH_TOL_PX = 1e-2
 _MIN_PROJECTED_SUBPATH_LENGTH_PX = 0.5
+_CLOSED_PATH_ATOL = 1e-8
+_CLOSED_PATH_RTOL = 1e-5
+_ENDPOINT_TANGENT_MIN_NORM = 1e-9
+_CELL_PADDING_REL = 1e-9
+_CYCLIC_STITCH_MIN_TANGENT_DOT = 0.5
+_PROJECTED_WRAP_TOL_DEG = 1e-4
+_PROJECTED_WRAP_SHIFT_TOL_DEG = 1e-3
+_PROJECTED_PROBE_BASE_MAX = 1e-3
+_PROJECTED_PROBE_DEFAULT_STEP = 1e-4
+_PROJECTED_PROBE_REL_STEP = 1e-6
+_PROJECTED_PROBE_MIN_STEP = 1e-9
+_PROJECTED_PROBE_SEAM_JUMP_PX = 50.0
+_SPATIAL_CELL_MIN_F64 = -9223372036854774784.0
+_SPATIAL_CELL_MAX_F64 = 9223372036854774784.0
+_SPATIAL_CELL_MIN_I64 = -(1 << 63) + 2
+_SPATIAL_CELL_MAX_I64 = (1 << 63) - 3
 _LABEL_CANDIDATE_UNIT = np.linspace(0.0, 1.0, 200)
 _MONOTONIC_AXES_SCALES = frozenset({"linear", "log", "symlog", "logit", "asinh"})
 _INCOMING_TANGENT_PROBE_FRACTION = 0.25
@@ -136,9 +154,13 @@ def _signed_area(vertices: np.ndarray) -> float:
 def _is_closed_path(vertices: np.ndarray) -> bool:
     if len(vertices) < 3:
         return False
-    x0, y0 = float(vertices[0, 0]), float(vertices[0, 1])
-    x1, y1 = float(vertices[-1, 0]), float(vertices[-1, 1])
-    return abs(x0 - x1) <= 1e-8 + 1e-5 * abs(x1) and abs(y0 - y1) <= 1e-8 + 1e-5 * abs(y1)
+    return _is_closed_endpoints(
+        float(vertices[0, 0]),
+        float(vertices[0, 1]),
+        float(vertices[-1, 0]),
+        float(vertices[-1, 1]),
+        len(vertices),
+    )
 
 
 def _uses_projected_paths(transform: Any, ax: Any) -> bool:
@@ -214,26 +236,110 @@ def _stitch_contiguous_display_subpaths(
 
 def _unit_endpoint_tangent(vertices: np.ndarray, *, at_end: bool) -> np.ndarray | None:
     """Return unit forward tangent at either the start or end of ``vertices``."""
-    nverts = vertices.shape[0]
-    if nverts < 2:
+    if vertices.shape[0] < 2:
         return None
+    tangent = _unit_endpoint_tangent_chunks([vertices], at_end=at_end)
+    if tangent is None:
+        return None
+    return np.array(tangent, dtype=float)
+
+
+def _clamp_floor_to_i64(value: float) -> int:
+    """Mirror Rust ``clamp_f64_to_i64(value.floor())`` across all finite and extreme doubles."""
+    if not math.isfinite(value):
+        return 0
+    if value < _SPATIAL_CELL_MIN_F64:
+        return _SPATIAL_CELL_MIN_I64
+    if value > _SPATIAL_CELL_MAX_F64:
+        return _SPATIAL_CELL_MAX_I64
+    return math.floor(value)
+
+
+def _spatial_cell_key(x: float, y: float, cell_size: float) -> tuple[int, int] | None:
+    """Return clamped 2D integer grid cell coordinates for a finite point, or None."""
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(cell_size) and cell_size > 0.0):
+        return None
+    return (_clamp_floor_to_i64(x / cell_size), _clamp_floor_to_i64(y / cell_size))
+
+
+def _remove_from_spatial_grid(
+    grid: dict[tuple[int, int], list[int]],
+    cell: tuple[int, int],
+    slot: int,
+) -> None:
+    bucket = grid.get(cell)
+    if bucket is None:
+        return
+    try:
+        pos = bucket.index(slot)
+    except ValueError:
+        return
+    last = bucket.pop()
+    if pos < len(bucket):
+        bucket[pos] = last
+    if not bucket:
+        del grid[cell]
+
+
+def _enqueue_grid_neighbors(
+    grid: dict[tuple[int, int], list[int]],
+    center: tuple[int, int],
+    active: list[bool],
+    is_open: list[bool],
+    in_queue: list[bool],
+    queue: deque[int],
+) -> None:
+    cx, cy = center
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            bucket = grid.get((cx + dx, cy + dy))
+            if not bucket:
+                continue
+            for slot in bucket:
+                if active[slot] and is_open[slot] and not in_queue[slot]:
+                    in_queue[slot] = True
+                    queue.append(slot)
+
+
+def _unit_endpoint_tangent_chunks(chunks: list[np.ndarray], *, at_end: bool) -> tuple[float, float] | None:
+    """Return unit forward tangent at start or end of a chunked polyline."""
     if at_end:
-        p1 = vertices[-1]
-        for idx in range(nverts - 2, -1, -1):
-            dx = float(p1[0] - vertices[idx, 0])
-            dy = float(p1[1] - vertices[idx, 1])
-            norm = float(np.hypot(dx, dy))
-            if np.isfinite(norm) and norm > 1e-9:
-                return np.array([dx / norm, dy / norm], dtype=float)
-    else:
-        p0 = vertices[0]
-        for idx in range(1, nverts):
-            dx = float(vertices[idx, 0] - p0[0])
-            dy = float(vertices[idx, 1] - p0[1])
-            norm = float(np.hypot(dx, dy))
-            if np.isfinite(norm) and norm > 1e-9:
-                return np.array([dx / norm, dy / norm], dtype=float)
+        last_chunk = chunks[-1]
+        p1x = float(last_chunk[-1, 0])
+        p1y = float(last_chunk[-1, 1])
+        for chunk in reversed(chunks):
+            for idx in range(chunk.shape[0] - 1, -1, -1):
+                dx = p1x - float(chunk[idx, 0])
+                dy = p1y - float(chunk[idx, 1])
+                norm = math.hypot(dx, dy)
+                if math.isfinite(norm) and norm > _ENDPOINT_TANGENT_MIN_NORM:
+                    return (dx / norm, dy / norm)
+        return None
+    first_chunk = chunks[0]
+    p0x = float(first_chunk[0, 0])
+    p0y = float(first_chunk[0, 1])
+    for chunk in chunks:
+        for idx in range(chunk.shape[0]):
+            dx = float(chunk[idx, 0]) - p0x
+            dy = float(chunk[idx, 1]) - p0y
+            norm = math.hypot(dx, dy)
+            if math.isfinite(norm) and norm > _ENDPOINT_TANGENT_MIN_NORM:
+                return (dx / norm, dy / norm)
     return None
+
+
+def _is_closed_endpoints(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    nverts: int,
+) -> bool:
+    if nverts < 3:
+        return False
+    return abs(x0 - x1) <= _CLOSED_PATH_ATOL + _CLOSED_PATH_RTOL * abs(x1) and abs(
+        y0 - y1
+    ) <= _CLOSED_PATH_ATOL + _CLOSED_PATH_RTOL * abs(y1)
 
 
 def _stitch_level_cyclic_subpaths(
@@ -246,52 +352,175 @@ def _stitch_level_cyclic_subpaths(
     within ``tol`` display pixels and their tangents continue smoothly (preventing
     merges at polar pinch points or saddle crossings).
     """
-    if len(subpaths) < 2:
+    n = len(subpaths)
+    if n < 2:
         return subpaths
 
-    items = list(subpaths)
-    merged = True
-    while merged and len(items) >= 2:
-        merged = False
-        open_indices = [idx for idx, (pts, _) in enumerate(items) if not _is_closed_path(pts)]
-        if len(open_indices) < 2:
-            break
+    cell_size = tol * (1.0 + _CELL_PADDING_REL) if tol > 0.0 and math.isfinite(tol) else 1.0
 
-        starts = np.array([items[i][0][0] for i in open_indices], dtype=float)
-        ends = np.array([items[i][0][-1] for i in open_indices], dtype=float)
+    chunks: list[list[np.ndarray]] = [[pts] for pts, _ in subpaths]
+    flags: list[bool] = [bool(flag) for _, flag in subpaths]
+    nverts: list[int] = [int(pts.shape[0]) for pts, _ in subpaths]
+    starts: list[tuple[float, float]] = [(float(pts[0, 0]), float(pts[0, 1])) for pts, _ in subpaths]
+    ends: list[tuple[float, float]] = [(float(pts[-1, 0]), float(pts[-1, 1])) for pts, _ in subpaths]
 
-        for pos_a, idx_a in enumerate(open_indices):
-            end_a = ends[pos_a]
-            # Find all other open sub-paths whose start matches end_a within tol
-            start_dists = np.hypot(starts[:, 0] - end_a[0], starts[:, 1] - end_a[1])
-            start_matches = [p for p in np.flatnonzero(start_dists <= tol) if p != pos_a]
-            if len(start_matches) != 1:
-                continue
-            pos_b = int(start_matches[0])
-            idx_b = open_indices[pos_b]
+    active: list[bool] = [True] * n
+    is_open: list[bool] = [False] * n
+    start_cells: list[tuple[int, int] | None] = [None] * n
+    end_cells: list[tuple[int, int] | None] = [None] * n
+    start_grid: dict[tuple[int, int], list[int]] = {}
+    end_grid: dict[tuple[int, int], list[int]] = {}
+    queue: deque[int] = deque()
+    in_queue: list[bool] = [False] * n
 
-            # Ensure no other open sub-path also ends at this junction (unique degree-2)
-            end_dists = np.hypot(ends[:, 0] - end_a[0], ends[:, 1] - end_a[1])
-            if int(np.sum(end_dists <= tol)) != 1:
-                continue
+    open_count = 0
+    for idx in range(n):
+        if nverts[idx] < 2:
+            continue
+        sx, sy = starts[idx]
+        ex, ey = ends[idx]
+        if _is_closed_endpoints(sx, sy, ex, ey, nverts[idx]):
+            continue
+        sc = _spatial_cell_key(sx, sy, cell_size)
+        ec = _spatial_cell_key(ex, ey, cell_size)
+        if sc is None or ec is None:
+            continue
+        is_open[idx] = True
+        start_cells[idx] = sc
+        end_cells[idx] = ec
+        start_grid.setdefault(sc, []).append(idx)
+        end_grid.setdefault(ec, []).append(idx)
+        queue.append(idx)
+        in_queue[idx] = True
+        open_count += 1
 
-            t_end = _unit_endpoint_tangent(items[idx_a][0], at_end=True)
-            t_start = _unit_endpoint_tangent(items[idx_b][0], at_end=False)
+    if open_count < 2:
+        return list(subpaths)
+
+    while queue:
+        idx_a = queue.popleft()
+        in_queue[idx_a] = False
+        while active[idx_a] and is_open[idx_a]:
+            end_cell_a = end_cells[idx_a]
+            if end_cell_a is None:
+                break
+            cx, cy = end_cell_a
+            end_ax, end_ay = ends[idx_a]
+
+            match_b: int | None = None
+            start_matches = 0
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = start_grid.get((cx + dx, cy + dy))
+                    if not bucket:
+                        continue
+                    for idx_b in bucket:
+                        if idx_b == idx_a:
+                            continue
+                        sbx, sby = starts[idx_b]
+                        if math.hypot(sbx - end_ax, sby - end_ay) <= tol:
+                            start_matches += 1
+                            match_b = idx_b
+                            if start_matches > 1:
+                                break
+                    if start_matches > 1:
+                        break
+                if start_matches > 1:
+                    break
+            if start_matches != 1 or match_b is None:
+                break
+            idx_b = match_b
+
+            end_matches = 0
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = end_grid.get((cx + dx, cy + dy))
+                    if not bucket:
+                        continue
+                    for idx_other in bucket:
+                        eox, eoy = ends[idx_other]
+                        if math.hypot(eox - end_ax, eoy - end_ay) <= tol:
+                            end_matches += 1
+                            if end_matches > 1:
+                                break
+                    if end_matches > 1:
+                        break
+                if end_matches > 1:
+                    break
+            if end_matches != 1:
+                break
+
+            t_end = _unit_endpoint_tangent_chunks(chunks[idx_a], at_end=True)
+            t_start = _unit_endpoint_tangent_chunks(chunks[idx_b], at_end=False)
             if t_end is None or t_start is None:
-                continue
-            if float(t_end[0] * t_start[0] + t_end[1] * t_start[1]) <= 0.5:
-                continue
+                break
+            if t_end[0] * t_start[0] + t_end[1] * t_start[1] <= _CYCLIC_STITCH_MIN_TANGENT_DOT:
+                break
 
-            combined_pts = np.ascontiguousarray(
-                np.vstack((items[idx_a][0], items[idx_b][0][1:])), dtype=float
-            )
-            combined_flag = items[idx_a][1] or items[idx_b][1]
-            items[idx_a] = (combined_pts, combined_flag)
-            items.pop(idx_b)
-            merged = True
-            break
+            old_start_b_cell = start_cells[idx_b]
+            old_end_b_cell = end_cells[idx_b]
+            if old_start_b_cell is not None:
+                _remove_from_spatial_grid(start_grid, old_start_b_cell, idx_b)
+            if old_end_b_cell is not None:
+                _remove_from_spatial_grid(end_grid, old_end_b_cell, idx_b)
+            _remove_from_spatial_grid(end_grid, end_cell_a, idx_a)
 
-    return items
+            b_chunks = chunks[idx_b]
+            if b_chunks[0].shape[0] > 1:
+                chunks[idx_a].append(b_chunks[0][1:])
+            if len(b_chunks) > 1:
+                chunks[idx_a].extend(b_chunks[1:])
+            chunks[idx_b] = []
+            nverts[idx_a] += nverts[idx_b] - 1
+            ends[idx_a] = ends[idx_b]
+            flags[idx_a] = flags[idx_a] or flags[idx_b]
+
+            active[idx_b] = False
+            is_open[idx_b] = False
+            start_cells[idx_b] = None
+            end_cells[idx_b] = None
+
+            if old_start_b_cell is not None:
+                _enqueue_grid_neighbors(end_grid, old_start_b_cell, active, is_open, in_queue, queue)
+            _enqueue_grid_neighbors(end_grid, end_cell_a, active, is_open, in_queue, queue)
+
+            sx_a, sy_a = starts[idx_a]
+            ex_a, ey_a = ends[idx_a]
+            if _is_closed_endpoints(sx_a, sy_a, ex_a, ey_a, nverts[idx_a]):
+                is_open[idx_a] = False
+                sc_a = start_cells[idx_a]
+                start_cells[idx_a] = None
+                end_cells[idx_a] = None
+                if sc_a is not None:
+                    _remove_from_spatial_grid(start_grid, sc_a, idx_a)
+                    _enqueue_grid_neighbors(end_grid, sc_a, active, is_open, in_queue, queue)
+                if old_end_b_cell is not None:
+                    _enqueue_grid_neighbors(end_grid, old_end_b_cell, active, is_open, in_queue, queue)
+                break
+
+            new_end_cell = _spatial_cell_key(ex_a, ey_a, cell_size)
+            end_cells[idx_a] = new_end_cell
+            if new_end_cell is not None:
+                end_grid.setdefault(new_end_cell, []).append(idx_a)
+            else:
+                is_open[idx_a] = False
+                sc_a = start_cells[idx_a]
+                start_cells[idx_a] = None
+                if sc_a is not None:
+                    _remove_from_spatial_grid(start_grid, sc_a, idx_a)
+                break
+
+    result: list[tuple[np.ndarray, bool]] = []
+    for idx in range(n):
+        if not active[idx]:
+            continue
+        slot_chunks = chunks[idx]
+        if len(slot_chunks) == 1:
+            merged_pts = slot_chunks[0]
+        else:
+            merged_pts = np.ascontiguousarray(np.concatenate(slot_chunks, axis=0), dtype=float)
+        result.append((merged_pts, flags[idx]))
+    return result
 
 
 def _affine_transform_orientation_sign(transform: Any) -> float:
@@ -361,14 +590,22 @@ def _transform_orientation_sign(
     sample_indices = np.linspace(0, n_finite - 1, sample_count, dtype=int)
 
     if is_projected:
-        base_x = min(1e-3, span_x * 1e-3) if span_x > 0.0 else 1e-4
-        base_y = min(1e-3, span_y * 1e-3) if span_y > 0.0 else 1e-4
+        base_x = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_x * _PROJECTED_PROBE_BASE_MAX)
+            if span_x > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
+        base_y = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_y * _PROJECTED_PROBE_BASE_MAX)
+            if span_y > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
         for idx in sample_indices:
             p = fv[int(idx)]
             p0 = float(p[0])
             p1 = float(p[1])
-            dx = max(base_x, abs(p0) * 1e-6, 1e-9)
-            eps_y = max(base_y, abs(p1) * 1e-6, 1e-9)
+            dx = max(base_x, abs(p0) * _PROJECTED_PROBE_REL_STEP, _PROJECTED_PROBE_MIN_STEP)
+            eps_y = max(base_y, abs(p1) * _PROJECTED_PROBE_REL_STEP, _PROJECTED_PROBE_MIN_STEP)
             dy = -eps_y if p1 > 80.0 else eps_y
             probe = np.array(
                 [
@@ -384,7 +621,10 @@ def _transform_orientation_sign(
             step_x = disp[1] - disp[0]
             step_y = disp[2] - disp[0]
             # Reject probes that straddled a projection seam
-            if float(np.hypot(step_x[0], step_x[1])) > 50.0 or float(np.hypot(step_y[0], step_y[1])) > 50.0:
+            if (
+                float(np.hypot(step_x[0], step_x[1])) > _PROJECTED_PROBE_SEAM_JUMP_PX
+                or float(np.hypot(step_y[0], step_y[1])) > _PROJECTED_PROBE_SEAM_JUMP_PX
+            ):
                 continue
             vx = step_x / dx
             vy = step_y / dy
@@ -446,6 +686,114 @@ def _transform_orientation_sign(
     return 0.0
 
 
+def _vectorized_projected_orientation_signs(
+    vertices_list: list[np.ndarray],
+    transform: Any,
+) -> list[float]:
+    """Compute local projected display handedness (+1, -1, or 0) in one vectorized transform call."""
+    count = len(vertices_list)
+    if count == 0:
+        return []
+
+    affine_sign = _affine_transform_orientation_sign(transform)
+    if affine_sign != 0.0:
+        return [affine_sign] * count
+
+    probe_chunks: list[np.ndarray] = []
+    dx_chunks: list[np.ndarray] = []
+    dy_chunks: list[np.ndarray] = []
+    sample_ranges: list[tuple[int, int]] = []
+    sample_cursor = 0
+
+    for vertices in vertices_list:
+        if vertices.ndim != 2 or vertices.shape[0] == 0 or vertices.shape[1] < 2:
+            sample_ranges.append((sample_cursor, sample_cursor))
+            continue
+        pts2 = vertices[:, :2]
+        finite_mask = np.all(np.isfinite(pts2), axis=1)
+        if not bool(np.any(finite_mask)):
+            sample_ranges.append((sample_cursor, sample_cursor))
+            continue
+        fv = pts2[finite_mask]
+        span_x = float(np.max(fv[:, 0]) - np.min(fv[:, 0]))
+        span_y = float(np.max(fv[:, 1]) - np.min(fv[:, 1]))
+
+        n_finite = fv.shape[0]
+        sample_count = min(5, n_finite)
+        sample_indices = np.linspace(0, n_finite - 1, sample_count, dtype=int)
+        samples = fv[sample_indices]
+
+        base_x = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_x * _PROJECTED_PROBE_BASE_MAX)
+            if span_x > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
+        base_y = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_y * _PROJECTED_PROBE_BASE_MAX)
+            if span_y > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
+
+        p0 = samples[:, 0]
+        p1 = samples[:, 1]
+        dx = np.maximum(
+            np.maximum(base_x, np.abs(p0) * _PROJECTED_PROBE_REL_STEP),
+            _PROJECTED_PROBE_MIN_STEP,
+        )
+        eps_y = np.maximum(
+            np.maximum(base_y, np.abs(p1) * _PROJECTED_PROBE_REL_STEP),
+            _PROJECTED_PROBE_MIN_STEP,
+        )
+        dy = np.where(p1 > 80.0, -eps_y, eps_y)
+
+        probes = np.empty((sample_count, 3, 2), dtype=float)
+        probes[:, 0, 0] = p0
+        probes[:, 0, 1] = p1
+        probes[:, 1, 0] = p0 + dx
+        probes[:, 1, 1] = p1
+        probes[:, 2, 0] = p0
+        probes[:, 2, 1] = p1 + dy
+
+        probe_chunks.append(probes.reshape(sample_count * 3, 2))
+        dx_chunks.append(dx)
+        dy_chunks.append(dy)
+        sample_ranges.append((sample_cursor, sample_cursor + sample_count))
+        sample_cursor += sample_count
+
+    if sample_cursor == 0:
+        return [0.0] * count
+
+    all_probes = np.concatenate(probe_chunks, axis=0)
+    disp_all = _safe_transform_points(transform, all_probes)
+    if disp_all is None or disp_all.shape != (sample_cursor * 3, 2):
+        return [_transform_orientation_sign(v, transform, is_projected=True) for v in vertices_list]
+
+    disp_triples = disp_all.reshape(sample_cursor, 3, 2)
+    all_dx = np.concatenate(dx_chunks, axis=0)
+    all_dy = np.concatenate(dy_chunks, axis=0)
+
+    with np.errstate(invalid="ignore", over="ignore"):
+        valid = np.all(np.isfinite(disp_triples), axis=(1, 2))
+        step_x = disp_triples[:, 1, :] - disp_triples[:, 0, :]
+        step_y = disp_triples[:, 2, :] - disp_triples[:, 0, :]
+        # Reject probes that straddled a projection seam
+        valid &= (np.hypot(step_x[:, 0], step_x[:, 1]) <= _PROJECTED_PROBE_SEAM_JUMP_PX) & (
+            np.hypot(step_y[:, 0], step_y[:, 1]) <= _PROJECTED_PROBE_SEAM_JUMP_PX
+        )
+        vx = step_x / all_dx[:, None]
+        vy = step_y / all_dy[:, None]
+        det = vx[:, 0] * vy[:, 1] - vx[:, 1] * vy[:, 0]
+        valid &= np.isfinite(det) & (det != 0.0)
+
+    signs: list[float] = [0.0] * count
+    for idx, (start_s, end_s) in enumerate(sample_ranges):
+        for s in range(start_s, end_s):
+            if bool(valid[s]):
+                signs[idx] = 1.0 if float(det[s]) > 0.0 else -1.0
+                break
+    return signs
+
+
 def _prepare_projected_level_segments(
     segments: Iterable[Any],
     level: float,
@@ -476,18 +824,17 @@ def _prepare_projected_level_segments(
     if not raw_verts:
         return []
 
-    # Orient segments that are already closed in raw source coordinates.
+    # Step 1: Collect originally closed segments that need display handedness orientation.
+    closed_orient_targets: list[tuple[int, float]] = []
     if level != 0.0:
         for idx, (pts, is_closed) in enumerate(zip(raw_verts, raw_closed_flags)):
             if not is_closed:
                 continue
             raw_area = _signed_area(pts)
-            det_sign = _transform_orientation_sign(pts, transform)
-            if raw_area != 0.0 and det_sign != 0.0:
-                if ((raw_area * det_sign) < 0.0) != clockwise:
-                    raw_verts[idx] = pts[::-1]
+            if raw_area != 0.0:
+                closed_orient_targets.append((idx, raw_area))
 
-    # Identify open geographic-degree segments forming a closed loop across ±360°.
+    # Step 2: Identify open geographic-degree segments forming a closed loop across ±360°.
     open_geo: list[int] = []
     for idx, (pts, is_closed) in enumerate(zip(raw_verts, raw_closed_flags)):
         if is_closed:
@@ -500,21 +847,35 @@ def _prepare_projected_level_segments(
         if finite_y.size and float(np.min(finite_y)) >= -90.5 and float(np.max(finite_y)) <= 90.5:
             open_geo.append(idx)
 
+    cycle_orient_targets: list[tuple[list[int], float]] = []
     if len(open_geo) >= 2:
-        wrap_tol = 1e-4
+        wrap_tol = _PROJECTED_WRAP_TOL_DEG
+        lat_cell = wrap_tol * (1.0 + _CELL_PADDING_REL)
+        start_lat_buckets: dict[int, list[int]] = {}
+        for idx_b in open_geo:
+            by = math.floor(float(raw_verts[idx_b][0, 1]) / lat_cell)
+            start_lat_buckets.setdefault(by, []).append(idx_b)
+
         out_edges: dict[int, list[tuple[int, float]]] = {i: [] for i in open_geo}
         in_counts: dict[int, int] = {i: 0 for i in open_geo}
         for idx_a in open_geo:
             end_a = raw_verts[idx_a][-1]
-            for idx_b in open_geo:
-                start_b = raw_verts[idx_b][0]
-                if abs(float(start_b[1] - end_a[1])) > wrap_tol:
+            end_ax = float(end_a[0])
+            end_ay = float(end_a[1])
+            ay_bucket = math.floor(end_ay / lat_cell)
+            for bucket_key in (ay_bucket - 1, ay_bucket, ay_bucket + 1):
+                candidates = start_lat_buckets.get(bucket_key)
+                if not candidates:
                     continue
-                dx = float(start_b[0] - end_a[0])
-                if abs(abs(dx) - 360.0) <= wrap_tol:
-                    shift = -360.0 if dx > 0.0 else 360.0
-                    out_edges[idx_a].append((idx_b, shift))
-                    in_counts[idx_b] += 1
+                for idx_b in candidates:
+                    start_b = raw_verts[idx_b][0]
+                    if abs(float(start_b[1]) - end_ay) > wrap_tol:
+                        continue
+                    dx = float(start_b[0]) - end_ax
+                    if abs(abs(dx) - 360.0) <= wrap_tol:
+                        shift = -360.0 if dx > 0.0 else 360.0
+                        out_edges[idx_a].append((idx_b, shift))
+                        in_counts[idx_b] += 1
 
         next_edge: dict[int, tuple[int, float]] = {}
         for idx_a, edges in out_edges.items():
@@ -544,7 +905,7 @@ def _prepare_projected_level_segments(
             cycle = cycle[pos:]
             shifts = shifts[pos:]
             # Net longitude shift == 0 distinguishes closed local loops from 360° rings.
-            if len(cycle) < 2 or abs(sum(shifts)) > 1e-3:
+            if len(cycle) < 2 or abs(sum(shifts)) > _PROJECTED_WRAP_SHIFT_TOL_DEG:
                 continue
 
             for member in cycle:
@@ -560,26 +921,44 @@ def _prepare_projected_level_segments(
                     unwrapped_parts.append(shifted[1:])
                 unwrapped = np.vstack(unwrapped_parts)
                 raw_area = _signed_area(unwrapped)
-                det_sign = _transform_orientation_sign(raw_verts[cycle[0]], transform)
-                if raw_area != 0.0 and det_sign != 0.0:
-                    if ((raw_area * det_sign) < 0.0) != clockwise:
-                        for member in cycle:
-                            raw_verts[member] = raw_verts[member][::-1]
+                if raw_area != 0.0:
+                    cycle_orient_targets.append((cycle, raw_area))
 
-    # Step 3: Orient remaining open segments consistently with grid handedness
-    # and display handedness so boundary-clipped contours match closed loops.
+    # Step 3: Collect remaining open segments needing orientation.
+    open_orient_indices: list[int] = []
     if level != 0.0 and grid_orientation_sign != 0.0 and positive_clockwise is not None:
-        affine_sign = _affine_transform_orientation_sign(transform)
-        for idx, (pts, is_closed) in enumerate(zip(raw_verts, raw_closed_flags)):
-            if is_closed:
-                continue
-            det_sign = (
-                affine_sign
-                if affine_sign != 0.0
-                else _transform_orientation_sign(pts, transform, is_projected=True)
-            )
-            if det_sign != 0.0 and ((grid_orientation_sign * det_sign > 0.0) == positive_clockwise):
-                raw_verts[idx] = pts[::-1]
+        for idx, is_closed in enumerate(raw_closed_flags):
+            if not is_closed:
+                open_orient_indices.append(idx)
+
+    # Combine all projected orientation probes into a single vectorized transform call per level.
+    if level != 0.0 and (closed_orient_targets or cycle_orient_targets or open_orient_indices):
+        probe_vertices: list[np.ndarray] = [raw_verts[idx] for idx, _ in closed_orient_targets]
+        n_closed_targets = len(closed_orient_targets)
+        probe_vertices.extend(raw_verts[cycle[0]] for cycle, _ in cycle_orient_targets)
+        n_cycle_targets = len(cycle_orient_targets)
+        probe_vertices.extend(raw_verts[idx] for idx in open_orient_indices)
+
+        det_signs = _vectorized_projected_orientation_signs(probe_vertices, transform)
+
+        for target_pos, (idx, raw_area) in enumerate(closed_orient_targets):
+            det_sign = det_signs[target_pos]
+            if det_sign != 0.0 and ((raw_area * det_sign) < 0.0) != clockwise:
+                raw_verts[idx] = raw_verts[idx][::-1]
+
+        cycle_offset = n_closed_targets
+        for target_pos, (cycle, raw_area) in enumerate(cycle_orient_targets):
+            det_sign = det_signs[cycle_offset + target_pos]
+            if det_sign != 0.0 and ((raw_area * det_sign) < 0.0) != clockwise:
+                for member in cycle:
+                    raw_verts[member] = raw_verts[member][::-1]
+
+        if positive_clockwise is not None:
+            open_offset = n_closed_targets + n_cycle_targets
+            for target_pos, idx in enumerate(open_orient_indices):
+                det_sign = det_signs[open_offset + target_pos]
+                if det_sign != 0.0 and ((grid_orientation_sign * det_sign > 0.0) == positive_clockwise):
+                    raw_verts[idx] = raw_verts[idx][::-1]
 
     return list(zip(raw_verts, raw_closed_flags))
 
