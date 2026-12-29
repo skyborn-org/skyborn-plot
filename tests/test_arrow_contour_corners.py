@@ -11,7 +11,6 @@ import pytest
 from skybornplot._core.contour_arrows import (
     _INCOMING_TANGENT_PROBE_FRACTION,
     _build_arrow_segments_python,
-    _build_arrow_segments_swept_python,
     _build_arrow_triangles_python,
     _incoming_arrow_tangent,
     _segment_total_length,
@@ -24,6 +23,7 @@ from skybornplot._core.contour_arrows_core import (
 from skybornplot._plot_rs.contour_arrows import build_contour_arrows_batch
 from skybornplot.contour import arrow_contour, arrow_contour_clabel
 from skybornplot.contour_core import build_arrow_segments, build_swept_arrow_segments
+from tests._reference_oracles import _build_arrow_segments_swept_python
 
 _MRE_DIAMOND = np.array(
     [

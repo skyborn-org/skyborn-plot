@@ -15,6 +15,8 @@ from .._shared.coords import (
     _align_dataarray_fields,
     _filled_array_preserving_float32,
     _is_geographic_crs,
+    _is_xarray_dataarray,
+    _resolve_vector_dataarray_pair,
 )
 from .._shared.style import _resolve_curly_style_aliases
 from . import cartopy_vector as _cartopy_adapter
@@ -253,10 +255,10 @@ def _finalize_prepared_inputs(
 
 def _dispatch_plot_from_dataset(
     ds,
-    x: Hashable,
-    y: Hashable,
-    u: Hashable,
-    v: Hashable,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
     *,
     ax=None,
     style_aliases: dict[str, Any],
@@ -442,6 +444,26 @@ def _dispatch_plot_from_arrays(
     return target_fn(ax, x_arr, y_arr, u_arr, v_arr, **call_kwargs)
 
 
+_VECTOR_COMPANION_FIELD_KEYS = ("color", "c", "linewidth", "linewidths")
+
+
+def _dispatch_from_vector_dataarrays(
+    ax: Any,
+    u_da: Any,
+    v_da: Any,
+    call_kwargs: dict[str, Any],
+    *,
+    from_arrays_fn,
+):
+    """Resolve coordinates and companion fields from two DataArrays and invoke ``from_arrays_fn``."""
+    companions = {key: call_kwargs[key] for key in _VECTOR_COMPANION_FIELD_KEYS if key in call_kwargs}
+    x_coord, y_coord, u_aligned, v_aligned, aligned_companions = _resolve_vector_dataarray_pair(
+        u_da, v_da, companion_fields=companions
+    )
+    call_kwargs.update(aligned_companions)
+    return from_arrays_fn(ax, x_coord, y_coord, u_aligned, v_aligned, **call_kwargs)
+
+
 def _dispatch_grid_plot(
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
@@ -450,7 +472,7 @@ def _dispatch_grid_plot(
     from_arrays_fn,
     from_dataset_fn,
 ):
-    """Route `(ax, x, y, u, v)`, `(x, y, u, v, ax=...)`, and `(ds, ...)` call styles."""
+    """Route ``(ax, x, y, u, v)``, ``(ax, u_da, v_da)``, ``(u_da, v_da)``, and ``(ds, ...)`` call styles."""
     if not args:
         if "ds" in kwargs:
             call_kwargs = dict(kwargs)
@@ -462,18 +484,68 @@ def _dispatch_grid_plot(
             if ax is None:
                 ax = plt.gca()
             return from_arrays_fn(ax, **call_kwargs)
+        if "u" in kwargs and "v" in kwargs and "x" not in kwargs and "y" not in kwargs:
+            if not (_is_xarray_dataarray(kwargs["u"]) and _is_xarray_dataarray(kwargs["v"])):
+                raise TypeError(f"{api_name}() requires xarray.DataArray u and v when x and y are omitted")
+            call_kwargs = dict(kwargs)
+            ax = call_kwargs.pop("ax", None)
+            if ax is None:
+                ax = plt.gca()
+            u_da = call_kwargs.pop("u")
+            v_da = call_kwargs.pop("v")
+            return _dispatch_from_vector_dataarrays(
+                ax, u_da, v_da, call_kwargs, from_arrays_fn=from_arrays_fn
+            )
         raise TypeError(
-            f"{api_name}() expects either (ax, x, y, u, v, ...) or "
-            "(ds, x='...', y='...', u='...', v='...', ...)"
+            f"{api_name}() expects either (ax, x, y, u, v, ...), "
+            "(ax, u_da, v_da, ...), (u_da, v_da, ...), or "
+            "(ds, u='...', v='...', ...)"
         )
 
     first = args[0]
     if _looks_like_axes(first):
+        if (
+            len(args) == 3
+            and "u" not in kwargs
+            and "v" not in kwargs
+            and "x" not in kwargs
+            and "y" not in kwargs
+            and _is_xarray_dataarray(args[1])
+            and _is_xarray_dataarray(args[2])
+        ):
+            call_kwargs = dict(kwargs)
+            return _dispatch_from_vector_dataarrays(
+                first, args[1], args[2], call_kwargs, from_arrays_fn=from_arrays_fn
+            )
+        if (
+            len(args) == 1
+            and "u" in kwargs
+            and "v" in kwargs
+            and "x" not in kwargs
+            and "y" not in kwargs
+            and _is_xarray_dataarray(kwargs["u"])
+            and _is_xarray_dataarray(kwargs["v"])
+        ):
+            call_kwargs = dict(kwargs)
+            u_da = call_kwargs.pop("u")
+            v_da = call_kwargs.pop("v")
+            return _dispatch_from_vector_dataarrays(
+                first, u_da, v_da, call_kwargs, from_arrays_fn=from_arrays_fn
+            )
         return from_arrays_fn(*args, **kwargs)
 
     xr = sys.modules.get("xarray")
     if xr is not None and isinstance(first, xr.Dataset):
         return from_dataset_fn(*args, **kwargs)
+
+    if len(args) == 2 and _is_xarray_dataarray(args[0]) and _is_xarray_dataarray(args[1]):
+        call_kwargs = dict(kwargs)
+        ax = call_kwargs.pop("ax", None)
+        if ax is None:
+            ax = plt.gca()
+        return _dispatch_from_vector_dataarrays(
+            ax, args[0], args[1], call_kwargs, from_arrays_fn=from_arrays_fn
+        )
 
     if len(args) >= 4:
         ax = kwargs.pop("ax", None)
@@ -483,17 +555,17 @@ def _dispatch_grid_plot(
 
     raise TypeError(
         f"Unsupported arguments for {api_name}(). Expected either "
-        "(ax, x, y, u, v, ...), (x, y, u, v, ...), or "
-        "(ds, x='...', y='...', u='...', v='...', ...)."
+        "(ax, x, y, u, v, ...), (x, y, u, v, ...), (u_da, v_da, ...), "
+        "(ax, u_da, v_da, ...), or (ds, u='...', v='...', ...)."
     )
 
 
 def _curly_vector_from_dataset_impl(
     ds,
-    x: Hashable,
-    y: Hashable,
-    u: Hashable,
-    v: Hashable,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
     ax=None,
     density: Any = 1,
     linewidth: Any = None,

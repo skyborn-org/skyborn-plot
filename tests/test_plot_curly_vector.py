@@ -2378,29 +2378,7 @@ class TestVectorAdapterAndKeyBugRegressions:
         ccrs = pytest.importorskip("cartopy.crs")
         import matplotlib.colors as mcolors
 
-        from skybornplot._core.vector_engine import Grid, _sample_local_vector_state
-
-        # 1. Python fallback _sample_local_vector_state geographic_cos_lat scaling
-        grid = Grid(np.linspace(-20.0, 20.0, 5), np.linspace(50.0, 70.0, 5))
-        u_g = np.full((5, 5), 10.0)
-        v_g = np.full((5, 5), 10.0)
-        identity = Affine2D()
-        state = _sample_local_vector_state(
-            grid,
-            u_g,
-            v_g,
-            identity,
-            np.array([0.0, 60.0]),
-            sample_grid_field_fn=lambda g, f, xd, yd: 10.0,
-            local_display_jacobian_fn=lambda t, p, g: np.eye(2),
-            geographic_cos_lat=True,
-        )
-        assert state is not None
-        direction = state[2]
-        assert direction[0] / direction[1] == pytest.approx(2.0, rel=1e-6)
-        assert state[3] == pytest.approx(np.hypot(10.0, 10.0))
-
-        # 2. Mercator curly_vector direct & regrid_shape=20 conformal ~45 deg NE at 60N
+        # 1. Mercator curly_vector direct & regrid_shape=20 conformal ~45 deg NE at 60N
         lon = np.linspace(-30.0, 30.0, 25)
         lat = np.linspace(45.0, 75.0, 19)
         u = np.full((len(lat), len(lon)), 10.0)

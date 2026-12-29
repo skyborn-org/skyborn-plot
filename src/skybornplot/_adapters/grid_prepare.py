@@ -8,6 +8,7 @@ from .._shared.coords import (
     _coerce_matching_plot_field,
     _filled_scalar_field_array,
 )
+from .._shared.optional import SKYBORN_INSTALL_COMMAND, import_optional_dependency
 
 
 def _normalize_regrid_shape(regrid_shape):
@@ -140,12 +141,13 @@ def _build_curvilinear_target_grid(x, y, target_shape, *, unwrap: bool | None = 
 
 
 def _rcm2rgrid_fields(lat2d, lon2d, fields, lat1d, lon1d):
-    try:
-        from skyborn.interp import rcm2rgrid
-    except ImportError as err:
-        raise ImportError(
-            "Curvilinear vector support requires skyborn.interp.rcm2rgrid to be available."
-        ) from err
+    rcm2rgrid = import_optional_dependency(
+        "skyborn.interp",
+        attr="rcm2rgrid",
+        dependency="skyborn.interp.rcm2rgrid",
+        reason="Curvilinear vector support requires skyborn.interp.rcm2rgrid",
+        install_command=SKYBORN_INSTALL_COMMAND,
+    )
 
     field_stack = np.asarray(
         [np.asarray(field, dtype=float) for field in fields],

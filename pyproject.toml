@@ -64,7 +64,7 @@ module-name = "skybornplot._plot_rs"
 manifest-path = "rust/skybornplot-py/Cargo.toml"
 python-source = "src"
 strip = true
-exclude = ["legacy/**", "tools/**", "benchmarks/**", "rust/target/**", "target/**", "assets/**"]
+exclude = ["tools/**", "benchmarks/**", "rust/target/**", "target/**", "assets/**"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"

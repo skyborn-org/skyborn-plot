@@ -13,6 +13,10 @@ import matplotlib.pyplot as plt
 
 from ._core import scatter_engine as _scatter_engine
 from ._shared.axes import _is_cartopy_crs_like, _looks_like_axes
+from ._shared.coords import (
+    _is_xarray_dataarray,
+    _resolve_dataarray_2d_coords,
+)
 
 __all__ = ["scatter"]
 
@@ -56,6 +60,11 @@ def scatter(*args: Any, **kwargs: Any):
         ``scatter(x, y, ..., ax=ax)``
         ``scatter(x, y, ...)``
         ``scatter(x, y, s, c, ...)``
+    xarray DataArray mask-style
+        ``scatter(ax, where=mask_da, ...)``
+        ``scatter(ax, mask=mask_da, ...)``
+        ``scatter(where=mask_da, ...)``
+        ``scatter(ax, mask_da, ...)``
 
     Parameters
     ----------
@@ -165,7 +174,10 @@ def scatter(*args: Any, **kwargs: Any):
         The scatter collection returned by ``Axes.scatter``.
     """
 
-    if not args:
+    has_kw_dataarray_mask = _is_xarray_dataarray(kwargs.get("where")) or _is_xarray_dataarray(
+        kwargs.get("mask")
+    )
+    if not args and not has_kw_dataarray_mask:
         raise TypeError("scatter() expects at least x and y positional arguments")
 
     ax = kwargs.pop("ax", None)
@@ -179,15 +191,35 @@ def scatter(*args: Any, **kwargs: Any):
     if ax is None:
         ax = plt.gca()
 
-    if len(remaining_args) < 2:
-        raise TypeError("scatter() requires x and y arguments")
-    if len(remaining_args) > 4:
-        raise TypeError("scatter() received too many positional arguments")
+    if len(remaining_args) == 0 and has_kw_dataarray_mask:
+        where_val = kwargs.get("where")
+        mask_val = kwargs.get("mask")
+        if where_val is not None and mask_val is not None:
+            raise ValueError("Use only one of 'where' or 'mask'")
+        selector_key = "where" if where_val is not None else "mask"
+        selector_da = where_val if where_val is not None else mask_val
+        x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(selector_da, role=selector_key)
+        kwargs[selector_key] = aligned_mask
+        s = kwargs.pop("s", None)
+        c = kwargs.pop("c", None)
+    elif len(remaining_args) == 1 and _is_xarray_dataarray(remaining_args[0]):
+        if kwargs.get("where") is not None or kwargs.get("mask") is not None:
+            raise ValueError("Pass the selection mask either positionally or via 'where'/'mask', not both")
+        selector_da = remaining_args.pop(0)
+        x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(selector_da, role="mask")
+        kwargs["where"] = aligned_mask
+        s = kwargs.pop("s", None)
+        c = kwargs.pop("c", None)
+    else:
+        if len(remaining_args) < 2:
+            raise TypeError("scatter() requires x and y arguments")
+        if len(remaining_args) > 4:
+            raise TypeError("scatter() received too many positional arguments")
 
-    x = remaining_args.pop(0)
-    y = remaining_args.pop(0)
-    s = remaining_args.pop(0) if remaining_args else kwargs.pop("s", None)
-    c = remaining_args.pop(0) if remaining_args else kwargs.pop("c", None)
+        x = remaining_args.pop(0)
+        y = remaining_args.pop(0)
+        s = remaining_args.pop(0) if remaining_args else kwargs.pop("s", None)
+        c = remaining_args.pop(0) if remaining_args else kwargs.pop("c", None)
 
     transform = kwargs.pop("transform", None)
     if _is_cartopy_crs_like(transform):

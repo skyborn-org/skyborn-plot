@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from typing import Any
 
 import matplotlib.colors as mcolors
@@ -181,7 +182,7 @@ def _extract_priority_values(
     )
 
 
-def _as_1d_axis(values: Any) -> tuple[np.ndarray, str | None] | None:
+def _as_1d_axis(values: Any) -> tuple[np.ndarray, Hashable | None] | None:
     """Return a 1D numeric axis and optional DataArray dimension name."""
     data_array = _coord_helpers._maybe_squeezed_dataarray(values)
     if data_array is not None:

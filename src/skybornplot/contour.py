@@ -86,6 +86,50 @@ def _normalize_shadow_backend(value: Any, name: str) -> str:
     return aliases[backend]
 
 
+def _gaussian_blur_2d_fallback(
+    image: np.ndarray,
+    *,
+    sigma: float,
+    mode: str = "constant",
+    cval: float = 0.0,
+    truncate: float = 4.0,
+) -> np.ndarray:
+    """Separable 2D Gaussian blur fallback with constant padding and float32 output."""
+    arr = np.ascontiguousarray(image, dtype=np.float32)
+    sigma_f = float(sigma)
+    if arr.size == 0 or not np.isfinite(sigma_f) or sigma_f <= 0.0:
+        return arr.copy()
+
+    radius = int(truncate * sigma_f + 0.5)
+    if radius <= 0:
+        return arr.copy()
+
+    offsets = np.arange(-radius, radius + 1, dtype=np.float64)
+    kernel = np.exp(-0.5 * (offsets / sigma_f) ** 2)
+    kernel /= kernel.sum()
+    kernel32 = kernel.astype(np.float32)
+
+    pad_value = float(cval)
+    padded_x = np.pad(
+        arr,
+        ((0, 0), (radius, radius)),
+        mode="constant",
+        constant_values=pad_value,
+    )
+    windows_x = np.lib.stride_tricks.sliding_window_view(padded_x, window_shape=kernel32.size, axis=1)
+    blurred_x = np.ascontiguousarray(windows_x @ kernel32, dtype=np.float32)
+
+    padded_y = np.pad(
+        blurred_x.T,
+        ((0, 0), (radius, radius)),
+        mode="constant",
+        constant_values=pad_value,
+    )
+    windows_y = np.lib.stride_tricks.sliding_window_view(padded_y, window_shape=kernel32.size, axis=1)
+    blurred = np.ascontiguousarray((windows_y @ kernel32).T, dtype=np.float32)
+    return blurred
+
+
 def _blur_filter_factory(sigma_points: float, color: Any = None):
     if not np.isfinite(sigma_points) or sigma_points <= 0:
         return None
@@ -102,9 +146,12 @@ def _blur_filter_factory(sigma_points: float, color: Any = None):
     def _blur_filter(image, dpi):
         nonlocal gaussian_filter_fn
         if gaussian_filter_fn is None:
-            from scipy.ndimage import gaussian_filter
+            try:
+                from scipy.ndimage import gaussian_filter
 
-            gaussian_filter_fn = gaussian_filter
+                gaussian_filter_fn = gaussian_filter
+            except ImportError:
+                gaussian_filter_fn = _gaussian_blur_2d_fallback
 
         sigma_pixels = sigma_points * dpi / 72.0
         if not np.isfinite(sigma_pixels) or sigma_pixels <= 0.0 or image.size == 0:
