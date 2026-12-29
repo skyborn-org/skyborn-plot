@@ -1973,6 +1973,61 @@ class TestCurlyVectorPlotSet:
         # Test unscale_value (display to physical)
         assert quiver_set.unscale_value(5.0) == 10.0
 
+    def test_curly_vector_plot_set_init_does_not_call_set_cmap_and_handles_none_lines(
+        self, mock_collections
+    ):
+        """Initialization does not mutate mock lines and handles lines=None fallbacks."""
+        lines, arrows = mock_collections
+        quiver_set = CurlyVectorPlotSet(
+            lines=lines,
+            arrows=arrows,
+            resolution=0.5,
+            magnitude=np.array([[1, 2]]),
+            zorder=1,
+            transform=None,
+            axes=None,
+            linewidth=1.0,
+            color="blue",
+            cmap=None,
+            arrowsize=1.0,
+            arrowstyle="-|>",
+            start_points=None,
+            integration_direction="forward",
+            grains=15,
+            broken_streamlines=True,
+        )
+        lines.set_cmap.assert_not_called()
+        assert quiver_set._mappable is lines
+
+        none_set = CurlyVectorPlotSet(
+            lines=None,
+            arrows=(),
+            resolution=0.5,
+            magnitude=np.array([[1, 2]]),
+            zorder=1,
+            transform=None,
+            axes=None,
+            linewidth=1.0,
+            color="blue",
+            cmap="viridis",
+            arrowsize=1.0,
+            arrowstyle="-|>",
+            start_points=None,
+            integration_direction="forward",
+            grains=15,
+            broken_streamlines=True,
+        )
+        assert none_set.cmap == "viridis"
+        assert none_set.get_cmap() == "viridis"
+        assert none_set.norm is None
+        assert none_set.get_norm() is None
+        assert none_set.colorbar is None
+        none_set.set_cmap("plasma")
+        assert none_set.cmap == "plasma"
+        norm = mcolors.Normalize(vmin=0.0, vmax=5.0)
+        none_set.set_norm(norm)
+        assert none_set.norm is norm
+
 
 class TestGrid:
     """Test the Grid class."""
@@ -2486,6 +2541,129 @@ class TestVectorBugAndPerfRegressions:
             cv.lines.update_scalarmappable()
             after_colors = np.asarray(cv.lines.get_colors())
             assert not np.allclose(before_colors, after_colors)
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
+    def test_curly_vector_plot_set_direct_colorbar_and_scalarmappable_forwarding(
+        self, arrowstyle
+    ):
+        """fig.colorbar(cv, ax=ax) and ScalarMappable methods work directly on CurlyVectorPlotSet."""
+        from skybornplot._split_axes import _extract_mappable_target
+
+        fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 10.0, 10)
+            y = np.linspace(0.0, 8.0, 8)
+            u = np.linspace(2.0, 18.0, 80).reshape(8, 10)
+            v = np.full_like(u, 1.0)
+            speed = np.hypot(u, v)
+
+            cv = curly_vector(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                color=speed,
+                cmap="plasma",
+                vmin=0.0,
+                vmax=20.0,
+                arrowstyle=arrowstyle,
+                alpha=0.7,
+            )
+
+            assert _extract_mappable_target(cv, require_array=True) == (cv, cv.lines)
+            cb = fig.colorbar(cv, ax=ax)
+            assert cv.colorbar is cb
+            assert cv.lines.colorbar is cb
+            assert cv.callbacks is cv.lines.callbacks
+            assert cv.callbacksSM is cv.lines.callbacks
+            assert cb.cmap.name == "plasma"
+            assert cv.cmap.name == "plasma"
+            assert cv.get_cmap().name == "plasma"
+            assert cv.get_clim() == pytest.approx((0.0, 20.0))
+            assert cv.norm is cv.lines.norm
+            assert cv.get_norm() is cv.lines.norm
+            arr = cv.get_array()
+            assert arr is not None
+            np.testing.assert_array_equal(arr, cv.lines.get_array())
+            np.testing.assert_allclose(cv.to_rgba(10.0), cv.lines.to_rgba(10.0))
+
+            filled_heads = next(
+                (a for a in cv.arrows if isinstance(a, PolyCollection)), None
+            )
+            before_head_fc = (
+                np.asarray(filled_heads.get_facecolor()).copy()
+                if filled_heads is not None
+                else None
+            )
+
+            cv.set_clim(5.0, 15.0)
+            assert cv.get_clim() == pytest.approx((5.0, 15.0))
+            assert cv.lines.get_clim() == pytest.approx((5.0, 15.0))
+            assert cb.mappable.get_clim() == pytest.approx((5.0, 15.0))
+            if filled_heads is not None:
+                head_alpha = filled_heads.get_alpha()
+                after_clim_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                assert not np.allclose(before_head_fc, after_clim_fc)
+                expected_clim_fc = cv.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=head_alpha,
+                )
+                np.testing.assert_allclose(after_clim_fc, expected_clim_fc)
+
+            cv.set_cmap("viridis")
+            assert cv.cmap.name == "viridis"
+            assert cv.lines.get_cmap().name == "viridis"
+            if filled_heads is not None:
+                after_cmap_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                expected_cmap_fc = cv.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=head_alpha,
+                )
+                np.testing.assert_allclose(after_cmap_fc, expected_cmap_fc)
+
+            new_norm = mcolors.Normalize(vmin=2.0, vmax=12.0)
+            cv.set_norm(new_norm)
+            assert cv.norm is new_norm
+            assert cv.lines.norm is new_norm
+            assert cv.get_clim() == pytest.approx((2.0, 12.0))
+            if filled_heads is not None:
+                after_norm_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                expected_norm_fc = cv.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=head_alpha,
+                )
+                np.testing.assert_allclose(after_norm_fc, expected_norm_fc)
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_uniform_color_colorbar_and_extract_mappable_behavior(self):
+        """Uniform-color CurlyVectorPlotSet has no array and matches cv.lines colorbar behavior."""
+        from skybornplot._split_axes import _extract_mappable_target
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 10.0, 8)
+            y = np.linspace(0.0, 8.0, 6)
+            u = np.ones((6, 8), dtype=float) * 4.0
+            v = np.ones((6, 8), dtype=float) * 1.0
+
+            cv1 = curly_vector(ax1, x, y, u, v, color="navy", arrowstyle="-|>")
+            cv2 = curly_vector(ax2, x, y, u, v, color="navy", arrowstyle="-|>")
+            assert cv1.get_array() is None
+            assert _extract_mappable_target(cv1, require_array=True) is None
+            try:
+                cb_lines = fig.colorbar(cv1.lines, ax=ax1)
+            except TypeError as exc:
+                with pytest.raises(TypeError, match="set_array"):
+                    fig.colorbar(cv2, ax=ax2)
+                assert "set_array" in str(exc)
+            else:
+                cb_result = fig.colorbar(cv2, ax=ax2)
+                assert cb_result.cmap.name == cb_lines.cmap.name
+                assert cb_result.mappable.get_clim() == cb_lines.mappable.get_clim()
         finally:
             plt.close(fig)
 
