@@ -7,12 +7,19 @@ use std::cmp::Ordering;
 
 use rayon::prelude::*;
 
+use crate::common::spatial_hash::{point_cell_key, DynamicOverflowBuckets};
+
 const PARALLEL_CONTOUR_BATCH_SEGS: usize = 16;
 const PARALLEL_CONTOUR_BATCH_VERTS: usize = 2048;
 const CONTOUR_BATCH_CHUNK_SIZE: usize = 16;
 const STRAIGHTNESS_TURN_WEIGHT: f64 = 0.65;
 const TIP_LOOKAHEAD_FRACTION: f64 = 0.25;
 pub(crate) const INCOMING_TANGENT_PROBE_FRACTION: f64 = 0.25;
+const CLOSED_PATH_ATOL: f64 = 1e-8;
+const CLOSED_PATH_RTOL: f64 = 1e-5;
+const ENDPOINT_TANGENT_MIN_NORM: f64 = 1e-9;
+const CELL_PADDING_REL: f64 = 1e-9;
+const CYCLIC_STITCH_MIN_TANGENT_DOT: f64 = 0.5;
 
 /// Overflow- and underflow-guarded fast 2D Euclidean norm matching `sqrt(x * x + y * y)`.
 #[inline(always)]
@@ -786,8 +793,8 @@ pub struct ContourArrowBatchResult {
 
 #[inline]
 fn allclose_2d(a: [f64; 2], b: [f64; 2]) -> bool {
-    (a[0] - b[0]).abs() <= 1e-8 + 1e-5 * b[0].abs()
-        && (a[1] - b[1]).abs() <= 1e-8 + 1e-5 * b[1].abs()
+    (a[0] - b[0]).abs() <= CLOSED_PATH_ATOL + CLOSED_PATH_RTOL * b[0].abs()
+        && (a[1] - b[1]).abs() <= CLOSED_PATH_ATOL + CLOSED_PATH_RTOL * b[1].abs()
 }
 
 #[derive(Default)]
@@ -1309,11 +1316,7 @@ fn is_closed_display_path(pts: &[f64]) -> bool {
     if n < 3 {
         return false;
     }
-    let x0 = pts[0];
-    let y0 = pts[1];
-    let x1 = pts[(n - 1) * 2];
-    let y1 = pts[(n - 1) * 2 + 1];
-    (x0 - x1).abs() <= 1e-8 + 1e-5 * x1.abs() && (y0 - y1).abs() <= 1e-8 + 1e-5 * y1.abs()
+    allclose_2d([pts[0], pts[1]], [pts[(n - 1) * 2], pts[(n - 1) * 2 + 1]])
 }
 
 #[inline]
@@ -1373,7 +1376,7 @@ fn unit_endpoint_tangent(pts: &[f64], at_end: bool) -> Option<[f64; 2]> {
             let dx = p1x - pts[idx * 2];
             let dy = p1y - pts[idx * 2 + 1];
             let norm = hypot2(dx, dy);
-            if norm.is_finite() && norm > 1e-9 {
+            if norm.is_finite() && norm > ENDPOINT_TANGENT_MIN_NORM {
                 let inv = 1.0 / norm;
                 return Some([dx * inv, dy * inv]);
             }
@@ -1385,7 +1388,7 @@ fn unit_endpoint_tangent(pts: &[f64], at_end: bool) -> Option<[f64; 2]> {
             let dx = pts[idx * 2] - p0x;
             let dy = pts[idx * 2 + 1] - p0y;
             let norm = hypot2(dx, dy);
-            if norm.is_finite() && norm > 1e-9 {
+            if norm.is_finite() && norm > ENDPOINT_TANGENT_MIN_NORM {
                 let inv = 1.0 / norm;
                 return Some([dx * inv, dy * inv]);
             }
@@ -1401,55 +1404,29 @@ struct StitchedSubpathItem {
 }
 
 #[inline]
-fn spatial_cell_key(x: f64, y: f64, cell_size: f64) -> Option<(i64, i64)> {
-    if !x.is_finite() || !y.is_finite() || !cell_size.is_finite() || cell_size <= 0.0 {
-        return None;
-    }
-    let fx = (x / cell_size).floor();
-    let fy = (y / cell_size).floor();
-    const CELL_COORD_LIMIT: f64 = 4_503_599_627_370_496.0; // 2^52
-    if fx.abs() > CELL_COORD_LIMIT || fy.abs() > CELL_COORD_LIMIT {
-        return None;
-    }
-    Some((fx as i64, fy as i64))
+fn tangents_align_smoothly(pts_a: &[f64], pts_b: &[f64]) -> bool {
+    let Some(t_end) = unit_endpoint_tangent(pts_a, true) else {
+        return false;
+    };
+    let Some(t_start) = unit_endpoint_tangent(pts_b, false) else {
+        return false;
+    };
+    t_end[0] * t_start[0] + t_end[1] * t_start[1] > CYCLIC_STITCH_MIN_TANGENT_DOT
 }
 
 #[inline]
-fn remove_from_spatial_grid(
-    grid: &mut std::collections::HashMap<(i64, i64), Vec<usize>>,
-    cell: (i64, i64),
-    slot: usize,
+fn merge_stitched_subpath(
+    dst: &mut StitchedSubpathItem,
+    src_pts: &[f64],
+    src_raw_closed: bool,
+    src_orient: i8,
 ) {
-    if let Some(bucket) = grid.get_mut(&cell) {
-        if let Some(pos) = bucket.iter().position(|&id| id == slot) {
-            bucket.swap_remove(pos);
-        }
-        if bucket.is_empty() {
-            grid.remove(&cell);
-        }
+    if src_pts.len() > 2 {
+        dst.pts.extend_from_slice(&src_pts[2..]);
     }
-}
-
-#[inline]
-fn enqueue_grid_neighbors(
-    grid: &std::collections::HashMap<(i64, i64), Vec<usize>>,
-    center: (i64, i64),
-    active: &[bool],
-    is_open: &[bool],
-    in_queue: &mut [bool],
-    queue: &mut std::collections::VecDeque<usize>,
-) {
-    for dx in -1..=1 {
-        for dy in -1..=1 {
-            if let Some(bucket) = grid.get(&(center.0 + dx, center.1 + dy)) {
-                for &slot in bucket {
-                    if active[slot] && is_open[slot] && !in_queue[slot] {
-                        in_queue[slot] = true;
-                        queue.push_back(slot);
-                    }
-                }
-            }
-        }
+    dst.raw_closed = dst.raw_closed || src_raw_closed;
+    if dst.orient_mode == 0 {
+        dst.orient_mode = src_orient;
     }
 }
 
@@ -1458,20 +1435,25 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
     if n < 2 {
         return;
     }
+    let has_two_open = items
+        .iter()
+        .filter(|it| it.pts.len() >= 4 && !is_closed_display_path(&it.pts))
+        .take(2)
+        .count()
+        == 2;
+    if !has_two_open {
+        return;
+    }
     let cell_size = if tol_px > 0.0 && tol_px.is_finite() {
-        tol_px * (1.0 + 1e-9)
+        tol_px * (1.0 + CELL_PADDING_REL)
     } else {
         1.0
     };
 
     let mut active = vec![true; n];
     let mut is_open = vec![false; n];
-    let mut start_cells: Vec<Option<(i64, i64)>> = vec![None; n];
-    let mut end_cells: Vec<Option<(i64, i64)>> = vec![None; n];
-    let mut start_grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
-        std::collections::HashMap::with_capacity(n);
-    let mut end_grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
-        std::collections::HashMap::with_capacity(n);
+    let mut start_grid = DynamicOverflowBuckets::new(n);
+    let mut end_grid = DynamicOverflowBuckets::new(n);
     let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(n);
     let mut in_queue = vec![false; n];
 
@@ -1480,10 +1462,10 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
         if item.pts.len() < 4 || is_closed_display_path(&item.pts) {
             continue;
         }
-        let Some(sc) = spatial_cell_key(item.pts[0], item.pts[1], cell_size) else {
+        let Some((scx, scy)) = point_cell_key(item.pts[0], item.pts[1], cell_size) else {
             continue;
         };
-        let Some(ec) = spatial_cell_key(
+        let Some((ecx, ecy)) = point_cell_key(
             item.pts[item.pts.len() - 2],
             item.pts[item.pts.len() - 1],
             cell_size,
@@ -1491,10 +1473,8 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
             continue;
         };
         is_open[idx] = true;
-        start_cells[idx] = Some(sc);
-        end_cells[idx] = Some(ec);
-        start_grid.entry(sc).or_default().push(idx);
-        end_grid.entry(ec).or_default().push(idx);
+        start_grid.insert(idx, scx, scy);
+        end_grid.insert(idx, ecx, ecy);
         queue.push_back(idx);
         in_queue[idx] = true;
         open_count += 1;
@@ -1507,7 +1487,7 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
     while let Some(idx_a) = queue.pop_front() {
         in_queue[idx_a] = false;
         while active[idx_a] && is_open[idx_a] {
-            let Some((cx, cy)) = end_cells[idx_a] else {
+            let Some((cx, cy)) = end_grid.cell_of(idx_a) else {
                 break;
             };
             let pts_a = &items[idx_a].pts;
@@ -1516,26 +1496,20 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
 
             let mut match_b: Option<usize> = None;
             let mut start_matches = 0usize;
-            'start_search: for dx in -1..=1 {
-                for dy in -1..=1 {
-                    if let Some(bucket) = start_grid.get(&(cx + dx, cy + dy)) {
-                        for &idx_b in bucket {
-                            if idx_b == idx_a {
-                                continue;
-                            }
-                            let pts_b = &items[idx_b].pts;
-                            let dist = hypot2(pts_b[0] - end_ax, pts_b[1] - end_ay);
-                            if dist <= tol_px {
-                                start_matches += 1;
-                                match_b = Some(idx_b);
-                                if start_matches > 1 {
-                                    break 'start_search;
-                                }
-                            }
-                        }
+            start_grid.visit_neighbors(cx, cy, |idx_b| {
+                if idx_b == idx_a {
+                    return true;
+                }
+                let pts_b = &items[idx_b].pts;
+                if hypot2(pts_b[0] - end_ax, pts_b[1] - end_ay) <= tol_px {
+                    start_matches += 1;
+                    match_b = Some(idx_b);
+                    if start_matches > 1 {
+                        return false;
                     }
                 }
-            }
+                true
+            });
             if start_matches != 1 {
                 break;
             }
@@ -1544,140 +1518,88 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
             };
 
             let mut end_matches = 0usize;
-            'end_search: for dx in -1..=1 {
-                for dy in -1..=1 {
-                    if let Some(bucket) = end_grid.get(&(cx + dx, cy + dy)) {
-                        for &idx_other in bucket {
-                            let pts_o = &items[idx_other].pts;
-                            let dist = hypot2(
-                                pts_o[pts_o.len() - 2] - end_ax,
-                                pts_o[pts_o.len() - 1] - end_ay,
-                            );
-                            if dist <= tol_px {
-                                end_matches += 1;
-                                if end_matches > 1 {
-                                    break 'end_search;
-                                }
-                            }
-                        }
+            end_grid.visit_neighbors(cx, cy, |idx_other| {
+                let pts_o = &items[idx_other].pts;
+                if hypot2(
+                    pts_o[pts_o.len() - 2] - end_ax,
+                    pts_o[pts_o.len() - 1] - end_ay,
+                ) <= tol_px
+                {
+                    end_matches += 1;
+                    if end_matches > 1 {
+                        return false;
                     }
                 }
-            }
+                true
+            });
             if end_matches != 1 {
                 break;
             }
 
-            let Some(t_end) = unit_endpoint_tangent(&items[idx_a].pts, true) else {
-                break;
-            };
-            let Some(t_start) = unit_endpoint_tangent(&items[idx_b].pts, false) else {
-                break;
-            };
-            if t_end[0] * t_start[0] + t_end[1] * t_start[1] <= 0.5 {
+            if !tangents_align_smoothly(&items[idx_a].pts, &items[idx_b].pts) {
                 break;
             }
 
+            let old_start_b_cell = start_grid.remove(idx_b);
+            let old_end_b_cell = end_grid.remove(idx_b);
             let old_end_a_cell = (cx, cy);
-            let old_start_b_cell = start_cells[idx_b];
-            let old_end_b_cell = end_cells[idx_b];
-
-            if let Some(sc_b) = old_start_b_cell {
-                remove_from_spatial_grid(&mut start_grid, sc_b, idx_b);
-            }
-            if let Some(ec_b) = old_end_b_cell {
-                remove_from_spatial_grid(&mut end_grid, ec_b, idx_b);
-            }
-            remove_from_spatial_grid(&mut end_grid, old_end_a_cell, idx_a);
+            let _ = end_grid.remove(idx_a);
 
             let b_pts = std::mem::take(&mut items[idx_b].pts);
             let b_raw_closed = items[idx_b].raw_closed;
             let b_orient = items[idx_b].orient_mode;
-            if b_pts.len() > 2 {
-                items[idx_a].pts.extend_from_slice(&b_pts[2..]);
-            }
-            items[idx_a].raw_closed = items[idx_a].raw_closed || b_raw_closed;
-            if items[idx_a].orient_mode == 0 {
-                items[idx_a].orient_mode = b_orient;
-            }
+            merge_stitched_subpath(&mut items[idx_a], &b_pts, b_raw_closed, b_orient);
             active[idx_b] = false;
             is_open[idx_b] = false;
-            start_cells[idx_b] = None;
-            end_cells[idx_b] = None;
 
-            if let Some(sc_b) = old_start_b_cell {
-                enqueue_grid_neighbors(
-                    &end_grid,
-                    sc_b,
-                    &active,
-                    &is_open,
-                    &mut in_queue,
-                    &mut queue,
-                );
-            }
-            enqueue_grid_neighbors(
-                &end_grid,
-                old_end_a_cell,
-                &active,
-                &is_open,
-                &mut in_queue,
-                &mut queue,
-            );
-
-            if is_closed_display_path(&items[idx_a].pts) {
+            let closed_now = is_closed_display_path(&items[idx_a].pts);
+            let closed_start_a_cell = if closed_now {
                 is_open[idx_a] = false;
-                if let Some(sc_a) = start_cells[idx_a].take() {
-                    remove_from_spatial_grid(&mut start_grid, sc_a, idx_a);
-                    enqueue_grid_neighbors(
-                        &end_grid,
-                        sc_a,
-                        &active,
-                        &is_open,
-                        &mut in_queue,
-                        &mut queue,
-                    );
-                }
-                end_cells[idx_a] = None;
-                if let Some(ec_b) = old_end_b_cell {
-                    enqueue_grid_neighbors(
-                        &end_grid,
-                        ec_b,
-                        &active,
-                        &is_open,
-                        &mut in_queue,
-                        &mut queue,
-                    );
-                }
+                start_grid.remove(idx_a)
+            } else {
+                None
+            };
+
+            let wake_cells = [
+                old_start_b_cell,
+                Some(old_end_a_cell),
+                closed_start_a_cell,
+                if closed_now { old_end_b_cell } else { None },
+            ];
+            for (wx, wy) in wake_cells.into_iter().flatten() {
+                end_grid.visit_neighbors(wx, wy, |slot| {
+                    if active[slot] && is_open[slot] && !in_queue[slot] {
+                        in_queue[slot] = true;
+                        queue.push_back(slot);
+                    }
+                    true
+                });
+            }
+
+            if closed_now {
                 break;
             }
 
-            let new_end_cell = spatial_cell_key(
+            if let Some((ecx, ecy)) = point_cell_key(
                 items[idx_a].pts[items[idx_a].pts.len() - 2],
                 items[idx_a].pts[items[idx_a].pts.len() - 1],
                 cell_size,
-            );
-            end_cells[idx_a] = new_end_cell;
-            if let Some(ec) = new_end_cell {
-                end_grid.entry(ec).or_default().push(idx_a);
+            ) {
+                end_grid.insert(idx_a, ecx, ecy);
             } else {
                 is_open[idx_a] = false;
-                if let Some(sc_a) = start_cells[idx_a].take() {
-                    remove_from_spatial_grid(&mut start_grid, sc_a, idx_a);
-                }
+                let _ = start_grid.remove(idx_a);
                 break;
             }
         }
     }
 
-    let mut write = 0usize;
-    for read in 0..n {
-        if active[read] {
-            if write != read {
-                items.swap(write, read);
-            }
-            write += 1;
-        }
-    }
-    items.truncate(write);
+    let mut idx = 0usize;
+    items.retain(|_| {
+        let keep = active[idx];
+        idx += 1;
+        keep
+    });
 }
 
 /// Split non-finite display polygons, stitch per-segment contiguous sub-paths, reunite
@@ -2662,86 +2584,43 @@ mod tests {
         items: &mut Vec<StitchedSubpathItem>,
         tol_px: f64,
     ) {
-        if items.len() < 2 {
-            return;
-        }
-        let mut open_indices: Vec<usize> = Vec::with_capacity(items.len());
-        let mut merged = true;
-        while merged && items.len() >= 2 {
-            merged = false;
-            open_indices.clear();
-            for (idx, item) in items.iter().enumerate() {
-                if !is_closed_display_path(&item.pts) {
-                    open_indices.push(idx);
+        loop {
+            let open: Vec<usize> = (0..items.len())
+                .filter(|&i| items[i].pts.len() >= 4 && !is_closed_display_path(&items[i].pts))
+                .collect();
+            let Some((idx_a, idx_b)) = open.iter().copied().find_map(|idx_a| {
+                let pa = &items[idx_a].pts;
+                let (ax, ay) = (pa[pa.len() - 2], pa[pa.len() - 1]);
+                let mut start_matches = open.iter().copied().filter(|&idx_b| {
+                    idx_b != idx_a
+                        && hypot2(items[idx_b].pts[0] - ax, items[idx_b].pts[1] - ay) <= tol_px
+                });
+                let idx_b = start_matches.next()?;
+                if start_matches.next().is_some() {
+                    return None;
                 }
-            }
-            if open_indices.len() < 2 {
+                let end_matches = open
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        let po = &items[i].pts;
+                        hypot2(po[po.len() - 2] - ax, po[po.len() - 1] - ay) <= tol_px
+                    })
+                    .take(2)
+                    .count();
+                (end_matches == 1 && tangents_align_smoothly(&items[idx_a].pts, &items[idx_b].pts))
+                    .then_some((idx_a, idx_b))
+            }) else {
                 break;
-            }
-            for (pos_a, &idx_a) in open_indices.iter().enumerate() {
-                let pts_a = &items[idx_a].pts;
-                let end_ax = pts_a[pts_a.len() - 2];
-                let end_ay = pts_a[pts_a.len() - 1];
-                let mut match_pos_b: Option<usize> = None;
-                let mut start_matches = 0usize;
-                for (pos_b, &idx_b) in open_indices.iter().enumerate() {
-                    if pos_b == pos_a {
-                        continue;
-                    }
-                    let pts_b = &items[idx_b].pts;
-                    if hypot2(pts_b[0] - end_ax, pts_b[1] - end_ay) <= tol_px {
-                        start_matches += 1;
-                        match_pos_b = Some(pos_b);
-                        if start_matches > 1 {
-                            break;
-                        }
-                    }
-                }
-                if start_matches != 1 {
-                    continue;
-                }
-                let Some(matched_pos_b) = match_pos_b else {
-                    continue;
-                };
-                let idx_b = open_indices[matched_pos_b];
-                let mut end_matches = 0usize;
-                for &idx_other in &open_indices {
-                    let pts_o = &items[idx_other].pts;
-                    if hypot2(
-                        pts_o[pts_o.len() - 2] - end_ax,
-                        pts_o[pts_o.len() - 1] - end_ay,
-                    ) <= tol_px
-                    {
-                        end_matches += 1;
-                        if end_matches > 1 {
-                            break;
-                        }
-                    }
-                }
-                if end_matches != 1 {
-                    continue;
-                }
-                let Some(t_end) = unit_endpoint_tangent(&items[idx_a].pts, true) else {
-                    continue;
-                };
-                let Some(t_start) = unit_endpoint_tangent(&items[idx_b].pts, false) else {
-                    continue;
-                };
-                if t_end[0] * t_start[0] + t_end[1] * t_start[1] <= 0.5 {
-                    continue;
-                }
-                let item_b = items.remove(idx_b);
-                let target_a = if idx_b < idx_a { idx_a - 1 } else { idx_a };
-                if item_b.pts.len() > 2 {
-                    items[target_a].pts.extend_from_slice(&item_b.pts[2..]);
-                }
-                items[target_a].raw_closed = items[target_a].raw_closed || item_b.raw_closed;
-                if items[target_a].orient_mode == 0 {
-                    items[target_a].orient_mode = item_b.orient_mode;
-                }
-                merged = true;
-                break;
-            }
+            };
+            let item_b = items.remove(idx_b);
+            let target_a = if idx_b < idx_a { idx_a - 1 } else { idx_a };
+            merge_stitched_subpath(
+                &mut items[target_a],
+                &item_b.pts,
+                item_b.raw_closed,
+                item_b.orient_mode,
+            );
         }
     }
 
@@ -2823,6 +2702,27 @@ mod tests {
             orient_mode: -1,
         });
 
+        // 6. Extreme synthetic coordinates exceeding 2^52 and i64::MAX cell bounds.
+        for &(base, step) in &[(1e16_f64, 1e12_f64), (1e25_f64, 1e21_f64)] {
+            items.push(StitchedSubpathItem {
+                pts: vec![base, 0.0, base + step, 0.0, base + 2.0 * step, 0.0],
+                raw_closed: false,
+                orient_mode: 0,
+            });
+            items.push(StitchedSubpathItem {
+                pts: vec![
+                    base + 2.0 * step,
+                    0.0,
+                    base + 3.0 * step,
+                    0.0,
+                    base + 4.0 * step,
+                    0.0,
+                ],
+                raw_closed: false,
+                orient_mode: 0,
+            });
+        }
+
         let mut oracle: Vec<StitchedSubpathItem> = items
             .iter()
             .map(|it| StitchedSubpathItem {
@@ -2836,8 +2736,8 @@ mod tests {
         stitch_group_cyclic_subpaths_bruteforce_oracle(&mut oracle, 1e-2);
 
         assert_eq!(items.len(), oracle.len());
-        // 40 chains + 20 closed loops + 3 pinch + 2 saddle + 1 pre-closed = 66
-        assert_eq!(items.len(), 66);
+        // 40 chains + 20 closed loops + 3 pinch + 2 saddle + 1 pre-closed + 2 extreme chains = 68
+        assert_eq!(items.len(), 68);
         for (got, exp) in items.iter().zip(oracle.iter()) {
             assert_eq!(got.raw_closed, exp.raw_closed);
             assert_eq!(got.orient_mode, exp.orient_mode);

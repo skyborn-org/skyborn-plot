@@ -43,6 +43,22 @@ _native_select_contour_label_anchors_batch = getattr(
 
 _PROJECTED_SUBPATH_STITCH_TOL_PX = 1e-2
 _MIN_PROJECTED_SUBPATH_LENGTH_PX = 0.5
+_CLOSED_PATH_ATOL = 1e-8
+_CLOSED_PATH_RTOL = 1e-5
+_ENDPOINT_TANGENT_MIN_NORM = 1e-9
+_CELL_PADDING_REL = 1e-9
+_CYCLIC_STITCH_MIN_TANGENT_DOT = 0.5
+_PROJECTED_WRAP_TOL_DEG = 1e-4
+_PROJECTED_WRAP_SHIFT_TOL_DEG = 1e-3
+_PROJECTED_PROBE_BASE_MAX = 1e-3
+_PROJECTED_PROBE_DEFAULT_STEP = 1e-4
+_PROJECTED_PROBE_REL_STEP = 1e-6
+_PROJECTED_PROBE_MIN_STEP = 1e-9
+_PROJECTED_PROBE_SEAM_JUMP_PX = 50.0
+_SPATIAL_CELL_MIN_F64 = -9223372036854774784.0
+_SPATIAL_CELL_MAX_F64 = 9223372036854774784.0
+_SPATIAL_CELL_MIN_I64 = -(1 << 63) + 2
+_SPATIAL_CELL_MAX_I64 = (1 << 63) - 3
 _LABEL_CANDIDATE_UNIT = np.linspace(0.0, 1.0, 200)
 _MONOTONIC_AXES_SCALES = frozenset({"linear", "log", "symlog", "logit", "asinh"})
 _INCOMING_TANGENT_PROBE_FRACTION = 0.25
@@ -138,9 +154,13 @@ def _signed_area(vertices: np.ndarray) -> float:
 def _is_closed_path(vertices: np.ndarray) -> bool:
     if len(vertices) < 3:
         return False
-    x0, y0 = float(vertices[0, 0]), float(vertices[0, 1])
-    x1, y1 = float(vertices[-1, 0]), float(vertices[-1, 1])
-    return abs(x0 - x1) <= 1e-8 + 1e-5 * abs(x1) and abs(y0 - y1) <= 1e-8 + 1e-5 * abs(y1)
+    return _is_closed_endpoints(
+        float(vertices[0, 0]),
+        float(vertices[0, 1]),
+        float(vertices[-1, 0]),
+        float(vertices[-1, 1]),
+        len(vertices),
+    )
 
 
 def _uses_projected_paths(transform: Any, ax: Any) -> bool:
@@ -216,33 +236,30 @@ def _stitch_contiguous_display_subpaths(
 
 def _unit_endpoint_tangent(vertices: np.ndarray, *, at_end: bool) -> np.ndarray | None:
     """Return unit forward tangent at either the start or end of ``vertices``."""
-    nverts = vertices.shape[0]
-    if nverts < 2:
+    if vertices.shape[0] < 2:
         return None
-    if at_end:
-        p1 = vertices[-1]
-        for idx in range(nverts - 2, -1, -1):
-            dx = float(p1[0] - vertices[idx, 0])
-            dy = float(p1[1] - vertices[idx, 1])
-            norm = float(np.hypot(dx, dy))
-            if np.isfinite(norm) and norm > 1e-9:
-                return np.array([dx / norm, dy / norm], dtype=float)
-    else:
-        p0 = vertices[0]
-        for idx in range(1, nverts):
-            dx = float(vertices[idx, 0] - p0[0])
-            dy = float(vertices[idx, 1] - p0[1])
-            norm = float(np.hypot(dx, dy))
-            if np.isfinite(norm) and norm > 1e-9:
-                return np.array([dx / norm, dy / norm], dtype=float)
-    return None
+    tangent = _unit_endpoint_tangent_chunks([vertices], at_end=at_end)
+    if tangent is None:
+        return None
+    return np.array(tangent, dtype=float)
+
+
+def _clamp_floor_to_i64(value: float) -> int:
+    """Mirror Rust ``clamp_f64_to_i64(value.floor())`` across all finite and extreme doubles."""
+    if not math.isfinite(value):
+        return 0
+    if value < _SPATIAL_CELL_MIN_F64:
+        return _SPATIAL_CELL_MIN_I64
+    if value > _SPATIAL_CELL_MAX_F64:
+        return _SPATIAL_CELL_MAX_I64
+    return math.floor(value)
 
 
 def _spatial_cell_key(x: float, y: float, cell_size: float) -> tuple[int, int] | None:
-    """Return 2D integer grid cell coordinates for a finite point, or None."""
+    """Return clamped 2D integer grid cell coordinates for a finite point, or None."""
     if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(cell_size) and cell_size > 0.0):
         return None
-    return (math.floor(x / cell_size), math.floor(y / cell_size))
+    return (_clamp_floor_to_i64(x / cell_size), _clamp_floor_to_i64(y / cell_size))
 
 
 def _remove_from_spatial_grid(
@@ -295,7 +312,7 @@ def _unit_endpoint_tangent_chunks(chunks: list[np.ndarray], *, at_end: bool) -> 
                 dx = p1x - float(chunk[idx, 0])
                 dy = p1y - float(chunk[idx, 1])
                 norm = math.hypot(dx, dy)
-                if math.isfinite(norm) and norm > 1e-9:
+                if math.isfinite(norm) and norm > _ENDPOINT_TANGENT_MIN_NORM:
                     return (dx / norm, dy / norm)
         return None
     first_chunk = chunks[0]
@@ -306,7 +323,7 @@ def _unit_endpoint_tangent_chunks(chunks: list[np.ndarray], *, at_end: bool) -> 
             dx = float(chunk[idx, 0]) - p0x
             dy = float(chunk[idx, 1]) - p0y
             norm = math.hypot(dx, dy)
-            if math.isfinite(norm) and norm > 1e-9:
+            if math.isfinite(norm) and norm > _ENDPOINT_TANGENT_MIN_NORM:
                 return (dx / norm, dy / norm)
     return None
 
@@ -320,7 +337,9 @@ def _is_closed_endpoints(
 ) -> bool:
     if nverts < 3:
         return False
-    return abs(x0 - x1) <= 1e-8 + 1e-5 * abs(x1) and abs(y0 - y1) <= 1e-8 + 1e-5 * abs(y1)
+    return abs(x0 - x1) <= _CLOSED_PATH_ATOL + _CLOSED_PATH_RTOL * abs(x1) and abs(
+        y0 - y1
+    ) <= _CLOSED_PATH_ATOL + _CLOSED_PATH_RTOL * abs(y1)
 
 
 def _stitch_level_cyclic_subpaths(
@@ -337,7 +356,7 @@ def _stitch_level_cyclic_subpaths(
     if n < 2:
         return subpaths
 
-    cell_size = tol * (1.0 + 1e-9) if tol > 0.0 and math.isfinite(tol) else 1.0
+    cell_size = tol * (1.0 + _CELL_PADDING_REL) if tol > 0.0 and math.isfinite(tol) else 1.0
 
     chunks: list[list[np.ndarray]] = [[pts] for pts, _ in subpaths]
     flags: list[bool] = [bool(flag) for _, flag in subpaths]
@@ -435,7 +454,7 @@ def _stitch_level_cyclic_subpaths(
             t_start = _unit_endpoint_tangent_chunks(chunks[idx_b], at_end=False)
             if t_end is None or t_start is None:
                 break
-            if t_end[0] * t_start[0] + t_end[1] * t_start[1] <= 0.5:
+            if t_end[0] * t_start[0] + t_end[1] * t_start[1] <= _CYCLIC_STITCH_MIN_TANGENT_DOT:
                 break
 
             old_start_b_cell = start_cells[idx_b]
@@ -571,14 +590,22 @@ def _transform_orientation_sign(
     sample_indices = np.linspace(0, n_finite - 1, sample_count, dtype=int)
 
     if is_projected:
-        base_x = min(1e-3, span_x * 1e-3) if span_x > 0.0 else 1e-4
-        base_y = min(1e-3, span_y * 1e-3) if span_y > 0.0 else 1e-4
+        base_x = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_x * _PROJECTED_PROBE_BASE_MAX)
+            if span_x > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
+        base_y = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_y * _PROJECTED_PROBE_BASE_MAX)
+            if span_y > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
         for idx in sample_indices:
             p = fv[int(idx)]
             p0 = float(p[0])
             p1 = float(p[1])
-            dx = max(base_x, abs(p0) * 1e-6, 1e-9)
-            eps_y = max(base_y, abs(p1) * 1e-6, 1e-9)
+            dx = max(base_x, abs(p0) * _PROJECTED_PROBE_REL_STEP, _PROJECTED_PROBE_MIN_STEP)
+            eps_y = max(base_y, abs(p1) * _PROJECTED_PROBE_REL_STEP, _PROJECTED_PROBE_MIN_STEP)
             dy = -eps_y if p1 > 80.0 else eps_y
             probe = np.array(
                 [
@@ -594,7 +621,10 @@ def _transform_orientation_sign(
             step_x = disp[1] - disp[0]
             step_y = disp[2] - disp[0]
             # Reject probes that straddled a projection seam
-            if float(np.hypot(step_x[0], step_x[1])) > 50.0 or float(np.hypot(step_y[0], step_y[1])) > 50.0:
+            if (
+                float(np.hypot(step_x[0], step_x[1])) > _PROJECTED_PROBE_SEAM_JUMP_PX
+                or float(np.hypot(step_y[0], step_y[1])) > _PROJECTED_PROBE_SEAM_JUMP_PX
+            ):
                 continue
             vx = step_x / dx
             vy = step_y / dy
@@ -656,11 +686,11 @@ def _transform_orientation_sign(
     return 0.0
 
 
-def _batch_projected_orientation_signs(
+def _vectorized_projected_orientation_signs(
     vertices_list: list[np.ndarray],
     transform: Any,
 ) -> list[float]:
-    """Compute local projected display handedness (+1, -1, or 0) in one batched transform call."""
+    """Compute local projected display handedness (+1, -1, or 0) in one vectorized transform call."""
     count = len(vertices_list)
     if count == 0:
         return []
@@ -693,13 +723,27 @@ def _batch_projected_orientation_signs(
         sample_indices = np.linspace(0, n_finite - 1, sample_count, dtype=int)
         samples = fv[sample_indices]
 
-        base_x = min(1e-3, span_x * 1e-3) if span_x > 0.0 else 1e-4
-        base_y = min(1e-3, span_y * 1e-3) if span_y > 0.0 else 1e-4
+        base_x = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_x * _PROJECTED_PROBE_BASE_MAX)
+            if span_x > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
+        base_y = (
+            min(_PROJECTED_PROBE_BASE_MAX, span_y * _PROJECTED_PROBE_BASE_MAX)
+            if span_y > 0.0
+            else _PROJECTED_PROBE_DEFAULT_STEP
+        )
 
         p0 = samples[:, 0]
         p1 = samples[:, 1]
-        dx = np.maximum(np.maximum(base_x, np.abs(p0) * 1e-6), 1e-9)
-        eps_y = np.maximum(np.maximum(base_y, np.abs(p1) * 1e-6), 1e-9)
+        dx = np.maximum(
+            np.maximum(base_x, np.abs(p0) * _PROJECTED_PROBE_REL_STEP),
+            _PROJECTED_PROBE_MIN_STEP,
+        )
+        eps_y = np.maximum(
+            np.maximum(base_y, np.abs(p1) * _PROJECTED_PROBE_REL_STEP),
+            _PROJECTED_PROBE_MIN_STEP,
+        )
         dy = np.where(p1 > 80.0, -eps_y, eps_y)
 
         probes = np.empty((sample_count, 3, 2), dtype=float)
@@ -733,8 +777,8 @@ def _batch_projected_orientation_signs(
         step_x = disp_triples[:, 1, :] - disp_triples[:, 0, :]
         step_y = disp_triples[:, 2, :] - disp_triples[:, 0, :]
         # Reject probes that straddled a projection seam
-        valid &= (np.hypot(step_x[:, 0], step_x[:, 1]) <= 50.0) & (
-            np.hypot(step_y[:, 0], step_y[:, 1]) <= 50.0
+        valid &= (np.hypot(step_x[:, 0], step_x[:, 1]) <= _PROJECTED_PROBE_SEAM_JUMP_PX) & (
+            np.hypot(step_y[:, 0], step_y[:, 1]) <= _PROJECTED_PROBE_SEAM_JUMP_PX
         )
         vx = step_x / all_dx[:, None]
         vy = step_y / all_dy[:, None]
@@ -805,8 +849,8 @@ def _prepare_projected_level_segments(
 
     cycle_orient_targets: list[tuple[list[int], float]] = []
     if len(open_geo) >= 2:
-        wrap_tol = 1e-4
-        lat_cell = wrap_tol * (1.0 + 1e-9)
+        wrap_tol = _PROJECTED_WRAP_TOL_DEG
+        lat_cell = wrap_tol * (1.0 + _CELL_PADDING_REL)
         start_lat_buckets: dict[int, list[int]] = {}
         for idx_b in open_geo:
             by = math.floor(float(raw_verts[idx_b][0, 1]) / lat_cell)
@@ -861,7 +905,7 @@ def _prepare_projected_level_segments(
             cycle = cycle[pos:]
             shifts = shifts[pos:]
             # Net longitude shift == 0 distinguishes closed local loops from 360° rings.
-            if len(cycle) < 2 or abs(sum(shifts)) > 1e-3:
+            if len(cycle) < 2 or abs(sum(shifts)) > _PROJECTED_WRAP_SHIFT_TOL_DEG:
                 continue
 
             for member in cycle:
@@ -887,7 +931,7 @@ def _prepare_projected_level_segments(
             if not is_closed:
                 open_orient_indices.append(idx)
 
-    # Batch all projected orientation probes into a single transform call per level.
+    # Combine all projected orientation probes into a single vectorized transform call per level.
     if level != 0.0 and (closed_orient_targets or cycle_orient_targets or open_orient_indices):
         probe_vertices: list[np.ndarray] = [raw_verts[idx] for idx, _ in closed_orient_targets]
         n_closed_targets = len(closed_orient_targets)
@@ -895,7 +939,7 @@ def _prepare_projected_level_segments(
         n_cycle_targets = len(cycle_orient_targets)
         probe_vertices.extend(raw_verts[idx] for idx in open_orient_indices)
 
-        det_signs = _batch_projected_orientation_signs(probe_vertices, transform)
+        det_signs = _vectorized_projected_orientation_signs(probe_vertices, transform)
 
         for target_pos, (idx, raw_area) in enumerate(closed_orient_targets):
             det_sign = det_signs[target_pos]

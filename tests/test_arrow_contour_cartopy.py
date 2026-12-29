@@ -946,6 +946,24 @@ def test_cyclic_stitching_rust_python_parity_on_complex_seams():
         )
     )
 
+    # Extreme synthetic coordinates exceeding 2^52 and i64::MAX cell bounds
+    for base, step in ((1e16, 1e12), (1e25, 1e21)):
+        subpaths.append(
+            (
+                np.array([[base, 0.0], [base + step, 0.0], [base + 2.0 * step, 0.0]], dtype=np.float64),
+                False,
+            )
+        )
+        subpaths.append(
+            (
+                np.array(
+                    [[base + 2.0 * step, 0.0], [base + 3.0 * step, 0.0], [base + 4.0 * step, 0.0]],
+                    dtype=np.float64,
+                ),
+                False,
+            )
+        )
+
     py_stitched = arrow_mod._stitch_level_cyclic_subpaths(subpaths, tol=1e-2)
 
     packed = np.ascontiguousarray(np.concatenate([p for p, _ in subpaths], axis=0), dtype=np.float64)
@@ -972,8 +990,8 @@ def test_cyclic_stitching_rust_python_parity_on_complex_seams():
         for i in range(len(rs_offsets) - 1)
     ]
 
-    # 30 chains + 15 closed loops + 3 pinch + 2 saddle + 1 pre-closed = 51
-    assert len(py_stitched) == 51
+    # 30 chains + 15 closed loops + 3 pinch + 2 saddle + 1 pre-closed + 2 extreme chains = 53
+    assert len(py_stitched) == 53
     assert len(rs_stitched) == len(py_stitched)
     for (p_py, rc_py), (p_rs, rc_rs) in zip(py_stitched, rs_stitched):
         assert rc_py == rc_rs
@@ -981,22 +999,22 @@ def test_cyclic_stitching_rust_python_parity_on_complex_seams():
 
 
 def test_prepare_projected_level_segments_constant_transform_calls_and_fallback():
-    """_prepare_projected_level_segments must batch orientation probes to O(1) transform calls per level."""
+    """_prepare_projected_level_segments must vectorize orientation probes to O(1) transform calls per level."""
     import skybornplot._core.contour_arrows as arrow_mod
 
     class _CountingNonAffineTransform:
         is_affine = False
 
-        def __init__(self, *, flip_y: bool = False, fail_large_batch: bool = False) -> None:
+        def __init__(self, *, flip_y: bool = False, fail_large_query: bool = False) -> None:
             self.calls = 0
             self.flip_y = flip_y
-            self.fail_large_batch = fail_large_batch
+            self.fail_large_query = fail_large_query
 
         def transform(self, pts: np.ndarray) -> np.ndarray:
             self.calls += 1
             arr = np.asarray(pts, dtype=float)
-            if self.fail_large_batch and arr.shape[0] > 3:
-                raise ValueError("simulated batched domain error")
+            if self.fail_large_query and arr.shape[0] > 3:
+                raise ValueError("simulated vectorized domain error")
             x = arr[:, 0] * 1.5 + 0.01 * np.sin(np.deg2rad(arr[:, 1]))
             y = (-arr[:, 1] if self.flip_y else arr[:, 1]) * 1.2
             return np.column_stack((x, y))
@@ -1042,9 +1060,9 @@ def test_prepare_projected_level_segments_constant_transform_calls_and_fallback(
     assert sum(1 for _, rc in prepared if rc) == 65
     assert sum(1 for _, rc in prepared if not rc) == 25
 
-    # Verify fallback to per-segment probing when the batched transform raises a domain error
+    # Verify fallback to per-segment probing when the vectorized transform raises a domain error
     # produces identical results.
-    tr_fallback = _CountingNonAffineTransform(flip_y=False, fail_large_batch=True)
+    tr_fallback = _CountingNonAffineTransform(flip_y=False, fail_large_query=True)
     prepared_fallback = arrow_mod._prepare_projected_level_segments(
         segments,
         level=1.0,
@@ -1055,9 +1073,9 @@ def test_prepare_projected_level_segments_constant_transform_calls_and_fallback(
     )
     assert tr_fallback.calls > 1
     assert len(prepared_fallback) == len(prepared)
-    for (p_batch, rc_batch), (p_fb, rc_fb) in zip(prepared, prepared_fallback):
-        assert rc_batch == rc_fb
-        np.testing.assert_allclose(p_batch, p_fb, rtol=1e-12, atol=1e-12)
+    for (p_vec, rc_vec), (p_fb, rc_fb) in zip(prepared, prepared_fallback):
+        assert rc_vec == rc_fb
+        np.testing.assert_allclose(p_vec, p_fb, rtol=1e-12, atol=1e-12)
 
     # Zero contour level still detects cyclic-wrap loops with zero transform calls.
     tr_zero = _CountingNonAffineTransform(flip_y=False)
