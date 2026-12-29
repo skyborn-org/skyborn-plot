@@ -113,6 +113,8 @@ def _extract_curly_vector_dataset_source(
         "vector_dims": tuple(u_da.dims),
         "x_descending": False,
         "y_descending": False,
+        "x_coord": x_da,
+        "y_coord": y_da,
     }
 
     if x_da.ndim == 1 and y_da.ndim == 1:
