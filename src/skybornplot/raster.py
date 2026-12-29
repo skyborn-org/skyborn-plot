@@ -3,11 +3,31 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypedDict, overload
 
 from ._core import raster_engine as _raster_engine
 from ._core.result import ProjectedRasterPlotSet
 from ._shared.axes import _resolve_axes_and_args
+
+if TYPE_CHECKING:  # pragma: no cover
+    import xarray as xr  # pragma: no cover
+    from matplotlib.axes import Axes  # pragma: no cover
+    from typing_extensions import Unpack  # pragma: no cover
+
+    class _RasterPcolormeshOptions(TypedDict, total=False):
+        cmap: Any
+        norm: Any
+        vmin: float | None
+        vmax: float | None
+        sampling: str
+        cyclic: bool
+        period_x: float
+        resolution: int | tuple[int, int] | None
+        oversample: float
+        alpha: float | None
+        zorder: float
+        dynamic: bool
+
 
 __all__ = [
     "ProjectedRasterPlotSet",
@@ -16,6 +36,48 @@ __all__ = [
     "raster_pcolormesh",
     "reduced_gg_plot",
 ]
+
+
+@overload
+def raster_pcolormesh(
+    ax: Axes,
+    data: xr.DataArray,
+    /,
+    **kwargs: Unpack[_RasterPcolormeshOptions],
+) -> ProjectedRasterPlotSet: ...
+
+
+@overload
+def raster_pcolormesh(
+    data: xr.DataArray,
+    /,
+    *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_RasterPcolormeshOptions],
+) -> ProjectedRasterPlotSet: ...
+
+
+@overload
+def raster_pcolormesh(
+    ax: Axes,
+    lon: Any,
+    lat: Any,
+    data: Any,
+    /,
+    **kwargs: Unpack[_RasterPcolormeshOptions],
+) -> ProjectedRasterPlotSet: ...
+
+
+@overload
+def raster_pcolormesh(
+    lon: Any,
+    lat: Any,
+    data: Any,
+    /,
+    *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_RasterPcolormeshOptions],
+) -> ProjectedRasterPlotSet: ...
 
 
 def raster_pcolormesh(
@@ -38,11 +100,21 @@ def raster_pcolormesh(
 
     Supported call styles
     ---------------------
+    - ``raster_pcolormesh(ax, data, ...)`` (2D ``xarray.DataArray`` with CF ``lon``/``lat`` coords)
+    - ``raster_pcolormesh(data, ax=ax, ...)``
+    - ``raster_pcolormesh(data, ...)``
     - ``raster_pcolormesh(ax, lon, lat, data, ...)``
     - ``raster_pcolormesh(lon, lat, data, ax=ax, ...)``
     """
-    axes, rest = _resolve_axes_and_args(args, ax, name="raster_pcolormesh", min_rest=3, max_rest=3)
-    lon, lat, data = rest
+    axes, rest = _resolve_axes_and_args(args, ax, name="raster_pcolormesh", min_rest=1, max_rest=3)
+    if len(rest) == 1:
+        lon: Any = None
+        lat: Any = None
+        data: Any = rest[0]
+    elif len(rest) == 3:
+        lon, lat, data = rest
+    else:
+        raise TypeError("raster_pcolormesh() expects (ax, data, ...) or (ax, lon, lat, data, ...)")
     return _raster_engine._raster_pcolormesh_impl(
         axes,
         lon,
