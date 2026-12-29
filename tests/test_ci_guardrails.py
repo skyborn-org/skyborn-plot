@@ -230,6 +230,12 @@ def test_fast_verify_rust_crate_dag_and_full_ci_triggers() -> None:
     assert labeled_plan.rust_test
     assert labeled_plan.rust_os_matrix == fast_verify.FULL_RUST_OS_MATRIX
     assert labeled_plan.python_matrix == fast_verify.FULL_PYTHON_MATRIX
+    assert labeled_plan.rust_os_matrix == ("ubuntu-24.04", "ubuntu-24.04-arm", "windows-latest")
+    assert {entry["os"] for entry in labeled_plan.python_matrix} == {
+        "ubuntu-24.04",
+        "ubuntu-24.04-arm",
+        "windows-latest",
+    }
 
     sched_plan = fast_verify.build_verification_plan(
         [],
@@ -240,6 +246,8 @@ def test_fast_verify_rust_crate_dag_and_full_ci_triggers() -> None:
     assert sched_plan.full_ci
     assert sched_plan.rust_test
     assert sched_plan.rust_os_matrix == fast_verify.FULL_RUST_OS_MATRIX
+    assert sched_plan.rust_os_matrix == ("ubuntu-24.04", "ubuntu-24.04-arm", "windows-latest")
+    assert sched_plan.python_matrix == fast_verify.FULL_PYTHON_MATRIX
 
 
 def test_fast_verify_ci_plan_writes_github_outputs(
