@@ -272,3 +272,213 @@ impl SpatialBuckets {
         }
     }
 }
+
+/// Map a finite 2D point and positive `cell_size` to clamped 2D bucket
+/// coordinates using [`clamp_f64_to_i64`], returning `None` for non-finite
+/// inputs or invalid `cell_size`.
+#[inline]
+pub(crate) fn point_cell_key(x: f64, y: f64, cell_size: f64) -> Option<(i64, i64)> {
+    if !x.is_finite() || !y.is_finite() || !cell_size.is_finite() || cell_size <= 0.0 {
+        return None;
+    }
+    Some((
+        clamp_f64_to_i64((x / cell_size).floor()),
+        clamp_f64_to_i64((y / cell_size).floor()),
+    ))
+}
+
+/// Flat-array intrusive doubly-linked spatial bucket index built on
+/// [`OverflowBuckets`].
+///
+/// Supports O(1) insertion, O(1) arbitrary-item removal (with backward-shift
+/// cleanup of empty cells), and 3x3 neighborhood traversal using
+/// [`NEIGHBOR_OFFSETS`] with zero per-cell heap allocations.
+pub(crate) struct DynamicOverflowBuckets {
+    buckets: OverflowBuckets,
+    prev: Vec<u32>,
+    next: Vec<u32>,
+    cell_x: Vec<i64>,
+    cell_y: Vec<i64>,
+    present: Vec<bool>,
+}
+
+impl DynamicOverflowBuckets {
+    pub(crate) fn new(item_count: usize) -> Self {
+        Self {
+            buckets: OverflowBuckets::new(),
+            prev: vec![EMPTY; item_count],
+            next: vec![EMPTY; item_count],
+            cell_x: vec![0; item_count],
+            cell_y: vec![0; item_count],
+            present: vec![false; item_count],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn cell_of(&self, idx: usize) -> Option<(i64, i64)> {
+        if idx < self.present.len() && self.present[idx] {
+            Some((self.cell_x[idx], self.cell_y[idx]))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, idx: usize, bx: i64, by: i64) {
+        if idx >= self.present.len() || idx >= EMPTY as usize {
+            return;
+        }
+        if self.present[idx] {
+            if self.cell_x[idx] == bx && self.cell_y[idx] == by {
+                return;
+            }
+            let _ = self.remove(idx);
+        }
+        let id = idx as u32;
+        let old_head = self.buckets.push(bx, by, id);
+        self.prev[idx] = EMPTY;
+        self.next[idx] = old_head;
+        if old_head != EMPTY {
+            self.prev[old_head as usize] = id;
+        }
+        self.cell_x[idx] = bx;
+        self.cell_y[idx] = by;
+        self.present[idx] = true;
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, idx: usize) -> Option<(i64, i64)> {
+        if idx >= self.present.len() || !self.present[idx] {
+            return None;
+        }
+        let bx = self.cell_x[idx];
+        let by = self.cell_y[idx];
+        let prev = self.prev[idx];
+        let next = self.next[idx];
+        if prev != EMPTY {
+            self.next[prev as usize] = next;
+        } else {
+            self.buckets.set_head(bx, by, next);
+        }
+        if next != EMPTY {
+            self.prev[next as usize] = prev;
+        }
+        self.prev[idx] = EMPTY;
+        self.next[idx] = EMPTY;
+        self.present[idx] = false;
+        Some((bx, by))
+    }
+
+    #[inline]
+    pub(crate) fn visit_neighbors(
+        &self,
+        cx: i64,
+        cy: i64,
+        mut visitor: impl FnMut(usize) -> bool,
+    ) -> bool {
+        if self.buckets.is_empty() {
+            return true;
+        }
+        for &(dx, dy) in &NEIGHBOR_OFFSETS {
+            let Some(nx) = cx.checked_add(dx) else {
+                continue;
+            };
+            let Some(ny) = cy.checked_add(dy) else {
+                continue;
+            };
+            let mut cur = self.buckets.get(nx, ny);
+            while cur != EMPTY {
+                let idx = cur as usize;
+                cur = self.next[idx];
+                if !visitor(idx) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_f64_to_i64, point_cell_key, DynamicOverflowBuckets};
+
+    #[test]
+    fn dynamic_overflow_buckets_insert_remove_relocate_and_neighbors() {
+        let mut grid = DynamicOverflowBuckets::new(6);
+        grid.insert(0, 10, 20);
+        grid.insert(1, 10, 20);
+        grid.insert(2, 10, 20);
+        grid.insert(3, 11, 21);
+        grid.insert(4, 13, 20);
+
+        assert_eq!(grid.cell_of(1), Some((10, 20)));
+        assert_eq!(grid.cell_of(5), None);
+
+        // Remove middle (1), head (2), and tail (0) from cell (10, 20).
+        assert_eq!(grid.remove(1), Some((10, 20)));
+        assert_eq!(grid.remove(1), None);
+        assert_eq!(grid.cell_of(1), None);
+
+        let mut seen = Vec::new();
+        assert!(grid.visit_neighbors(10, 20, |idx| {
+            seen.push(idx);
+            true
+        }));
+        seen.sort_unstable();
+        assert_eq!(seen, vec![0, 2, 3]);
+
+        // Early-exit short-circuit stops traversal.
+        let mut count = 0usize;
+        assert!(!grid.visit_neighbors(10, 20, |_| {
+            count += 1;
+            false
+        }));
+        assert_eq!(count, 1);
+
+        // Remove head (2) and sole remaining item (0).
+        assert_eq!(grid.remove(2), Some((10, 20)));
+        assert_eq!(grid.remove(0), Some((10, 20)));
+
+        // Relocate item 4 into (10, 20), then verify idempotent re-insert.
+        grid.insert(4, 10, 20);
+        grid.insert(4, 10, 20);
+        assert_eq!(grid.cell_of(4), Some((10, 20)));
+
+        seen.clear();
+        grid.visit_neighbors(10, 20, |idx| {
+            seen.push(idx);
+            true
+        });
+        seen.sort_unstable();
+        assert_eq!(seen, vec![3, 4]);
+
+        assert_eq!(grid.remove(3), Some((11, 21)));
+        assert_eq!(grid.remove(4), Some((10, 20)));
+        assert!(grid.buckets.is_empty());
+    }
+
+    #[test]
+    fn point_cell_key_clamps_extreme_coordinates_and_rejects_invalid_inputs() {
+        assert_eq!(point_cell_key(f64::NAN, 0.0, 1.0), None);
+        assert_eq!(point_cell_key(0.0, f64::INFINITY, 1.0), None);
+        assert_eq!(point_cell_key(0.0, 0.0, 0.0), None);
+        assert_eq!(point_cell_key(0.0, 0.0, -1.0), None);
+
+        // Large coordinates above 2^52 still map deterministically via clamp_f64_to_i64.
+        assert_eq!(
+            point_cell_key(1e16, -1e16, 1e-2),
+            Some((
+                clamp_f64_to_i64((1e16_f64 / 1e-2).floor()),
+                clamp_f64_to_i64((-1e16_f64 / 1e-2).floor()),
+            ))
+        );
+        // Overflowing beyond i64::MAX clamps safely with +-1 neighbor headroom.
+        assert_eq!(
+            point_cell_key(1e25, -1e25, 1e-2),
+            Some((i64::MAX - 2, i64::MIN + 2))
+        );
+        // Division overflow to +-inf maps deterministically to 0 without panic.
+        assert_eq!(point_cell_key(1e308, -1e308, 1e-2), Some((0, 0)));
+    }
+}
