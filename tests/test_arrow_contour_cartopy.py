@@ -14,7 +14,6 @@ from matplotlib.path import Path
 
 from skybornplot._core.contour_arrows import (
     _arrow_contour_label_positions,
-    _orient_closed_vertices,
     _signed_area,
 )
 from skybornplot.contour import (
@@ -413,10 +412,6 @@ def test_arrow_contour_rejects_nonfinite_options_and_handles_nan_geometry():
 
     nan_loop = np.array([[0.0, 0.0], [1.0, np.nan], [1.0, 1.0], [0.0, 0.0]])
     assert _signed_area(nan_loop) == 0.0
-    from matplotlib.transforms import IdentityTransform
-
-    oriented = _orient_closed_vertices(nan_loop, True, IdentityTransform())
-    np.testing.assert_equal(oriented, nan_loop)
 
 
 def test_shadow_contourf_cartopy_western_hemisphere_transform_first_and_blur():

@@ -13,7 +13,6 @@ from matplotlib.path import Path
 
 from .._plot_rs import contour_arrows as _plot_rs_contour_arrows
 from .._shared.style import _is_bool_like
-from ..contour_core import build_arrow_segments as _native_build_arrow_segments
 from ..contour_core import (
     build_swept_arrow_segments as _native_build_swept_arrow_segments,
 )
@@ -25,7 +24,6 @@ from .contour_arrows_core import (
 from .contour_arrows_core import (
     build_line_arrow_segments as _native_build_line_arrow_segments,
 )
-from .contour_arrows_core import local_straightness_score as _local_straightness_score_c
 from .contour_arrows_core import point_at_distance as _point_at_distance_c
 from .contour_arrows_core import (
     select_arrow_end_distances as _select_arrow_end_distances_c,
@@ -151,36 +149,6 @@ def _is_closed_path(vertices: np.ndarray) -> bool:
     return abs(x0 - x1) <= 1e-8 + 1e-5 * abs(x1) and abs(y0 - y1) <= 1e-8 + 1e-5 * abs(
         y1
     )
-
-
-def _orient_closed_vertices(
-    vertices: np.ndarray, clockwise: bool, data_to_display_transform: Any
-) -> np.ndarray:
-    """Orient closed path vertices to the requested direction in display space.
-
-    Parameters
-    ----------
-    vertices : ndarray
-        Path vertices in data coordinates
-    clockwise : bool
-        Target orientation (True for clockwise in display coordinates)
-    data_to_display_transform : matplotlib.transforms.Transform
-        Transform from data to display coordinates
-
-    Returns
-    -------
-    ndarray
-        Vertices in data coordinates, potentially reversed to match target orientation
-    """
-    # Transform to display coordinates for orientation check
-    display_vertices = data_to_display_transform.transform(vertices)
-    area = _signed_area(display_vertices)
-    if not np.isfinite(area) or area == 0.0:
-        return vertices
-    is_clockwise = area < 0.0
-    if is_clockwise == clockwise:
-        return vertices
-    return vertices[::-1]
 
 
 def _uses_projected_paths(transform: Any, ax: Any) -> bool:
@@ -668,22 +636,6 @@ def _point_at_distance(vertices: np.ndarray, distance: float) -> np.ndarray | No
     return _point_at_distance_c(vertices, distance)
 
 
-def _arrow_end_distances(total_length: float, arrow_count: int) -> np.ndarray:
-    spacing = total_length / float(arrow_count)
-    return (
-        np.linspace(spacing, total_length, arrow_count, endpoint=True) - spacing * 0.5
-    )
-
-
-def _local_straightness_score(
-    vertices: np.ndarray,
-    distance: float,
-    arrow_length: float,
-) -> float:
-    """Score straightness at given distance for arrow placement (C-accelerated)."""
-    return _local_straightness_score_c(vertices, distance, arrow_length)
-
-
 def _select_arrow_end_distances(
     vertices: np.ndarray,
     total_length: float,
@@ -829,90 +781,6 @@ def _build_arrow_segments_python(
 
     return np.asarray(head_segments, dtype=float), np.asarray(
         head_metadata, dtype=float
-    )
-
-
-def _build_arrow_segments_swept_python(
-    display_vertices: np.ndarray,
-    total_length: float,
-    arrow_count: int,
-    arrow_length: float,
-    arrow_size: float,
-    arrow_angle: float = 22.5,
-    min_spacing_override: float | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Build NCL-style swept-back arrowhead line segments.
-
-    Mirrors the geometry in NCAR Graphics' ``drwvec.f``: each barb starts at
-    the arrow tip and sweeps back at ``arrow_angle`` degrees from the
-    reversed shaft direction, rather than fanning out perpendicular to the
-    shaft from its base. This produces a narrower, sharper head than the
-    flat-backed V used by the default "line" style.
-    """
-    theta = np.radians(arrow_angle)
-    cos_t = float(np.cos(theta))
-    sin_t = float(np.sin(theta))
-
-    head_segments = []
-    head_metadata = []
-    for end_distance in _select_arrow_end_distances(
-        display_vertices,
-        total_length,
-        arrow_count,
-        arrow_length,
-        min_spacing_override,
-    ):
-        start = _point_at_distance(
-            display_vertices,
-            max(0.0, float(end_distance) - arrow_length),
-        )
-        end = _point_at_distance(display_vertices, float(end_distance))
-        if start is None or end is None or np.allclose(start, end):
-            continue
-
-        vector = end - start
-        vector_length = float(np.hypot(vector[0], vector[1]))
-        if not np.isfinite(vector_length) or vector_length <= 0.0:
-            continue
-        tangent = _incoming_arrow_tangent(
-            display_vertices,
-            float(end_distance),
-            end,
-            arrow_length * _INCOMING_TANGENT_PROBE_FRACTION,
-        )
-        if tangent is None:
-            tangent = vector / vector_length
-        normal = np.array([-tangent[1], tangent[0]])
-        barb_length = vector_length * arrow_size
-
-        barb_left = end - barb_length * (cos_t * tangent + sin_t * normal)
-        barb_right = end - barb_length * (cos_t * tangent - sin_t * normal)
-        head_segments.extend(
-            [
-                [end, barb_left],
-                [end, barb_right],
-            ]
-        )
-        head_metadata.append([start, end])
-
-    return np.asarray(head_segments, dtype=float), np.asarray(
-        head_metadata, dtype=float
-    )
-
-
-def _build_arrow_segments(
-    display_vertices: np.ndarray,
-    total_length: float,
-    arrow_count: int,
-    arrow_length: float,
-    arrow_size: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    del total_length
-    return _native_build_arrow_segments(
-        display_vertices,
-        arrow_count,
-        arrow_length,
-        arrow_size,
     )
 
 
@@ -1563,24 +1431,6 @@ def _add_contour_arrows(
             arrows.append(line)
 
     return arrows
-
-
-def _path_cumulative_lengths(vertices: np.ndarray) -> np.ndarray:
-    deltas = np.diff(vertices, axis=0)
-    lengths = np.hypot(deltas[:, 0], deltas[:, 1])
-    cumulative = np.empty(len(vertices), dtype=float)
-    cumulative[0] = 0.0
-    np.cumsum(lengths, out=cumulative[1:])
-    return cumulative
-
-
-def _nearest_arclength(
-    vertices: np.ndarray, cumulative: np.ndarray, point: np.ndarray
-) -> float:
-    dx = vertices[:, 0] - point[0]
-    dy = vertices[:, 1] - point[1]
-    index = int(np.argmin(dx * dx + dy * dy))
-    return float(cumulative[index])
 
 
 def _label_anchor_away_from_arrows(

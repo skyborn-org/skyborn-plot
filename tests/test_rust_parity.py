@@ -13,7 +13,6 @@ import pytest
 from skybornplot._core import contour_arrows_core as rs_contour_arrows
 from skybornplot._core.contour_arrows import (
     _build_arrow_segments_python,
-    _build_arrow_segments_swept_python,
     _build_arrow_triangles_python,
     _segment_total_length,
 )
@@ -25,6 +24,7 @@ from skybornplot._core.thinning import _NCLNativeTraceContext
 from skybornplot._core.vector_engine import Grid, _build_ncl_curve
 from skybornplot.contour_core import _contour_core as rs_contour
 from skybornplot.nclcurly_core import _ncl_curly_core as rs_nclcurly
+from tests._reference_oracles import _build_arrow_segments_swept_python
 
 def _load_c_oracle(rel_dir: str, module_name: str):
     oracle_dir = os.environ.get("SKYBORN_PLOT_C_ORACLE_DIR", "").strip()
