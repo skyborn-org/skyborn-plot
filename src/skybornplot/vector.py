@@ -949,10 +949,10 @@ def _prepare_curly_vector_dataset_inputs(
 
 def _curly_vector_from_dataset(
     ds: xr.Dataset,
-    x: Hashable,
-    y: Hashable,
-    u: Hashable,
-    v: Hashable,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
     ax: Axes | None = None,
     density: Any = 1,
     linewidth: Any = None,
@@ -1345,6 +1345,10 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     - ``curly_vector(ax, x, y, u, v, ...)``
     - ``curly_vector(x, y, u, v, ..., ax=ax)``
     - ``curly_vector(x, y, u, v, ...)``
+    - ``curly_vector(ax, u_da, v_da, ...)``
+    - ``curly_vector(u_da, v_da, ..., ax=ax)``
+    - ``curly_vector(u=u_da, v=v_da, ...)``
+    - ``curly_vector(ds, u="u", v="v", ax=ax, ...)``
     - ``curly_vector(ds, x="lon", y="lat", u="u", v="v", ax=ax, ...)``
     """
     return _entry_adapter._dispatch_grid_plot(

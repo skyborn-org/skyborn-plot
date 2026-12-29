@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -11,6 +12,278 @@ from .types import CoordinateShape, TargetDims
 
 if TYPE_CHECKING:  # pragma: no cover
     import xarray as xr
+
+
+_LON_AXIS_NAMES = frozenset(
+    {"lon", "longitude", "lons", "longitudes", "x", "glon", "nav_lon", "xlon"}
+)
+_LAT_AXIS_NAMES = frozenset(
+    {"lat", "latitude", "lats", "latitudes", "y", "glat", "nav_lat", "xlat"}
+)
+_LON_STANDARD_NAMES = frozenset(
+    {"longitude", "grid_longitude", "projection_x_coordinate"}
+)
+_LAT_STANDARD_NAMES = frozenset(
+    {"latitude", "grid_latitude", "projection_y_coordinate"}
+)
+_LON_UNIT_SUBSTRINGS = ("degrees_east", "degree_east", "degrees_e", "degree_e")
+_LAT_UNIT_SUBSTRINGS = ("degrees_north", "degree_north", "degrees_n", "degree_n")
+
+
+def _classify_cf_axis_name_and_attrs(
+    name: Any,
+    attrs: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Classify a dimension or coordinate as ``'lon'``, ``'lat'``, or ``None``."""
+    text = str(name).strip().lower()
+    if text in _LON_AXIS_NAMES or text.startswith(("lon", "glon")):
+        return "lon"
+    if text in _LAT_AXIS_NAMES or text.startswith(("lat", "glat")):
+        return "lat"
+    if isinstance(attrs, Mapping):
+        axis = str(attrs.get("axis", "")).strip().upper()
+        if axis == "X":
+            return "lon"
+        if axis == "Y":
+            return "lat"
+        std = str(attrs.get("standard_name", "")).strip().lower()
+        if std in _LON_STANDARD_NAMES:
+            return "lon"
+        if std in _LAT_STANDARD_NAMES:
+            return "lat"
+        units = str(attrs.get("units", "")).strip().lower()
+        if any(token in units for token in _LON_UNIT_SUBSTRINGS):
+            return "lon"
+        if any(token in units for token in _LAT_UNIT_SUBSTRINGS):
+            return "lat"
+    return None
+
+
+def _resolve_da_axis_kind(da: Any, dim_name: Any) -> str | None:
+    """Classify a DataArray dimension using its name and CF coordinate metadata."""
+    attrs = getattr(da.coords[dim_name], "attrs", None) if dim_name in da.coords else None
+    return _classify_cf_axis_name_and_attrs(dim_name, attrs)
+
+
+def _find_curvilinear_aux_coords(
+    da: Any,
+    target_dims: tuple[Any, Any],
+) -> tuple[Any, Any] | None:
+    """Return matching 2D auxiliary ``(lon, lat)`` coordinates from ``da.coords`` if present."""
+    target_dim_set = set(target_dims)
+    lon_coord = None
+    lat_coord = None
+    for cname, cvar in da.coords.items():
+        if getattr(cvar, "ndim", None) != 2 or set(cvar.dims) != target_dim_set:
+            continue
+        kind = _classify_cf_axis_name_and_attrs(cname, getattr(cvar, "attrs", None))
+        if kind == "lon" and lon_coord is None:
+            lon_coord = cvar
+        elif kind == "lat" and lat_coord is None:
+            lat_coord = cvar
+        if lon_coord is not None and lat_coord is not None:
+            break
+    if lon_coord is None or lat_coord is None:
+        return None
+    lon_aligned = _transpose_dataarray_if_possible(lon_coord, target_dims)
+    lat_aligned = _transpose_dataarray_if_possible(lat_coord, target_dims)
+    return lon_aligned, lat_aligned
+
+
+def _resolve_dataarray_2d_coords(
+    da: Any,
+    *,
+    role: str = "data",
+    allow_curvilinear: bool = True,
+) -> tuple[Any, Any, Any, tuple[Any, Any], bool]:
+    """Resolve 1D or 2D plotting coordinates and aligned ``(y, x)`` array from a DataArray.
+
+    Returns ``(x_coord, y_coord, aligned_da, target_dims, is_curvilinear)``.
+    """
+    squeezed = _maybe_squeezed_dataarray(da)
+    if squeezed is None:
+        raise TypeError(f"{role} must be an xarray.DataArray")
+
+    if squeezed.ndim != 2:
+        remaining_dims = [dim for dim, size in squeezed.sizes.items() if size > 1]
+        raise ValueError(
+            f"{role} must resolve to a 2D DataArray after squeezing singleton dimensions; "
+            f"got {squeezed.ndim}D with dims {tuple(squeezed.dims)} "
+            f"(non-singleton dims: {remaining_dims})"
+        )
+
+    dim0, dim1 = squeezed.dims
+    has_dim0_1d = dim0 in squeezed.coords and squeezed.coords[dim0].ndim == 1
+    has_dim1_1d = dim1 in squeezed.coords and squeezed.coords[dim1].ndim == 1
+
+    if has_dim0_1d and has_dim1_1d:
+        k0 = _resolve_da_axis_kind(squeezed, dim0)
+        k1 = _resolve_da_axis_kind(squeezed, dim1)
+        if k0 is None and k1 is None and allow_curvilinear:
+            aux = _find_curvilinear_aux_coords(squeezed, (dim0, dim1))
+            if aux is not None:
+                lon_coord, lat_coord = aux
+                return lon_coord, lat_coord, squeezed, (dim0, dim1), True
+        if k0 == "lon" and k1 == "lat":
+            y_dim, x_dim = dim1, dim0
+            aligned = squeezed.transpose(y_dim, x_dim)
+        else:
+            y_dim, x_dim = dim0, dim1
+            aligned = squeezed
+        return (
+            aligned.coords[x_dim],
+            aligned.coords[y_dim],
+            aligned,
+            (y_dim, x_dim),
+            False,
+        )
+
+    if allow_curvilinear:
+        aux = _find_curvilinear_aux_coords(squeezed, (dim0, dim1))
+        if aux is not None:
+            lon_coord, lat_coord = aux
+            return lon_coord, lat_coord, squeezed, (dim0, dim1), True
+
+    missing_dims = [
+        dim
+        for dim, has_1d in ((dim0, has_dim0_1d), (dim1, has_dim1_1d))
+        if not has_1d
+    ]
+    raise ValueError(
+        f"{role} with dims {tuple(squeezed.dims)} lacks usable 1D coordinates for "
+        f"{missing_dims} and has no matching 2D auxiliary lon/lat coordinates; "
+        "attach coordinates to the DataArray or pass explicit x and y arrays."
+    )
+
+
+def _align_vector_companion_field(
+    field: Any,
+    *,
+    role: str,
+    target_dims: tuple[Any, Any],
+    expected_shape: tuple[int, int],
+    x_descending: bool,
+    y_descending: bool,
+) -> Any:
+    """Align one optional companion scalar field (``color``/``linewidth``) to the vector grid."""
+    if field is None or isinstance(field, str) or np.isscalar(field):
+        return field
+
+    da = _maybe_squeezed_dataarray(field)
+    if da is not None:
+        if da.ndim == 2:
+            if set(da.dims) != set(target_dims):
+                raise ValueError(
+                    f"{role} dims {tuple(da.dims)} do not match vector dims {target_dims}"
+                )
+            if da.dims != target_dims:
+                da = da.transpose(*target_dims)
+            if da.shape != expected_shape:
+                raise ValueError(
+                    f"{role} shape {da.shape} does not match vector shape {expected_shape}"
+                )
+            if y_descending:
+                da = da[::-1, :]
+            if x_descending:
+                da = da[:, ::-1]
+            return da
+        return da
+
+    if not x_descending and not y_descending:
+        return field
+
+    matched, _ = _coerce_matching_plot_field(field, expected_shape)
+    if matched is None:
+        return field
+    if y_descending:
+        matched = matched[::-1, :]
+    if x_descending:
+        matched = matched[:, ::-1]
+    return matched
+
+
+def _resolve_vector_dataarray_pair(
+    u: Any,
+    v: Any,
+    *,
+    companion_fields: Mapping[str, Any] | None = None,
+    role_u: str = "u",
+    role_v: str = "v",
+) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
+    """Resolve ``(x, y, u, v, aligned_companions)`` from two 2D vector DataArrays."""
+    x_coord, y_coord, u_aligned, target_dims, is_curvilinear = (
+        _resolve_dataarray_2d_coords(u, role=role_u)
+    )
+
+    v_squeezed = _maybe_squeezed_dataarray(v)
+    if v_squeezed is None:
+        raise TypeError(f"{role_v} must be an xarray.DataArray")
+    if v_squeezed.ndim != 2:
+        remaining_dims = [dim for dim, size in v_squeezed.sizes.items() if size > 1]
+        raise ValueError(
+            f"{role_v} must resolve to a 2D DataArray after squeezing singleton dimensions; "
+            f"got {v_squeezed.ndim}D with dims {tuple(v_squeezed.dims)} "
+            f"(non-singleton dims: {remaining_dims})"
+        )
+    if set(v_squeezed.dims) != set(target_dims):
+        raise ValueError(
+            f"{role_v} dims {tuple(v_squeezed.dims)} do not match {role_u} dims "
+            f"{target_dims}; 2D vector inputs must live on the same grid"
+        )
+    v_aligned = (
+        v_squeezed
+        if v_squeezed.dims == target_dims
+        else v_squeezed.transpose(*target_dims)
+    )
+    if u_aligned.shape != v_aligned.shape:
+        raise ValueError(
+            f"{role_u} shape {u_aligned.shape} and {role_v} shape {v_aligned.shape} "
+            f"do not match for dims {target_dims}"
+        )
+
+    if not is_curvilinear:
+        for dim in target_dims:
+            if dim in v_aligned.coords and v_aligned.coords[dim].ndim == 1:
+                u_c = _filled_float_array(u_aligned.coords[dim].data)
+                v_c = _filled_float_array(v_aligned.coords[dim].data)
+                if u_c.shape != v_c.shape or not np.allclose(
+                    u_c, v_c, equal_nan=True
+                ):
+                    raise ValueError(
+                        f"{role_u} and {role_v} have mismatched coordinate values "
+                        f"along dimension {dim!r}"
+                    )
+
+    x_descending = False
+    y_descending = False
+    if not is_curvilinear:
+        x_vals = _axis_as_floating_array(x_coord)
+        y_vals = _axis_as_floating_array(y_coord)
+        if x_vals.size > 1 and x_vals[0] > x_vals[-1]:
+            x_coord = x_coord[::-1]
+            u_aligned = u_aligned[:, ::-1]
+            v_aligned = v_aligned[:, ::-1]
+            x_descending = True
+        if y_vals.size > 1 and y_vals[0] > y_vals[-1]:
+            y_coord = y_coord[::-1]
+            u_aligned = u_aligned[::-1, :]
+            v_aligned = v_aligned[::-1, :]
+            y_descending = True
+
+    aligned_companions: dict[str, Any] = {}
+    if companion_fields:
+        expected_shape = (int(u_aligned.shape[0]), int(u_aligned.shape[1]))
+        for key, value in companion_fields.items():
+            aligned_companions[key] = _align_vector_companion_field(
+                value,
+                role=key,
+                target_dims=target_dims,
+                expected_shape=expected_shape,
+                x_descending=x_descending,
+                y_descending=y_descending,
+            )
+
+    return x_coord, y_coord, u_aligned, v_aligned, aligned_companions
 
 
 def _is_xarray_dataarray(value: Any) -> bool:
