@@ -288,9 +288,7 @@ def _coerce_rectilinear_inputs(
     if not transposed_by_dims and values.shape == (nlon, nlat) and nlon != nlat:
         values = values.T
     if values.shape != (nlat, nlon):
-        raise ValueError(
-            f"data shape {values.shape} does not match (len(lat), len(lon)) = ({nlat}, {nlon})"
-        )
+        raise ValueError(f"data shape {values.shape} does not match (len(lat), len(lon)) = ({nlat}, {nlon})")
     return lon_arr, lat_arr, np.ascontiguousarray(values, dtype=np.float64)
 
 
@@ -353,8 +351,7 @@ def _coerce_reduced_gg_inputs(
         if "lon_last" in spec and "lon_first" in spec:
             # Handle closed-open GRIB longitude ranges cleanly when explicitly < 360 deg.
             dlon_total = abs(
-                _float_no_bool(spec["lon_last"], "lon_last")
-                - _float_no_bool(spec["lon_first"], "lon_first")
+                _float_no_bool(spec["lon_last"], "lon_last") - _float_no_bool(spec["lon_first"], "lon_first")
             )
             if 0.0 < dlon_total < 350.0:
                 lon_span_val = dlon_total
@@ -501,6 +498,4 @@ def _detect_geo_grid_kind(
         cand = math.isqrt(arr.size // 12)
         if cand * cand == arr.size // 12:
             return "healpix"
-    raise ValueError(
-        "Unable to infer geographic grid kind; pass (lon, lat), pl=, nside=, or grid_spec="
-    )
+    raise ValueError("Unable to infer geographic grid kind; pass (lon, lat), pl=, nside=, or grid_spec=")

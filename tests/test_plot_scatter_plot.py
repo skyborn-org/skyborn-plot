@@ -250,9 +250,7 @@ class TestScatterPlot:
         offsets = np.asarray(result.get_offsets(), dtype=float)
         centers = np.column_stack([x2d.ravel(), y2d.ravel()])
         min_distance_sq = np.min(
-            np.sum(
-                (offsets[:, np.newaxis, :] - centers[np.newaxis, :, :]) ** 2, axis=2
-            ),
+            np.sum((offsets[:, np.newaxis, :] - centers[np.newaxis, :, :]) ** 2, axis=2),
             axis=1,
         )
 
@@ -403,9 +401,7 @@ class TestScatterPlot:
         y = np.linspace(1.0, 2.0, 5)
 
         fig, ax = plt.subplots(figsize=(6, 4))
-        with pytest.raises(
-            ValueError, match="Use only one of 'linewidth' or 'linewidths'"
-        ):
+        with pytest.raises(ValueError, match="Use only one of 'linewidth' or 'linewidths'"):
             array_scatter(ax, x, y, linewidth=1.0, linewidths=2.0)
         plt.close(fig)
 
@@ -489,9 +485,7 @@ class TestScatterPlot:
         mask = np.ones((3, 4), dtype=bool)
 
         fig, ax = plt.subplots(figsize=(6, 4))
-        with pytest.raises(
-            TypeError, match="Use only one of 'distance' or 'min_distance'"
-        ):
+        with pytest.raises(TypeError, match="Use only one of 'distance' or 'min_distance'"):
             array_scatter(ax, x, y, where=mask, distance=0.02, min_distance=0.01)
         plt.close(fig)
 

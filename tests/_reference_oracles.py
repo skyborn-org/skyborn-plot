@@ -104,18 +104,12 @@ def _evaluate_ncl_display_curve(
     if total_turn > max_total_turn:
         return None, False
 
-    cross = (
-        directions[:-1, 0] * directions[1:, 1] - directions[:-1, 1] * directions[1:, 0]
-    )
+    cross = directions[:-1, 0] * directions[1:, 1] - directions[:-1, 1] * directions[1:, 0]
     pos_turn = float(np.sum(turn_angles[cross > 1e-6]))
     neg_turn = float(np.sum(turn_angles[cross < -1e-6]))
     minor_turn = min(pos_turn, neg_turn)
     turn_sign = np.sign(cross[np.abs(cross) > 1e-6])
-    sign_changes = (
-        int(np.count_nonzero(turn_sign[1:] * turn_sign[:-1] < 0))
-        if len(turn_sign) > 1
-        else 0
-    )
+    sign_changes = int(np.count_nonzero(turn_sign[1:] * turn_sign[:-1] < 0)) if len(turn_sign) > 1 else 0
 
     if minor_turn > max_inflection_minor_turn:
         return None, False
@@ -191,6 +185,4 @@ def _build_arrow_segments_swept_python(
         )
         head_metadata.append([start, end])
 
-    return np.asarray(head_segments, dtype=float), np.asarray(
-        head_metadata, dtype=float
-    )
+    return np.asarray(head_segments, dtype=float), np.asarray(head_metadata, dtype=float)

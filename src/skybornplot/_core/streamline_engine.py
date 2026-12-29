@@ -141,9 +141,7 @@ def _validate_comet_options(
         else _validate_pair_bounds(taper_linewidth, "taper_linewidth", lo_min=0.0)
     )
     alpha_pair = _validate_pair_bounds(taper_alpha, "taper_alpha", lo_min=0.0, hi_max=1.0)
-    head_size_val = _vector_engine._validate_required_positive_finite(
-        comet_head_size, "comet_head_size"
-    )
+    head_size_val = _vector_engine._validate_required_positive_finite(comet_head_size, "comet_head_size")
     use_head = (taper_eff if comet_head is None else bool(comet_head)) and taper_eff
     return taper_eff, style_norm, lw_pair, alpha_pair, use_head, head_size_val
 
@@ -258,15 +256,13 @@ def _prepare_rectilinear_axes_and_fields(
     linewidth: Any = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Any, Any]:
     """Validate and orient rectilinear 1D/meshgrid coordinates without uniform regridding."""
-    x_norm, y_norm, u_norm, v_norm, color, linewidth = (
-        _normalize_regular_grid_orientation(
-            x,
-            y,
-            u,
-            v,
-            color=color,
-            linewidth=linewidth,
-        )
+    x_norm, y_norm, u_norm, v_norm, color, linewidth = _normalize_regular_grid_orientation(
+        x,
+        y,
+        u,
+        v,
+        color=color,
+        linewidth=linewidth,
     )
     x_axis, y_axis = _extract_meshgrid_axes(x_norm, y_norm)
     x_coords = np.ascontiguousarray(_filled_float_array(x_axis), dtype=np.float64)
@@ -281,12 +277,8 @@ def _prepare_rectilinear_axes_and_fields(
     if not np.all(np.isfinite(y_coords)) or not np.all(np.diff(y_coords) > 0.0):
         raise ValueError("'y' coordinates must be finite and strictly monotonic")
 
-    u_arr = np.ascontiguousarray(
-        _vector_engine._as_finite_or_nan_float64(u_norm), dtype=np.float64
-    )
-    v_arr = np.ascontiguousarray(
-        _vector_engine._as_finite_or_nan_float64(v_norm), dtype=np.float64
-    )
+    u_arr = np.ascontiguousarray(_vector_engine._as_finite_or_nan_float64(u_norm), dtype=np.float64)
+    v_arr = np.ascontiguousarray(_vector_engine._as_finite_or_nan_float64(v_norm), dtype=np.float64)
     expected_shape = (int(y_coords.size), int(x_coords.size))
     if u_arr.shape != expected_shape or v_arr.shape != expected_shape:
         raise ValueError("'u' and 'v' must match the shape of the (x, y) grid")
@@ -318,14 +310,8 @@ def _validate_streamline_start_points(
     if cyclic_x and period_x > 0.0:
         finite_x = np.isfinite(points[:, 0])
         if np.any(finite_x):
-            points[finite_x, 0] = x_min + np.mod(
-                points[finite_x, 0] - x_min, float(period_x)
-            )
-        in_grid = (
-            np.isfinite(points[:, 0])
-            & (points[:, 1] >= y_min)
-            & (points[:, 1] <= y_max)
-        )
+            points[finite_x, 0] = x_min + np.mod(points[finite_x, 0] - x_min, float(period_x))
+        in_grid = np.isfinite(points[:, 0]) & (points[:, 1] >= y_min) & (points[:, 1] <= y_max)
     else:
         in_grid = (
             (points[:, 0] >= x_min)
@@ -366,36 +352,26 @@ def _compute_ncl_streamline_sizing(
     if min_line_spacing is not None:
         min_line_spacing_px = float(min_line_spacing) * vp_width
     else:
-        min_line_spacing_px = float(
-            np.clip(0.5 * cell_px, 0.0045 * vp_width, 0.020 * vp_width)
-        ) / max(density_scalar, 0.1)
+        min_line_spacing_px = float(np.clip(0.5 * cell_px, 0.0045 * vp_width, 0.020 * vp_width)) / max(
+            density_scalar, 0.1
+        )
 
     if step_size is not None:
         step_px = max(float(step_size) * vp_width, 0.25)
     else:
         base_step = float(np.clip(0.33 * cell_px, 0.0025 * vp_width, 0.012 * vp_width))
-        capped_step = (
-            min(base_step, 0.4 * min_line_spacing_px)
-            if min_line_spacing_px > 0.0
-            else base_step
-        )
+        capped_step = min(base_step, 0.4 * min_line_spacing_px) if min_line_spacing_px > 0.0 else base_step
         step_px = max(0.75, capped_step)
 
-    min_distance_px = (
-        float(min_distance) * vp_width if min_distance is not None else 0.0
-    )
-    min_arrow_spacing_px = (
-        float(min_arrow_spacing) * vp_width
-        if min_arrow_spacing is not None
-        else 0.0
-    )
+    min_distance_px = float(min_distance) * vp_width if min_distance is not None else 0.0
+    min_arrow_spacing_px = float(min_arrow_spacing) * vp_width if min_arrow_spacing is not None else 0.0
 
     if arrow_length is not None:
         base_arrow_px = float(arrow_length) * vp_width * float(arrowsize)
     else:
-        base_arrow_px = float(
-            np.clip(0.33 * cell_px, 0.0055 * vp_width, 0.0110 * vp_width)
-        ) * float(arrowsize)
+        base_arrow_px = float(np.clip(0.33 * cell_px, 0.0055 * vp_width, 0.0110 * vp_width)) * float(
+            arrowsize
+        )
     lwd_comp = 1.0 + 0.15 * max(0.0, float(mean_lwd) - 1.0)
     arrow_length_px = max(base_arrow_px * lwd_comp, 1.0)
     return (
@@ -419,15 +395,11 @@ def _compute_display_grid_and_validity(
 ) -> tuple[np.ndarray, np.ndarray] | None:
     node_x, node_y = np.meshgrid(x_coords, y_coords, indexing="xy")
     try:
-        display_points = transform.transform(
-            np.column_stack([node_x.ravel(), node_y.ravel()])
-        )
+        display_points = transform.transform(np.column_stack([node_x.ravel(), node_y.ravel()]))
     except Exception:  # noqa: BLE001
         return None
 
-    display_grid = np.asarray(display_points, dtype=np.float64).reshape(
-        len(y_coords), len(x_coords), 2
-    )
+    display_grid = np.asarray(display_points, dtype=np.float64).reshape(len(y_coords), len(x_coords), 2)
     if np.isinf(display_grid).any():
         display_grid = np.where(np.isinf(display_grid), np.nan, display_grid)
     if not np.isfinite(display_grid).any():
@@ -443,9 +415,7 @@ def _compute_display_grid_and_validity(
         ),
         dtype=bool,
     )
-    return np.ascontiguousarray(display_grid, dtype=np.float64), np.ascontiguousarray(
-        cell_valid, dtype=bool
-    )
+    return np.ascontiguousarray(display_grid, dtype=np.float64), np.ascontiguousarray(cell_valid, dtype=bool)
 
 
 def _filter_arrows_by_kept_curves(
@@ -534,9 +504,7 @@ def _streamline_ncl_impl(
         comet_head=comet_head,
         comet_head_size=comet_head_size,
     )
-    min_mag_bound, max_mag_bound = _vector_engine._validate_magnitude_bounds(
-        min_magnitude, max_magnitude
-    )
+    min_mag_bound, max_mag_bound = _vector_engine._validate_magnitude_bounds(min_magnitude, max_magnitude)
     resolved_zero_label = _vector_engine._resolve_zero_field_label(zero_field_label)
     arrowstyle = _normalize_choice(
         arrowstyle,
@@ -544,9 +512,7 @@ def _streamline_ncl_impl(
         _SUPPORTED_STREAMLINE_ARROWSTYLES,
         case_insensitive=False,
     )
-    interpolation = _normalize_choice(
-        interpolation, "interpolation", _SUPPORTED_INTERPOLATIONS
-    )
+    interpolation = _normalize_choice(interpolation, "interpolation", _SUPPORTED_INTERPOLATIONS)
     integration_direction = _normalize_choice(
         integration_direction, "integration_direction", _SUPPORTED_DIRECTIONS
     )
@@ -554,31 +520,21 @@ def _streamline_ncl_impl(
     alpha = _normalize_artist_alpha(alpha)
     density_scalar = _normalize_density_scalar(density)
 
-    arrowsize_val = _vector_engine._validate_required_positive_finite(
-        arrowsize, "arrowsize"
-    )
+    arrowsize_val = _vector_engine._validate_required_positive_finite(arrowsize, "arrowsize")
     half_angle_val = _vector_engine._validate_required_positive_finite(
         arrow_half_angle_rad, "arrow_half_angle_rad"
     )
     if half_angle_val >= math.pi / 2.0:
-        raise ValueError(
-            f"arrow_half_angle_rad must be < pi/2, got {arrow_half_angle_rad!r}"
-        )
-    step_size_val = _vector_engine._validate_positive_finite_optional(
-        step_size, "step_size"
-    )
+        raise ValueError(f"arrow_half_angle_rad must be < pi/2, got {arrow_half_angle_rad!r}")
+    step_size_val = _vector_engine._validate_positive_finite_optional(step_size, "step_size")
     min_line_spacing_val = _vector_engine._validate_positive_finite_optional(
         min_line_spacing, "min_line_spacing"
     )
-    min_distance_val = _vector_engine._validate_non_negative_finite_optional(
-        min_distance, "min_distance"
-    )
+    min_distance_val = _vector_engine._validate_non_negative_finite_optional(min_distance, "min_distance")
     min_arrow_spacing_val = _vector_engine._validate_non_negative_finite_optional(
         min_arrow_spacing, "min_arrow_spacing"
     )
-    arrow_length_val = _vector_engine._validate_positive_finite_optional(
-        arrow_length, "arrow_length"
-    )
+    arrow_length_val = _vector_engine._validate_positive_finite_optional(arrow_length, "arrow_length")
     min_step_factor_val = _vector_engine._validate_required_positive_finite(
         min_step_factor, "min_step_factor", allow_zero=True
     )
@@ -588,27 +544,17 @@ def _streamline_ncl_impl(
         else None
     )
     arrow_stride_val = _normalize_positive_int(arrow_stride, "arrow_stride")
-    length_check_count_val = _normalize_positive_int(
-        length_check_count, "length_check_count"
-    )
-    validated_crossover_count = _normalize_int(
-        crossover_check_count, "crossover_check_count"
-    )
-    crossover_check_count_val = (
-        0 if not broken_streamlines else validated_crossover_count
-    )
+    length_check_count_val = _normalize_positive_int(length_check_count, "length_check_count")
+    validated_crossover_count = _normalize_int(crossover_check_count, "crossover_check_count")
+    crossover_check_count_val = 0 if not broken_streamlines else validated_crossover_count
 
-    effective_map_direction = (
-        (ncl_preset != "profile") if map_direction is None else bool(map_direction)
-    )
+    effective_map_direction = (ncl_preset != "profile") if map_direction is None else bool(map_direction)
 
     if existing_result is None:
         if polar:
             u, v = _vector_engine._convert_polar_to_cartesian(u, v)
-        x_coords, y_coords, u_arr, v_arr, color, linewidth = (
-            _prepare_rectilinear_axes_and_fields(
-                x, y, u, v, color=color, linewidth=linewidth
-            )
+        x_coords, y_coords, u_arr, v_arr, color, linewidth = _prepare_rectilinear_axes_and_fields(
+            x, y, u, v, color=color, linewidth=linewidth
         )
         cyclic_x = bool(cyclic)
         magnitude = np.hypot(u_arr, v_arr)
@@ -637,9 +583,7 @@ def _streamline_ncl_impl(
         float(x_coords[-1])
         if has_closed_cyclic_endpoint
         else (
-            float(x_coords[0]) + float(period_x)
-            if cyclic_x and len(x_coords) >= 2
-            else float(x_coords[-1])
+            float(x_coords[0]) + float(period_x) if cyclic_x and len(x_coords) >= 2 else float(x_coords[-1])
         )
     )
     _artist_helpers._update_axes_datalim_for_grid(
@@ -658,12 +602,9 @@ def _streamline_ncl_impl(
         _vector_engine._resolve_artist_coordinate_context(axes, transform)
     )
     is_polar_axes = _vector_engine._is_matplotlib_polar_axes(axes)
-    effective_target_crs = (
-        getattr(axes, "projection", None) if regridded else transform
-    )
+    effective_target_crs = getattr(axes, "projection", None) if regridded else transform
     geographic_cos_lat = bool(
-        effective_map_direction
-        and _is_geographic_transform(axes, effective_target_crs)
+        effective_map_direction and _is_geographic_transform(axes, effective_target_crs)
     )
 
     valid_magnitude = magnitude[np.isfinite(magnitude)]
@@ -704,9 +645,7 @@ def _streamline_ncl_impl(
                 axes,
                 linewidth,
                 color,
-                lc.cmap
-                if use_empty_colormapping
-                else _artist_helpers._resolve_cmap(cmap, allow_none=True),
+                lc.cmap if use_empty_colormapping else _artist_helpers._resolve_cmap(cmap, allow_none=True),
                 lc.norm if use_empty_colormapping else norm,
                 arrowsize_val,
                 arrowstyle,
@@ -796,9 +735,7 @@ def _streamline_ncl_impl(
     if max_mag_bound is not None:
         in_range_mask &= magnitude <= max_mag_bound
     in_range_magnitude = magnitude[in_range_mask]
-    max_mag_for_result = (
-        float(np.max(in_range_magnitude)) if in_range_magnitude.size > 0 else None
-    )
+    max_mag_for_result = float(np.max(in_range_magnitude)) if in_range_magnitude.size > 0 else None
 
     vx0 = float(axes.bbox.x0)
     vy0 = float(axes.bbox.y0)
@@ -806,9 +743,7 @@ def _streamline_ncl_impl(
     vy1 = float(axes.bbox.y1)
 
     has_open_wrap_cell = bool(
-        cyclic_x
-        and ((float(x_coords[0]) + float(period_x)) - float(x_coords[-1]))
-        > 1e-9 * float(period_x)
+        cyclic_x and ((float(x_coords[0]) + float(period_x)) - float(x_coords[-1])) > 1e-9 * float(period_x)
     )
     trace_x = x_coords
     trace_u = u_arr
@@ -824,11 +759,7 @@ def _streamline_ncl_impl(
         if (vx1 > vx0 and vy1 > vy0 and in_range_magnitude.size > 0)
         else None
     )
-    if (
-        grid_display is not None
-        and has_open_wrap_cell
-        and not np.any(grid_display[1][:, -1])
-    ):
+    if grid_display is not None and has_open_wrap_cell and not np.any(grid_display[1][:, -1]):
         ext_x, _ = _extend_open_cyclic_fields(x_coords, period_x, dtype=np.float64)
         ext_display = _compute_display_grid_and_validity(
             ext_x,
@@ -838,10 +769,14 @@ def _streamline_ncl_impl(
             period_x=period_x,
         )
         if ext_display is not None and np.any(ext_display[1][:, -1]):
-            trace_x, [trace_u, trace_v] = _extend_open_cyclic_fields(
+            ext_trace_x, ext_fields = _extend_open_cyclic_fields(
                 x_coords, period_x, u_arr, v_arr, dtype=np.float64
             )
-            grid_display = ext_display
+            if ext_fields[0] is not None and ext_fields[1] is not None:
+                trace_x = ext_trace_x
+                trace_u = ext_fields[0]
+                trace_v = ext_fields[1]
+                grid_display = ext_display
 
     shaft_points = np.empty((0, 2), dtype=np.float64)
     packed_data_points = np.empty((0, 2), dtype=np.float64)
@@ -850,9 +785,7 @@ def _streamline_ncl_impl(
     arrow_data = np.empty((0, 2), dtype=np.float64)
     arrow_curve_idx = np.empty(0, dtype=np.intp)
 
-    if grid_display is not None and (
-        validated_start_points is None or len(validated_start_points) > 0
-    ):
+    if grid_display is not None and (validated_start_points is None or len(validated_start_points) > 0):
         display_grid, cell_valid = grid_display
         (
             raw_data_points,
@@ -913,22 +846,18 @@ def _streamline_ncl_impl(
                         raw_display_points,
                     )
                 )
-                arrow_disp, arrow_data, arrow_curve_idx = (
-                    _filter_arrows_by_kept_curves(
-                        arrow_disp, arrow_data, arrow_curve_idx, keep_len
-                    )
+                arrow_disp, arrow_data, arrow_curve_idx = _filter_arrows_by_kept_curves(
+                    arrow_disp, arrow_data, arrow_curve_idx, keep_len
                 )
 
         if len(raw_curve_offsets) > 1:
             if bake_display_geometry:
-                shaft_points, _, packed_curve_offsets, keep = (
-                    _vector_engine._bake_packed_display_curves(
-                        raw_display_points,
-                        raw_curve_offsets,
-                        artist_transform,
-                        artist_inverse_transform,
-                        _display_points_to_data,
-                    )
+                shaft_points, _, packed_curve_offsets, keep = _vector_engine._bake_packed_display_curves(
+                    raw_display_points,
+                    raw_curve_offsets,
+                    artist_transform,
+                    artist_inverse_transform,
+                    _display_points_to_data,
                 )
                 if is_polar_axes and len(shaft_points) > 0:
                     shaft_points = _vector_engine._unwrap_polar_packed_curves(
@@ -937,15 +866,11 @@ def _streamline_ncl_impl(
                 if np.all(keep):
                     packed_data_points = raw_data_points
                 elif np.any(keep):
-                    (packed_data_points,) = (
-                        _vector_engine._repack_selected_packed_arrays(
-                            raw_curve_offsets, keep, raw_data_points
-                        )[:1]
-                    )
-                    arrow_disp, arrow_data, arrow_curve_idx = (
-                        _filter_arrows_by_kept_curves(
-                            arrow_disp, arrow_data, arrow_curve_idx, keep
-                        )
+                    (packed_data_points,) = _vector_engine._repack_selected_packed_arrays(
+                        raw_curve_offsets, keep, raw_data_points
+                    )[:1]
+                    arrow_disp, arrow_data, arrow_curve_idx = _filter_arrows_by_kept_curves(
+                        arrow_disp, arrow_data, arrow_curve_idx, keep
                     )
                 else:
                     packed_data_points = np.empty((0, 2), dtype=np.float64)
@@ -979,16 +904,12 @@ def _streamline_ncl_impl(
     arrow_lwd_values = None
 
     if n_valid > 0 and (line_width_field is not None or use_multicolor_lines):
-        mid_indices = (
-            packed_curve_offsets[:-1] + packed_curve_offsets[1:]
-        ) // 2
+        mid_indices = (packed_curve_offsets[:-1] + packed_curve_offsets[1:]) // 2
         mid_points = packed_data_points[mid_indices]
 
         if line_width_field is not None:
             raw_widths = _sample_field(line_width_field, mid_points)
-            curve_linewidths = np.where(
-                np.isfinite(raw_widths), raw_widths, float(line_width_default)
-            )
+            curve_linewidths = np.where(np.isfinite(raw_widths), raw_widths, float(line_width_default))
             if len(arrow_data) > 0:
                 raw_arrow_widths = _sample_field(line_width_field, arrow_data)
                 arrow_lwd_values = np.where(
@@ -1004,16 +925,12 @@ def _streamline_ncl_impl(
                 arrow_scalars = _sample_field(color_field, arrow_data)
         elif use_multicolor_lines:
             raw_c_colors = _sample_field(color_field, mid_points)
-            curve_scalars = np.where(
-                np.isfinite(raw_c_colors), raw_c_colors, float(color_default)
-            )
+            curve_scalars = np.where(np.isfinite(raw_c_colors), raw_c_colors, float(color_default))
             if len(arrow_data) > 0:
                 arrow_scalars = curve_scalars[arrow_curve_idx]
 
     streamlines: Any = []
-    line_scalars: np.ndarray | None = (
-        np.empty(0, dtype=np.float64) if use_multicolor_lines else None
-    )
+    line_scalars: np.ndarray | None = np.empty(0, dtype=np.float64) if use_multicolor_lines else None
     line_widths: Any = None
     filled_polygons: Any = np.empty((0, 3, 2), dtype=np.float64)
     polygon_facecolors: Any = []
@@ -1024,9 +941,7 @@ def _streamline_ncl_impl(
         if taper_eff:
             base_taper_lw = float(mean_lwd)
             lw_tail, lw_head = (
-                (0.25 * base_taper_lw, 1.8 * base_taper_lw)
-                if taper_lw_pair is None
-                else taper_lw_pair
+                (0.25 * base_taper_lw, 1.8 * base_taper_lw) if taper_lw_pair is None else taper_lw_pair
             )
             alpha_scale = 1.0 if alpha is None else float(alpha)
             metric_pts = (
@@ -1063,28 +978,21 @@ def _streamline_ncl_impl(
                     tip_scalars[arrow_curve_idx],
                 )
         else:
-            shafts = _vector_engine._slice_packed_curves(
-                shaft_points, packed_curve_offsets
-            )
+            shafts = _vector_engine._slice_packed_curves(shaft_points, packed_curve_offsets)
 
         arrow_verts = np.empty((0, 3, 2), dtype=np.float64)
         arrow_sources = np.empty(0, dtype=np.intp)
         arrow_scalars_kept = np.empty(0, dtype=np.float64)
-        arrow_lwd_kept = (
-            np.empty(0, dtype=np.float64) if arrow_lwd_values is not None else None
-        )
+        arrow_lwd_kept = np.empty(0, dtype=np.float64) if arrow_lwd_values is not None else None
 
         if len(arrow_disp) > 0 and not (taper_eff and (use_comet_head or style_norm == "comet")):
             if arrow_lwd_values is not None:
                 head_lengths_px = np.maximum(
-                    base_arrow_px
-                    * (1.0 + 0.15 * np.maximum(0.0, arrow_lwd_values - 1.0)),
+                    base_arrow_px * (1.0 + 0.15 * np.maximum(0.0, arrow_lwd_values - 1.0)),
                     1.0,
                 )
             else:
-                head_lengths_px = np.full(
-                    len(arrow_disp), arrow_length_px, dtype=np.float64
-                )
+                head_lengths_px = np.full(len(arrow_disp), arrow_length_px, dtype=np.float64)
 
             display_arrow_verts = np.asarray(
                 _rs_build_streamline_arrow_geometry(
@@ -1108,18 +1016,14 @@ def _streamline_ncl_impl(
                     allow_partial=True,
                 )
                 if data_arrow_pts is not None:
-                    data_arrow_verts = np.asarray(
-                        data_arrow_pts, dtype=np.float64
-                    ).reshape(-1, n_verts, 2)
+                    data_arrow_verts = np.asarray(data_arrow_pts, dtype=np.float64).reshape(-1, n_verts, 2)
                     finite_valid = np.isfinite(data_arrow_verts).all(axis=(1, 2))
                     if np.any(finite_valid):
                         arrow_verts = data_arrow_verts[finite_valid]
                         if bake_display_geometry and is_polar_axes:
-                            arrow_verts = (
-                                _vector_engine._unwrap_polar_arrow_vertices(
-                                    arrow_verts,
-                                    tip_index=1 if arrowstyle == "->" else 0,
-                                )
+                            arrow_verts = _vector_engine._unwrap_polar_arrow_vertices(
+                                arrow_verts,
+                                tip_index=1 if arrowstyle == "->" else 0,
                             )
                         arrow_sources = arrow_curve_idx[finite_valid]
                         if use_multicolor_lines and arrow_scalars is not None:
@@ -1127,9 +1031,7 @@ def _streamline_ncl_impl(
                         if arrow_lwd_values is not None:
                             arrow_lwd_kept = arrow_lwd_values[finite_valid]
 
-        shaft_linewidths_arg = (
-            curve_linewidths if line_width_field is not None else float(linewidth)
-        )
+        shaft_linewidths_arg = curve_linewidths if line_width_field is not None else float(linewidth)
 
         if taper_eff:
             streamlines = taper_segs
@@ -1179,41 +1081,33 @@ def _streamline_ncl_impl(
                 arrow_scalars_kept = head_scalars_kept
         elif arrowstyle == "->":
             if use_segment_colors:
-                streamlines, line_scalars, line_widths = (
-                    _artist_helpers._assemble_colored_open_head_segments(
-                        shaft_segments=shaft_segments,
-                        seg_scalars=seg_scalars,
-                        seg_linewidths=seg_linewidths,
-                        tip_scalars=arrow_scalars_kept,
-                        glyph_linewidths=arrow_lwd_kept,
-                        head_segments=arrow_verts,
-                        source_positions=np.arange(len(arrow_verts), dtype=np.intp),
-                        use_linewidth_field=line_width_field is not None,
-                    )
+                streamlines, line_scalars, line_widths = _artist_helpers._assemble_colored_open_head_segments(
+                    shaft_segments=shaft_segments,
+                    seg_scalars=seg_scalars,
+                    seg_linewidths=seg_linewidths,
+                    tip_scalars=arrow_scalars_kept,
+                    glyph_linewidths=arrow_lwd_kept,
+                    head_segments=arrow_verts,
+                    source_positions=np.arange(len(arrow_verts), dtype=np.intp),
+                    use_linewidth_field=line_width_field is not None,
                 )
             else:
-                streamlines, line_scalars, line_widths = (
-                    _artist_helpers._assemble_open_head_streamlines(
-                        shafts=shafts,
-                        shaft_colors=curve_scalars if use_multicolor_lines else None,
-                        shaft_linewidths=shaft_linewidths_arg,
-                        head_segments=arrow_verts,
-                        source_positions=arrow_sources,
-                        use_multicolor_lines=use_multicolor_lines,
-                        use_linewidth_field=line_width_field is not None,
-                        head_linewidths=arrow_lwd_kept,
-                    )
+                streamlines, line_scalars, line_widths = _artist_helpers._assemble_open_head_streamlines(
+                    shafts=shafts,
+                    shaft_colors=curve_scalars if use_multicolor_lines else None,
+                    shaft_linewidths=shaft_linewidths_arg,
+                    head_segments=arrow_verts,
+                    source_positions=arrow_sources,
+                    use_multicolor_lines=use_multicolor_lines,
+                    use_linewidth_field=line_width_field is not None,
+                    head_linewidths=arrow_lwd_kept,
                 )
         else:
             filled_polygons = arrow_verts
             head_lw_source = (
                 arrow_lwd_kept
                 if arrow_lwd_kept is not None
-                else (
-                    np.empty(0, dtype=np.float64)
-                    if line_width_field is not None
-                    else float(linewidth)
-                )
+                else (np.empty(0, dtype=np.float64) if line_width_field is not None else float(linewidth))
             )
             (
                 streamlines,
@@ -1225,13 +1119,9 @@ def _streamline_ncl_impl(
             ) = _artist_helpers._prepare_filled_head_artists_with_style(
                 shafts=shaft_segments if use_segment_colors else shafts,
                 shaft_colors=(
-                    seg_scalars
-                    if use_segment_colors
-                    else (curve_scalars if use_multicolor_lines else None)
+                    seg_scalars if use_segment_colors else (curve_scalars if use_multicolor_lines else None)
                 ),
-                shaft_linewidths=(
-                    seg_linewidths if use_segment_colors else shaft_linewidths_arg
-                ),
+                shaft_linewidths=(seg_linewidths if use_segment_colors else shaft_linewidths_arg),
                 filled_polygons=filled_polygons,
                 polygon_sources=np.arange(len(filled_polygons), dtype=np.intp),
                 head_scalars=arrow_scalars_kept,
@@ -1276,16 +1166,11 @@ def _streamline_ncl_impl(
         resolved_zero_label=resolved_zero_label,
         has_vectors=(n_valid > 0),
         polygon_scalars=(
-            arrow_scalars_kept
-            if (use_filled_heads and use_multicolor_lines and n_valid > 0)
-            else None
+            arrow_scalars_kept if (use_filled_heads and use_multicolor_lines and n_valid > 0) else None
         ),
-        polygon_alpha=(
-            float(taper_alpha_pair[1] * alpha_scale)
-            if (taper_eff and use_comet_head)
-            else None
-        ),
+        polygon_alpha=(float(taper_alpha_pair[1] * alpha_scale) if (taper_eff and use_comet_head) else None),
     )
+
     def _apply_taper_to_lc(line_coll: Any) -> None:
         if not taper_eff:
             return
@@ -1303,6 +1188,8 @@ def _streamline_ncl_impl(
             line_coll._alpha = None
 
     if synced is None:
+        if existing_result is None:
+            raise RuntimeError("existing_result must not be None when syncing in place")
         _apply_taper_to_lc(existing_result.lines)
         existing_result.resolution = resolution
         existing_result.max_magnitude = max_mag_for_result

@@ -5,6 +5,7 @@ from typing import Any, Literal
 from collections.abc import Iterable
 
 import matplotlib as mpl
+import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import matplotlib.transforms as mtransforms
 import numpy as np
@@ -74,9 +75,7 @@ def add_equal_axes(ax, loc, pad, width):
     if not axes:
         raise ValueError("ax must contain at least one matplotlib.axes.Axes instance")
     if not all(isinstance(item, Axes) for item in axes):
-        raise TypeError(
-            "ax must be a matplotlib.axes.Axes instance or an array-like of Axes"
-        )
+        raise TypeError("ax must be a matplotlib.axes.Axes instance or an array-like of Axes")
     fig = axes[0].get_figure()
     if fig is None:
         raise ValueError("All axes must belong to a figure")
@@ -107,13 +106,11 @@ def add_equal_axes(ax, loc, pad, width):
         y0_new = bbox.y1 + pad
         y1_new = y0_new + width
     else:
-        raise ValueError(
-            f"Invalid location '{loc}'. Must be one of: 'left', 'right', 'bottom', 'top'"
-        )
+        raise ValueError(f"Invalid location '{loc}'. Must be one of: 'left', 'right', 'bottom', 'top'")
 
     # Create new Axes.
     bbox_new = mtransforms.Bbox.from_extents(x0_new, y0_new, x1_new, y1_new)
-    ax_new = fig.add_axes(bbox_new)
+    ax_new = fig.add_axes(bbox_new.bounds)
 
     return ax_new
 
@@ -182,6 +179,8 @@ def add_centered_axes(
 
     bbox = mtransforms.Bbox.union([ax1.get_position(), ax2.get_position()])
     fig = ax1.get_figure()
+    if fig is None:
+        raise ValueError("ax1 and ax2 must be attached to a figure")
 
     if loc in {"bottom", "top"}:
         center = (bbox.x0 + bbox.x1) / 2.0
@@ -208,7 +207,7 @@ def add_centered_axes(
         x1_new = x0_new + width
 
     bbox_new = mtransforms.Bbox.from_extents(x0_new, y0_new, x1_new, y1_new)
-    return fig.add_axes(bbox_new)
+    return fig.add_axes(bbox_new.bounds)
 
 
 def createFigure(figsize=(12, 8), dpi=300, subplotAdj=None, **kwargs):
@@ -240,33 +239,31 @@ def _convert_x_to_float(x: Any) -> np.ndarray:
 
     if np.issubdtype(values.dtype, np.datetime64):
         result = np.asarray(
-            mpl.dates.date2num(values.astype("datetime64[us]").astype(object)),
+            mdates.date2num(values.astype("datetime64[us]").astype(object)),
             dtype=np.float64,
         )
-        if has_mask:
+        if mask is not None and has_mask:
             result = result.copy()
             result[mask] = np.nan
         return result
 
     if values.dtype == object:
-        if has_mask:
+        if mask is not None and has_mask:
             valid = ~mask
             result = np.full(values.shape, np.nan, dtype=np.float64)
             if np.any(valid):
                 try:
-                    result[valid] = np.asarray(
-                        mpl.dates.date2num(values[valid]), dtype=np.float64
-                    )
+                    result[valid] = np.asarray(mdates.date2num(values[valid]), dtype=np.float64)
                 except (TypeError, ValueError):
                     result[valid] = values[valid].astype(np.float64)
             return result
         try:
-            return np.asarray(mpl.dates.date2num(values), dtype=np.float64)
+            return np.asarray(mdates.date2num(values), dtype=np.float64)
         except (TypeError, ValueError):
             pass
 
     result = values.astype(np.float64, copy=has_mask)
-    if has_mask:
+    if mask is not None and has_mask:
         result[mask] = np.nan
     return result
 
@@ -309,7 +306,7 @@ def _auto_gradient_resolution(ax: Axes, resolution: Any) -> tuple[int, int]:
         return nx, ny
 
     if np.isscalar(resolution):
-        value = int(resolution)
+        value = int(np.asarray(resolution).item())
         if value < 2:
             raise ValueError("resolution must be at least 2")
         return value, value
@@ -317,9 +314,7 @@ def _auto_gradient_resolution(ax: Axes, resolution: Any) -> tuple[int, int]:
     try:
         nx, ny = resolution
     except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "resolution must be 'auto', an integer, or an (nx, ny) pair"
-        ) from exc
+        raise ValueError("resolution must be 'auto', an integer, or an (nx, ny) pair") from exc
 
     nx = int(nx)
     ny = int(ny)
@@ -498,9 +493,7 @@ def gradient_fill_between(
     if not runs:
         raise ValueError("gradient_fill_between requires at least two finite points")
 
-    prepared_runs: list[
-        tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float, float]]
-    ] = []
+    prepared_runs: list[tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float, float]]] = []
     overall_xmin = np.inf
     overall_xmax = -np.inf
     overall_ymin = np.inf

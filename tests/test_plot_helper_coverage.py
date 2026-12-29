@@ -180,23 +180,19 @@ class TestCartopyVectorHelpers:
         v_grid = np.array([[10.0, 20.0], [30.0, 40.0]])
         scalar = np.array([[100.0, 200.0], [300.0, 400.0]])
 
-        x_1d, y_1d, u_out, v_out, [scalar_out] = (
-            _extract_regular_grid_from_regridded_vectors(
-                x_grid,
-                y_grid,
-                u_grid,
-                v_grid,
-                [scalar],
-            )
+        x_1d, y_1d, u_out, v_out, [scalar_out] = _extract_regular_grid_from_regridded_vectors(
+            x_grid,
+            y_grid,
+            u_grid,
+            v_grid,
+            [scalar],
         )
 
         np.testing.assert_allclose(x_1d, np.array([10.0, 20.0]))
         np.testing.assert_allclose(y_1d, np.array([-5.0, 5.0]))
         np.testing.assert_allclose(u_out, np.array([[3.0, 4.0], [1.0, 2.0]]))
         np.testing.assert_allclose(v_out, np.array([[30.0, 40.0], [10.0, 20.0]]))
-        np.testing.assert_allclose(
-            scalar_out, np.array([[300.0, 400.0], [100.0, 200.0]])
-        )
+        np.testing.assert_allclose(scalar_out, np.array([[300.0, 400.0], [100.0, 200.0]]))
 
     def test_regrid_cartopy_vectors_handles_invalid_points_and_scalar_fields(self):
         class FakeInterpolator:
@@ -247,18 +243,16 @@ class TestCartopyVectorHelpers:
             sys.modules,
             {"scipy": fake_scipy, "scipy.interpolate": fake_interp_module},
         ):
-            x_target, y_target, u_target, v_target, scalar_target = (
-                _regrid_cartopy_vectors(
-                    FakeSrcCrs(),
-                    FakeTargetProj(),
-                    (2, 2),
-                    x,
-                    y,
-                    u,
-                    v,
-                    scalar,
-                    target_extent=(0.0, 1.0, 0.0, 1.0),
-                )
+            x_target, y_target, u_target, v_target, scalar_target = _regrid_cartopy_vectors(
+                FakeSrcCrs(),
+                FakeTargetProj(),
+                (2, 2),
+                x,
+                y,
+                u,
+                v,
+                scalar,
+                target_extent=(0.0, 1.0, 0.0, 1.0),
             )
 
         assert x_target.shape == (2, 2)
@@ -282,9 +276,7 @@ class TestCartopyVectorHelpers:
             with pytest.raises(ImportError, match="scipy is required"):
                 _regrid_cartopy_vectors(
                     src_crs=Mock(),
-                    target_proj=SimpleNamespace(
-                        x_limits=(0.0, 1.0), y_limits=(0.0, 1.0)
-                    ),
+                    target_proj=SimpleNamespace(x_limits=(0.0, 1.0), y_limits=(0.0, 1.0)),
                     regrid_shape=(2, 2),
                     x=np.array([0.0, 1.0]),
                     y=np.array([0.0, 1.0]),
@@ -356,9 +348,7 @@ class TestGridPrepareAndEntryHelpers:
             y=y,
             u=u,
             v=v,
-            transform=SimpleNamespace(
-                _as_mpl_transform=lambda current_ax: ("mpl", current_ax)
-            ),
+            transform=SimpleNamespace(_as_mpl_transform=lambda current_ax: ("mpl", current_ax)),
             regrid_shape=None,
             curvilinear_regrid_shape=None,
             target_extent=None,
@@ -449,10 +439,8 @@ class TestGridPrepareAndEntryHelpers:
                 )
 
         fake_interp = types.ModuleType("skyborn.interp")
-        fake_interp.rcm2rgrid = (
-            lambda lat2d, lon2d, field_stack, lat1d, lon1d, msg, meta: np.asarray(
-                field_stack, dtype=float
-            )
+        fake_interp.rcm2rgrid = lambda lat2d, lon2d, field_stack, lat1d, lon1d, msg, meta: np.asarray(
+            field_stack, dtype=float
         )
         with patch.dict(sys.modules, {"skyborn.interp": fake_interp}):
             fields = _rcm2rgrid_fields(
@@ -913,9 +901,7 @@ class TestGeometryHelpers:
         assert _display_points_to_data(transform, np.array([[np.nan, 1.0]])) is None
 
         bad_inverse = SimpleNamespace(
-            transform=lambda values: np.full_like(
-                np.asarray(values, dtype=float), np.nan
-            )
+            transform=lambda values: np.full_like(np.asarray(values, dtype=float), np.nan)
         )
         assert (
             _display_points_to_data(
@@ -940,9 +926,7 @@ class TestGeometryHelpers:
             dx=1.0,
             dy=1.0,
         )
-        assert (
-            _local_display_jacobian(_BadTransform(), np.array([0.5, 0.5]), grid) is None
-        )
+        assert _local_display_jacobian(_BadTransform(), np.array([0.5, 0.5]), grid) is None
 
         transform = Affine2D().scale(2.0, 3.0)
         jacobian = _local_display_jacobian(transform, np.array([0.5, 0.5]), grid)
@@ -957,9 +941,7 @@ class TestGeometryHelpers:
             dx=0.0,
             dy=1.0,
         )
-        assert (
-            _local_display_jacobian(Affine2D(), np.array([0.0, 0.0]), tiny_grid) is None
-        )
+        assert _local_display_jacobian(Affine2D(), np.array([0.0, 0.0]), tiny_grid) is None
 
         class FailingStepTransform:
             def transform(self, values):
@@ -1004,24 +986,16 @@ class TestStyleHelpers:
     def test_curly_head_axes_dimensions_handles_invalid_inputs_and_fallbacks(self):
         axes = SimpleNamespace(bbox=SimpleNamespace(width=200.0, height=100.0))
 
-        assert _curly_head_axes_dimensions(
-            axes, "bad", max_magnitude=10.0, arrowsize=1.0
-        ) == (0.0, 0.0)
-        assert _curly_head_axes_dimensions(
-            None, 5.0, max_magnitude=10.0, arrowsize=1.0
-        ) == (0.0, 0.0)
-        assert _curly_head_axes_dimensions(
-            axes, -1.0, max_magnitude=10.0, arrowsize=1.0
-        ) == (0.0, 0.0)
+        assert _curly_head_axes_dimensions(axes, "bad", max_magnitude=10.0, arrowsize=1.0) == (0.0, 0.0)
+        assert _curly_head_axes_dimensions(None, 5.0, max_magnitude=10.0, arrowsize=1.0) == (0.0, 0.0)
+        assert _curly_head_axes_dimensions(axes, -1.0, max_magnitude=10.0, arrowsize=1.0) == (0.0, 0.0)
 
         class BadAxes:
             @property
             def bbox(self):
                 raise RuntimeError("bad bbox")
 
-        assert _curly_head_axes_dimensions(
-            BadAxes(), 5.0, max_magnitude=10.0, arrowsize=1.0
-        ) == (0.0, 0.0)
+        assert _curly_head_axes_dimensions(BadAxes(), 5.0, max_magnitude=10.0, arrowsize=1.0) == (0.0, 0.0)
 
         head_length, head_width = _curly_head_axes_dimensions(
             axes,
@@ -1038,20 +1012,18 @@ class TestStyleHelpers:
         with pytest.raises(ValueError, match="different glyph anchors"):
             _resolve_curly_anchor_alias("tail", "mid")
 
-        color, linewidth, facecolor, edgecolor, vmin, vmax = (
-            _resolve_curly_style_aliases(
-                color=None,
-                c="k",
-                linewidth=None,
-                linewidths=2.0,
-                facecolor=None,
-                facecolors="gold",
-                edgecolor=None,
-                edgecolors="navy",
-                norm=None,
-                vmin=0.0,
-                vmax=5.0,
-            )
+        color, linewidth, facecolor, edgecolor, vmin, vmax = _resolve_curly_style_aliases(
+            color=None,
+            c="k",
+            linewidth=None,
+            linewidths=2.0,
+            facecolor=None,
+            facecolors="gold",
+            edgecolor=None,
+            edgecolors="navy",
+            norm=None,
+            vmin=0.0,
+            vmax=5.0,
         )
         assert color == "k"
         assert linewidth == 2.0
@@ -1134,17 +1106,11 @@ class TestStyleHelpers:
 
         with pytest.raises(ValueError, match="Use only one of 'c' or 'color'"):
             _resolve_scatter_aliases("k", {"color": "r"})
-        with pytest.raises(
-            ValueError, match="Use only one of 'linewidth' or 'linewidths'"
-        ):
+        with pytest.raises(ValueError, match="Use only one of 'linewidth' or 'linewidths'"):
             _resolve_scatter_aliases(None, {"linewidth": 1.0, "linewidths": 2.0})
-        with pytest.raises(
-            ValueError, match="Use only one of 'facecolor' or 'facecolors'"
-        ):
+        with pytest.raises(ValueError, match="Use only one of 'facecolor' or 'facecolors'"):
             _resolve_scatter_aliases(None, {"facecolor": "k", "facecolors": "r"})
-        with pytest.raises(
-            ValueError, match="Use only one of 'edgecolor' or 'edgecolors'"
-        ):
+        with pytest.raises(ValueError, match="Use only one of 'edgecolor' or 'edgecolors'"):
             _resolve_scatter_aliases(None, {"edgecolor": "k", "edgecolors": "r"})
 
 
@@ -1254,9 +1220,7 @@ class TestCoordinateHelpers:
             candidate_shape=(2, 2),
             target_dims=("y", "x"),
         )
-        np.testing.assert_array_equal(
-            normalized, np.array([[True, False], [False, True]])
-        )
+        np.testing.assert_array_equal(normalized, np.array([[True, False], [False, True]]))
 
         np.testing.assert_allclose(
             _axis_coordinate_1d(np.array([1.0, 2.0]), "x"),
@@ -1320,9 +1284,7 @@ class TestCoordinateHelpers:
 
         assert _coerce_matching_plot_field(None, (2, 2)) == (None, False)
         assert _coerce_matching_plot_field("k", (2, 2)) == (None, False)
-        field, is_field = _coerce_matching_plot_field(
-            np.arange(4.0).reshape(2, 2), (2, 2)
-        )
+        field, is_field = _coerce_matching_plot_field(np.arange(4.0).reshape(2, 2), (2, 2))
         assert is_field is True
         np.testing.assert_allclose(field, np.arange(4.0).reshape(2, 2))
         assert _coerce_matching_plot_field(np.arange(3.0), (2, 2)) == (None, False)
@@ -1331,9 +1293,7 @@ class TestCoordinateHelpers:
             True,
         )
 
-        x_axes, y_axes = _extract_meshgrid_axes(
-            np.array([1.0, 2.0]), np.array([3.0, 4.0])
-        )
+        x_axes, y_axes = _extract_meshgrid_axes(np.array([1.0, 2.0]), np.array([3.0, 4.0]))
         np.testing.assert_allclose(x_axes, np.array([1.0, 2.0]))
         np.testing.assert_allclose(y_axes, np.array([3.0, 4.0]))
         with pytest.raises(ValueError, match="1D axes or meshgrid-like 2D x/y"):
@@ -1364,23 +1324,15 @@ class TestCoordinateHelpers:
         color = np.array([[100.0, 200.0, 300.0], [400.0, 500.0, 600.0]])
         linewidth = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
 
-        x_norm, y_norm, u_norm, v_norm, color_norm, linewidth_norm = (
-            _normalize_regular_grid_orientation(
-                x, y, u, v, color=color, linewidth=linewidth
-            )
+        x_norm, y_norm, u_norm, v_norm, color_norm, linewidth_norm = _normalize_regular_grid_orientation(
+            x, y, u, v, color=color, linewidth=linewidth
         )
         np.testing.assert_allclose(x_norm, np.array([0.0, 1.0, 2.0]))
         np.testing.assert_allclose(y_norm, np.array([0.0, 10.0]))
         np.testing.assert_allclose(u_norm, np.array([[6.0, 5.0, 4.0], [3.0, 2.0, 1.0]]))
-        np.testing.assert_allclose(
-            v_norm, np.array([[60.0, 50.0, 40.0], [30.0, 20.0, 10.0]])
-        )
-        np.testing.assert_allclose(
-            color_norm, np.array([[600.0, 500.0, 400.0], [300.0, 200.0, 100.0]])
-        )
-        np.testing.assert_allclose(
-            linewidth_norm, np.array([[6.0, 5.0, 4.0], [3.0, 2.0, 1.0]])
-        )
+        np.testing.assert_allclose(v_norm, np.array([[60.0, 50.0, 40.0], [30.0, 20.0, 10.0]]))
+        np.testing.assert_allclose(color_norm, np.array([[600.0, 500.0, 400.0], [300.0, 200.0, 100.0]]))
+        np.testing.assert_allclose(linewidth_norm, np.array([[6.0, 5.0, 4.0], [3.0, 2.0, 1.0]]))
 
     def test_masked_array_subset_and_selection_mask_regressions(self):
         bool_masked = np.ma.array(
@@ -1443,21 +1395,15 @@ class TestCoordinateHelpers:
         )
 
         # Genuinely non-uniform float32 axes must still be detected as non-uniform.
-        plev_f32 = np.array(
-            [1000, 925, 850, 700, 500, 300, 200, 100, 50, 10], dtype=np.float32
-        )
+        plev_f32 = np.array([1000, 925, 850, 700, 500, 300, 200, 100, 50, 10], dtype=np.float32)
         assert _axis_is_uniform(plev_f32) is False
-        assert (
-            _axis_is_uniform(np.array([0.0, 1.0, 2.01, 3.0], dtype=np.float32)) is False
-        )
+        assert _axis_is_uniform(np.array([0.0, 1.0, 2.01, 3.0], dtype=np.float32)) is False
 
         # _extract_meshgrid_axes and _normalize_regular_grid_orientation preserve float32.
         x_ex, y_ex = _extract_meshgrid_axes(lon_f32[:5], lat_f32[:4])
         assert x_ex.dtype == np.float32 and y_ex.dtype == np.float32
         u = np.ones((4, 5), dtype=float)
-        x_n, y_n, *_ = _normalize_regular_grid_orientation(
-            lon_f32[:5][::-1], lat_f32[:4][::-1], u, u
-        )
+        x_n, y_n, *_ = _normalize_regular_grid_orientation(lon_f32[:5][::-1], lat_f32[:4][::-1], u, u)
         assert x_n.dtype == np.float32 and y_n.dtype == np.float32
 
     def test_geographic_cell_edges_clamp_and_2d_longitude_unwrap(self):
@@ -1509,13 +1455,8 @@ class TestCoordinateHelpers:
         assert _is_geographic_crs(None) is False
         assert _is_geographic_crs(SimpleNamespace(is_geographic=True)) is True
         assert _is_geographic_crs(SimpleNamespace(is_geographic=False)) is False
-        assert (
-            _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "latlong"}))
-            is True
-        )
-        assert (
-            _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "merc"})) is False
-        )
+        assert _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "latlong"})) is True
+        assert _is_geographic_crs(SimpleNamespace(proj4_params={"proj": "merc"})) is False
 
     def test_vectorized_open_arrow_and_edge_size_helpers_match_scalar(self):
         mags = np.array([-2.0, 0.0, 3.5, 10.0, 25.0, np.nan])
@@ -1553,9 +1494,7 @@ class TestVectorEngineHelpers:
         try:
             ax.projection = object()
             transform = Affine2D().translate(1.0, 2.0) + ax.transData
-            artist_transform, inverse_transform, baked = (
-                _resolve_artist_coordinate_context(ax, transform)
-            )
+            artist_transform, inverse_transform, baked = _resolve_artist_coordinate_context(ax, transform)
             assert artist_transform is ax.transData
             assert inverse_transform is not None
             assert baked is True
@@ -1564,9 +1503,7 @@ class TestVectorEngineHelpers:
 
         bad_axes = SimpleNamespace(
             projection=object(),
-            transData=SimpleNamespace(
-                inverted=lambda: (_ for _ in ()).throw(RuntimeError("bad"))
-            ),
+            transData=SimpleNamespace(inverted=lambda: (_ for _ in ()).throw(RuntimeError("bad"))),
         )
         artist_transform, inverse_transform, baked = _resolve_artist_coordinate_context(
             bad_axes,
@@ -1632,12 +1569,8 @@ class TestVectorEngineHelpers:
             density=1.0,
             start_points=None,
             min_distance=None,
-            sample_grid_field_array=lambda grid, field, points: np.full(
-                len(points), np.nan
-            ),
-            thin_ncl_mapped_candidates=lambda mapped_points, spacing: np.array(
-                [], dtype=int
-            ),
+            sample_grid_field_array=lambda grid, field, points: np.full(len(points), np.nan),
+            thin_ncl_mapped_candidates=lambda mapped_points, spacing: np.array([], dtype=int),
         )
         assert empty == []
 
@@ -1651,9 +1584,7 @@ class TestVectorEngineHelpers:
             min_distance=None,
             sample_grid_field_array=lambda grid, field, points: np.ones(len(points)),
             thin_ncl_display_candidates=lambda display_points, bbox, spacing: None,
-            thin_ncl_mapped_candidates=lambda mapped_points, spacing: np.array(
-                [0], dtype=int
-            ),
+            thin_ncl_mapped_candidates=lambda mapped_points, spacing: np.array([0], dtype=int),
         )
         assert len(selected) == 1
 
@@ -1676,9 +1607,7 @@ class TestVectorEngineHelpers:
             density=1.0,
             start_points=None,
             ncl_preset=None,
-            sample_grid_field_array=lambda grid, field, points: np.arange(
-                len(points), dtype=float
-            ),
+            sample_grid_field_array=lambda grid, field, points: np.arange(len(points), dtype=float),
         )
         assert candidates.shape[1] == 2
         np.testing.assert_allclose(magnitudes, np.arange(len(candidates), dtype=float))
@@ -1690,9 +1619,7 @@ class TestVectorEngineHelpers:
                 density=1.0,
                 start_points=np.array([1.0, 2.0, 3.0]),
                 ncl_preset=None,
-                sample_grid_field_array=lambda grid, field, points: np.arange(
-                    len(points), dtype=float
-                ),
+                sample_grid_field_array=lambda grid, field, points: np.arange(len(points), dtype=float),
             )
 
         calls = {"count": 0}
@@ -1785,9 +1712,9 @@ class TestVectorEngineHelpers:
                     np.array([[0.0, 0.0], [1.0, 0.0]]),
                     np.array([[0.0, 0.0], [1.0, 0.0]]),
                 ),
-                evaluate_ncl_display_curve_fn=lambda *args, **kwargs: (
-                    _ for _ in ()
-                ).throw(TypeError("unexpected failure")),
+                evaluate_ncl_display_curve_fn=lambda *args, **kwargs: (_ for _ in ()).throw(
+                    TypeError("unexpected failure")
+                ),
             )
 
     def test_grid_validation_covers_remaining_error_paths(self):
@@ -1889,9 +1816,7 @@ class TestVectorEngineHelpers:
                 ],
                 dtype=float,
             )
-            batch_builder = Mock(
-                return_value=(open_head_segments, np.array([0], dtype=int))
-            )
+            batch_builder = Mock(return_value=(open_head_segments, np.array([0], dtype=int)))
 
             result = _curly_vector_ncl_impl(
                 ax,
@@ -2127,17 +2052,13 @@ class TestScatterCoverage:
     def test_public_scatter_argument_validation(self):
         fig, ax = plt.subplots(figsize=(4, 3))
         try:
-            with pytest.raises(
-                TypeError, match="expects at least x and y positional arguments"
-            ):
+            with pytest.raises(TypeError, match="expects at least x and y positional arguments"):
                 public_scatter()
 
             with pytest.raises(TypeError, match="requires x and y arguments"):
                 public_scatter(ax, np.array([0.0, 1.0]))
 
-            with pytest.raises(
-                TypeError, match="received too many positional arguments"
-            ):
+            with pytest.raises(TypeError, match="received too many positional arguments"):
                 public_scatter(
                     ax,
                     np.array([0.0, 1.0]),
@@ -2164,9 +2085,7 @@ class TestScatterCoverage:
                 cell_geometry={"kind": np.array("rectilinear")},
             )
 
-        with pytest.raises(
-            ValueError, match="placement='cells' requires gridded coordinates"
-        ):
+        with pytest.raises(ValueError, match="placement='cells' requires gridded coordinates"):
             _resolve_placement(
                 "cells",
                 cell_geometry=None,
@@ -2271,9 +2190,7 @@ class TestScatterCoverage:
 
         fig, ax = plt.subplots(figsize=(4, 3))
         try:
-            empty_collection = _scatter_impl(
-                ax, np.array([np.nan]), np.array([0.0]), zorder=7.0
-            )
+            empty_collection = _scatter_impl(ax, np.array([np.nan]), np.array([0.0]), zorder=7.0)
             assert empty_collection.get_zorder() == pytest.approx(7.0)
 
             collection = _scatter_impl(
@@ -3042,9 +2959,7 @@ class TestVectorKeyCoverage:
                 reference_speed=2.0,
                 max_arrow_length=0.08,
             )
-            bad_fraction.curly_vector_set.glyph_length_axes_fraction.side_effect = (
-                ValueError("bad")
-            )
+            bad_fraction.curly_vector_set.glyph_length_axes_fraction.side_effect = ValueError("bad")
             bad_fraction.curly_vector_set.max_magnitude = "bad"
             bad_fraction.curly_vector_set.ref_length_fraction = object()
             assert bad_fraction._calculate_arrow_length() == pytest.approx(0.16)
@@ -3146,11 +3061,7 @@ class TestVectorWrapperCoverage:
             vector_module._native_helpers,
             "_call_native_trace_ncl_direction_with_display",
             lambda *args, **kwargs: trace_via_native(
-                native_trace_context=(
-                    kwargs.get("native_trace_context", args[1])
-                    if len(args) > 1
-                    else None
-                )
+                native_trace_context=(kwargs.get("native_trace_context", args[1]) if len(args) > 1 else None)
             ),
         )
         traced = vector_module._trace_ncl_direction_with_display(
@@ -3183,9 +3094,7 @@ class TestVectorWrapperCoverage:
             return real_import(name, *args, **kwargs)
 
         with patch("builtins.__import__", side_effect=_raising_import):
-            with pytest.raises(
-                ImportError, match="scipy is required for non-uniform grid support"
-            ):
+            with pytest.raises(ImportError, match="scipy is required for non-uniform grid support"):
                 _regrid_non_uniform_vectors_to_uniform(x, y, u, v)
 
         fake_interp_module = types.ModuleType("scipy.interpolate")
@@ -3197,9 +3106,7 @@ class TestVectorWrapperCoverage:
             sys.modules,
             {"scipy": fake_scipy, "scipy.interpolate": fake_interp_module},
         ):
-            with pytest.raises(
-                ValueError, match="must match the non-uniform grid shape"
-            ):
+            with pytest.raises(ValueError, match="must match the non-uniform grid shape"):
                 _regrid_non_uniform_vectors_to_uniform(x, y, np.ones((2, 2)), v)
 
             with pytest.raises(ValueError, match="Non-uniform scalar style fields"):
@@ -3321,9 +3228,7 @@ class TestPlotGeometryAndBugFixRegressions:
             )
 
             key = curly_vector_key(ax, res, U=6.0)
-            assert key.arrow_length == pytest.approx(
-                res.glyph_length_axes_fraction(6.0)
-            )
+            assert key.arrow_length == pytest.approx(res.glyph_length_axes_fraction(6.0))
             with pytest.raises(TypeError, match="multiple values for argument 'ax'"):
                 curly_vector_key(ax, res, ax=ax)
         finally:
@@ -3362,12 +3267,8 @@ class TestPlotGeometryAndBugFixRegressions:
         from skybornplot._adapters.grid_prepare import _has_cyclic_longitude_endpoint
 
         assert bool(_has_cyclic_longitude_endpoint(np.array([0.0]))) is False
-        gx_src, gy_src = np.meshgrid(
-            np.linspace(0.0, 10.0, 3), np.linspace(0.0, 5.0, 2)
-        )
-        x_2d, y_2d, _, _, _ = _prepare_source_vector_grid(
-            gx_src, gy_src, np.ones((2, 3)), np.zeros((2, 3))
-        )
+        gx_src, gy_src = np.meshgrid(np.linspace(0.0, 10.0, 3), np.linspace(0.0, 5.0, 2))
+        x_2d, y_2d, _, _, _ = _prepare_source_vector_grid(gx_src, gy_src, np.ones((2, 3)), np.zeros((2, 3)))
         assert x_2d.shape == (3,) and y_2d.shape == (2,)
         with pytest.raises(ValueError, match="must match the source"):
             _prepare_source_vector_grid(
@@ -3386,27 +3287,21 @@ class TestPlotGeometryAndBugFixRegressions:
         # Inverted axis shadows, colors='none' with hatches, and all-NaN contourpy
         fig3, ax3 = plt.subplots()
         try:
-            gx, gy = np.meshgrid(
-                np.linspace(0.0, 10.0, 25), np.linspace(100.0, 1000.0, 25)
-            )
+            gx, gy = np.meshgrid(np.linspace(0.0, 10.0, 25), np.linspace(100.0, 1000.0, 25))
             gz = np.exp(-((gx - 5.0) ** 2 + ((gy - 550.0) / 150.0) ** 2))
             ax3.set_ylim(1000.0, 100.0)
             cs_inv = shadow_contourf(gx, gy, gz, levels=[0.4, 0.8], ax=ax3)
             # With inverted y-axis, interior peak [0.4, 0.8] should still emit a shadow
             assert len(cs_inv._skyborn_shadow_artists) >= 2
 
-            cs_hatch = shadow_contourf(
-                gx, gy, gz, levels=[0.2, 0.8], colors="none", hatches=["//"], ax=ax3
-            )
+            cs_hatch = shadow_contourf(gx, gy, gz, levels=[0.2, 0.8], colors="none", hatches=["//"], ax=ax3)
             assert len(cs_hatch._skyborn_shadow_artists) > 0
 
             from skybornplot.contour import _resolve_contourpy_levels
 
             all_nan = np.ma.masked_invalid(np.full((4, 4), np.nan))
             assert _resolve_contourpy_levels(all_nan, None, False) is None
-            np.testing.assert_allclose(
-                _resolve_contourpy_levels(all_nan, [0.0, 1.0], False), [0.0, 1.0]
-            )
+            np.testing.assert_allclose(_resolve_contourpy_levels(all_nan, [0.0, 1.0], False), [0.0, 1.0])
         finally:
             plt.close(fig3)
 
@@ -3417,9 +3312,7 @@ class TestPlotGeometryAndBugFixRegressions:
             x_g = np.array([0.0, 1.0, 2.0])
             y1_g = np.array([3.0, 1.5, 0.0])
             y2_g = np.array([0.0, 1.5, 3.0])
-            gf = gradient_fill_between(
-                ax4, x_g, y1_g, y2_g, edge_mode="y1", resolution=(5, 31)
-            )
+            gf = gradient_fill_between(ax4, x_g, y1_g, y2_g, edge_mode="y1", resolution=(5, 31))
             arr = np.asarray(gf.images[0].get_array())
             # Left column x=0: y1=3 (top) -> 0.0, y2=0 (bottom) -> 1.0
             assert arr[-1, 0] < 0.2 and arr[0, 0] > 0.8
@@ -3447,9 +3340,7 @@ class TestPlotGeometryAndBugFixRegressions:
         from skybornplot.nclcurly_core import _ncl_curly_core
 
         with pytest.raises(ValueError, match=r"\(N, 2\)"):
-            contour_arrows_core.select_arrow_end_distances(
-                np.array([0.0, 1.0, 2.0]), 2.0, 2, 0.2, None
-            )
+            contour_arrows_core.select_arrow_end_distances(np.array([0.0, 1.0, 2.0]), 2.0, 2, 0.2, None)
 
         with pytest.raises(ValueError, match="non-negative"):
             contour_arrows_core.select_arrow_end_distances(

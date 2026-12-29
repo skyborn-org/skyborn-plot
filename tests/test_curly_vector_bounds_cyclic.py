@@ -123,9 +123,7 @@ def test_magnitude_bounds_prevent_outlier_compression_auto_scale():
 
     fig, (ax_unbounded, ax_bounded) = plt.subplots(1, 2, figsize=(10, 4))
     try:
-        res_unbounded = curly_vector(
-            ax_unbounded, x, y, u, v, start_points=np.array([[3.5, 3.5]])
-        )
+        res_unbounded = curly_vector(ax_unbounded, x, y, u, v, start_points=np.array([[3.5, 3.5]]))
         res_bounded = curly_vector(
             ax_bounded,
             x,
@@ -204,9 +202,7 @@ def test_polar_input_parity_negative_mask_and_dataset():
         assert len(segs_polar) == len(segs_cart) > 0
         for s_p, s_c in zip(segs_polar, segs_cart):
             np.testing.assert_allclose(s_p, s_c, rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(
-            res_polar.magnitude, res_cart.magnitude, rtol=1e-12, atol=1e-12
-        )
+        np.testing.assert_allclose(res_polar.magnitude, res_cart.magnitude, rtol=1e-12, atol=1e-12)
 
         # Negative speeds must be masked to NaN; zero speeds remain finite 0.0
         speed_neg = speed.copy()
@@ -223,9 +219,7 @@ def test_polar_input_parity_negative_mask_and_dataset():
         )
         fig_ds, ax_ds = plt.subplots(figsize=(4, 4))
         try:
-            res_ds = curly_vector(
-                ds, x="x", y="y", u="spd", v="ang", ax=ax_ds, polar=True, density=1.2
-            )
+            res_ds = curly_vector(ds, x="x", y="y", u="spd", v="ang", ax=ax_ds, polar=True, density=1.2)
             assert len(res_ds.lines.get_segments()) == len(segs_cart)
         finally:
             plt.close(fig_ds)
@@ -245,9 +239,7 @@ def test_zero_field_label_lifecycle_and_refresh():
         assert res_none.zero_field_text is None
         assert len(axes[0, 0].texts) == 0
 
-        res_false = curly_vector(
-            axes[0, 1], x, y, u_zero, v_zero, zero_field_label=False
-        )
+        res_false = curly_vector(axes[0, 1], x, y, u_zero, v_zero, zero_field_label=False)
         assert res_false.zero_field_text is None
         assert len(axes[0, 1].texts) == 0
 
@@ -405,9 +397,7 @@ def test_cyclic_cartopy_polar_stereo_wraps_and_plate_carree_no_slash(closed):
         ctx_valid = res_ps.lines.get_segments()[0]
         assert np.all(np.isfinite(ctx_valid))
         # Ensure segments cross the prime meridian (x=0 in NorthPolarStereo!)
-        crosses_seam = any(
-            (np.min(seg[:, 0]) < 0.0 < np.max(seg[:, 0])) for seg in segs
-        )
+        crosses_seam = any((np.min(seg[:, 0]) < 0.0 < np.max(seg[:, 0])) for seg in segs)
         assert crosses_seam, "PolarStereo cyclic glyph must cross prime meridian seam"
     finally:
         plt.close(fig_ps)
@@ -419,9 +409,7 @@ def test_cyclic_cartopy_polar_stereo_wraps_and_plate_carree_no_slash(closed):
     v_g = 2.0 * np.sin(np.deg2rad(Lon_g))
 
     fig_pc = plt.figure(figsize=(8, 4))
-    ax_pc = fig_pc.add_subplot(
-        1, 1, 1, projection=ccrs.PlateCarree(central_longitude=180)
-    )
+    ax_pc = fig_pc.add_subplot(1, 1, 1, projection=ccrs.PlateCarree(central_longitude=180))
     ax_pc.set_global()
     try:
         res_pc = curly_vector(
@@ -439,9 +427,7 @@ def test_cyclic_cartopy_polar_stereo_wraps_and_plate_carree_no_slash(closed):
         assert len(segs_pc) > 0
         for seg in segs_pc:
             jumps = np.hypot(np.diff(seg[:, 0]), np.diff(seg[:, 1]))
-            assert np.all(jumps < 60.0), (
-                f"PlateCarree wrap slash detected: {jumps.max()}"
-            )
+            assert np.all(jumps < 60.0), f"PlateCarree wrap slash detected: {jumps.max()}"
     finally:
         plt.close(fig_pc)
 
@@ -558,9 +544,7 @@ def test_cyclic_closed_2pi_polar_grid_period_and_curly_vector():
     u_open = np.full((len(r), len(theta_open)), 1.0, dtype=float)
     v_open = np.zeros_like(u_open)
 
-    fig, (ax_c, ax_o) = plt.subplots(
-        1, 2, figsize=(8, 4), dpi=100, subplot_kw={"projection": "polar"}
-    )
+    fig, (ax_c, ax_o) = plt.subplots(1, 2, figsize=(8, 4), dpi=100, subplot_kw={"projection": "polar"})
     try:
         res_c = curly_vector(ax_c, theta_closed, r, u_closed, v_closed, cyclic=True)
         res_o = curly_vector(ax_o, theta_open, r, u_open, v_open, cyclic=True)

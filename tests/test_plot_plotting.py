@@ -310,9 +310,7 @@ class TestAddCenteredAxes:
         axes[0].set_position([0.1, 0.2, 0.3, 0.6])
         axes[1].set_position([0.55, 0.2, 0.3, 0.6])
 
-        cax = add_centered_axes(
-            axes[0], axes[1], loc="bottom", pad=0.04, width=0.03, length=0.5
-        )
+        cax = add_centered_axes(axes[0], axes[1], loc="bottom", pad=0.04, width=0.03, length=0.5)
         position = cax.get_position()
 
         assert position.x0 == pytest.approx(0.225)
@@ -342,9 +340,7 @@ class TestAddCenteredAxes:
         axes[0].set_position([0.2, 0.2, 0.25, 0.6])
         axes[1].set_position([0.55, 0.3, 0.25, 0.4])
 
-        cax = add_centered_axes(
-            axes[0], axes[1], loc="left", pad=0.04, width=0.03, length=0.4
-        )
+        cax = add_centered_axes(axes[0], axes[1], loc="left", pad=0.04, width=0.03, length=0.4)
         position = cax.get_position()
 
         assert position.x0 == pytest.approx(0.13)
@@ -378,9 +374,7 @@ class TestAddCenteredAxes:
         data = np.arange(9).reshape(3, 3)
         image = axes[0].imshow(data)
         axes[1].imshow(data)
-        cax = add_centered_axes(
-            axes[0], axes[1], loc="bottom", pad=0.05, width=0.04, length=0.5
-        )
+        cax = add_centered_axes(axes[0], axes[1], loc="bottom", pad=0.05, width=0.04, length=0.5)
 
         colorbar = fig.colorbar(image, cax=cax, orientation="horizontal")
 
@@ -395,9 +389,7 @@ class TestGradientFillBetween:
         fig, ax = plt.subplots(figsize=(4, 3))
         x = np.array([0.0, 1.0, 2.0], dtype=object)
 
-        result = gradient_fill_between(
-            ax, x, [0.0, 1.0, 0.0], [2.0, 3.0, 2.0], resolution=8
-        )
+        result = gradient_fill_between(ax, x, [0.0, 1.0, 0.0], [2.0, 3.0, 2.0], resolution=8)
 
         assert result.images[0].get_extent()[:2] == [0.0, 2.0]
         plt.close(fig)
@@ -515,9 +507,7 @@ class TestGradientFillBetween:
 
     def test_gradient_fill_between_remove_ignores_already_removed_artists(self):
         fig, ax = plt.subplots(figsize=(4, 3))
-        result = gradient_fill_between(
-            ax, np.linspace(0, 1, 5), np.linspace(0, 1, 5), np.linspace(1, 2, 5)
-        )
+        result = gradient_fill_between(ax, np.linspace(0, 1, 5), np.linspace(0, 1, 5), np.linspace(1, 2, 5))
 
         class AlreadyRemoved:
             def remove(self):
@@ -606,9 +596,7 @@ class TestGradientFillBetween:
         fig, ax = plt.subplots(figsize=(4, 3))
         ax.set_xlim(1.0, 9.0)
         ax.set_ylim(1000.0, 100.0)
-        gradient_fill_between(
-            ax, [0.0, 10.0], [200.0, 300.0], [700.0, 800.0], resolution=8
-        )
+        gradient_fill_between(ax, [0.0, 10.0], [200.0, 300.0], [700.0, 800.0], resolution=8)
         assert ax.get_xlim() == pytest.approx((1.0, 9.0))
         assert ax.get_ylim() == pytest.approx((1000.0, 100.0))
         assert ax.yaxis_inverted()
@@ -635,9 +623,7 @@ class TestGradientFillBetween:
         # Masked numeric x, datetime64 x, and object-date x with None at masked index.
         fig, ax = plt.subplots(figsize=(4, 3))
         xm = np.ma.array([-1e6, 0.0, 1.0, 2.0], mask=[True, False, False, False])
-        res_x = gradient_fill_between(
-            ax, xm, [0.0, 0.0, 1.0, 0.0], [2.0, 2.0, 3.0, 2.0], resolution=8
-        )
+        res_x = gradient_fill_between(ax, xm, [0.0, 0.0, 1.0, 0.0], [2.0, 2.0, 3.0, 2.0], resolution=8)
         assert len(res_x.images) == 1
         assert ax.get_xlim()[0] > -10.0
         plt.close(fig)
@@ -650,9 +636,7 @@ class TestGradientFillBetween:
             ),
             mask=[False, False, True, False, False],
         )
-        res_dt = gradient_fill_between(
-            ax, x_dt, np.zeros(5), np.ones(5) * 2.0, resolution=8
-        )
+        res_dt = gradient_fill_between(ax, x_dt, np.zeros(5), np.ones(5) * 2.0, resolution=8)
         assert len(res_dt.images) == 2
         plt.close(fig)
 
@@ -670,15 +654,11 @@ class TestGradientFillBetween:
             ),
             mask=[False, False, True, False, False],
         )
-        res_obj = gradient_fill_between(
-            ax, x_obj, np.zeros(5), np.ones(5) * 2.0, resolution=8
-        )
+        res_obj = gradient_fill_between(ax, x_obj, np.zeros(5), np.ones(5) * 2.0, resolution=8)
         assert len(res_obj.images) == 2
         plt.close(fig)
 
-    def test_gradient_fill_between_skips_argsort_for_monotonic_x_and_handles_unsorted(
-        self, monkeypatch
-    ):
+    def test_gradient_fill_between_skips_argsort_for_monotonic_x_and_handles_unsorted(self, monkeypatch):
         x_asc = np.array([0.0, 1.0, 2.0, 3.0])
         y1 = np.array([0.0, 1.0, 0.5, 1.5])
         y2 = y1 + 2.0
@@ -691,9 +671,7 @@ class TestGradientFillBetween:
 
         monkeypatch.setattr(plotting_module.np, "argsort", forbid_argsort)
         res_asc = gradient_fill_between(ax, x_asc, y1, y2, resolution=8)
-        res_desc = gradient_fill_between(
-            ax, x_asc[::-1], y1[::-1], y2[::-1], resolution=8
-        )
+        res_desc = gradient_fill_between(ax, x_asc[::-1], y1[::-1], y2[::-1], resolution=8)
         np.testing.assert_allclose(
             res_asc.images[0].get_array().filled(np.nan),
             res_desc.images[0].get_array().filled(np.nan),
@@ -703,9 +681,7 @@ class TestGradientFillBetween:
         # Unsorted x still sorts properly and matches ascending result.
         monkeypatch.setattr(plotting_module.np, "argsort", orig_argsort)
         perm = np.array([2, 0, 3, 1])
-        res_unsorted = gradient_fill_between(
-            ax, x_asc[perm], y1[perm], y2[perm], resolution=8
-        )
+        res_unsorted = gradient_fill_between(ax, x_asc[perm], y1[perm], y2[perm], resolution=8)
         np.testing.assert_allclose(
             res_asc.images[0].get_array().filled(np.nan),
             res_unsorted.images[0].get_array().filled(np.nan),
@@ -739,9 +715,7 @@ class TestPlottingIntegration:
 
         # Add marginal plots
         ax_top = add_equal_axes(ax, loc="top", pad=0.02, width=0.08)
-        ax_right = add_equal_axes(
-            ax, loc="right", pad=0.15, width=0.08
-        )  # Further right
+        ax_right = add_equal_axes(ax, loc="right", pad=0.15, width=0.08)  # Further right
 
         # Zonal mean (average over longitude)
         zonal_mean = temp.mean(dim="lon")
@@ -782,16 +756,12 @@ class TestPlottingIntegration:
         temp_jan = temp.isel(time=0)  # January
         temp_jul = temp.isel(time=6)  # July
 
-        im1 = axes[0, 0].contourf(
-            temp.lon, temp.lat, temp_jan, levels=20, cmap="RdYlBu_r"
-        )
+        im1 = axes[0, 0].contourf(temp.lon, temp.lat, temp_jan, levels=20, cmap="RdYlBu_r")
         axes[0, 0].set_title("Temperature - January")
         axes[0, 0].set_xlabel("Longitude")
         axes[0, 0].set_ylabel("Latitude")
 
-        im2 = axes[0, 1].contourf(
-            temp.lon, temp.lat, temp_jul, levels=20, cmap="RdYlBu_r"
-        )
+        im2 = axes[0, 1].contourf(temp.lon, temp.lat, temp_jul, levels=20, cmap="RdYlBu_r")
         axes[0, 1].set_title("Temperature - July")
         axes[0, 1].set_xlabel("Longitude")
 
@@ -799,16 +769,12 @@ class TestPlottingIntegration:
         precip_jan = precip.isel(time=0)
         precip_jul = precip.isel(time=6)
 
-        im3 = axes[1, 0].contourf(
-            precip.lon, precip.lat, precip_jan, levels=20, cmap="Blues"
-        )
+        im3 = axes[1, 0].contourf(precip.lon, precip.lat, precip_jan, levels=20, cmap="Blues")
         axes[1, 0].set_title("Precipitation - January")
         axes[1, 0].set_xlabel("Longitude")
         axes[1, 0].set_ylabel("Latitude")
 
-        im4 = axes[1, 1].contourf(
-            precip.lon, precip.lat, precip_jul, levels=20, cmap="Blues"
-        )
+        im4 = axes[1, 1].contourf(precip.lon, precip.lat, precip_jul, levels=20, cmap="Blues")
         axes[1, 1].set_title("Precipitation - July")
         axes[1, 1].set_xlabel("Longitude")
 

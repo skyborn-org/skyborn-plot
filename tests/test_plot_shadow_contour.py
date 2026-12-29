@@ -152,30 +152,19 @@ def test_arrow_contour_adds_sign_directed_arrows_to_closed_levels():
     assert isinstance(result, QuadContourSet)
     assert len(line_artists) == 2
     assert all(isinstance(artist, LineCollection) for artist in line_artists)
-    assert all(
-        artist._skyborn_contour_kind == "arrow_contour" for artist in line_artists
-    )
+    assert all(artist._skyborn_contour_kind == "arrow_contour" for artist in line_artists)
     assert not result.get_visible()
 
     positive_lines = [
-        artist
-        for artist in line_artists
-        if artist._skyborn_contour_level == pytest.approx(0.5)
+        artist for artist in line_artists if artist._skyborn_contour_level == pytest.approx(0.5)
     ]
     negative_lines = [
-        artist
-        for artist in line_artists
-        if artist._skyborn_contour_level == pytest.approx(-0.5)
+        artist for artist in line_artists if artist._skyborn_contour_level == pytest.approx(-0.5)
     ]
     assert len(positive_lines) == 1
     assert len(negative_lines) == 1
-    assert all(
-        artist._skyborn_contour_direction == "clockwise" for artist in positive_lines
-    )
-    assert all(
-        artist._skyborn_contour_direction == "counterclockwise"
-        for artist in negative_lines
-    )
+    assert all(artist._skyborn_contour_direction == "clockwise" for artist in positive_lines)
+    assert all(artist._skyborn_contour_direction == "counterclockwise" for artist in negative_lines)
     assert all(len(artist.get_segments()) == 5 for artist in line_artists)
 
     for start, end in positive_lines[0]._skyborn_contour_arrow_segments:
@@ -209,10 +198,7 @@ def test_arrow_contour_can_reverse_positive_closed_direction():
         positive_direction="counterclockwise",
     )
 
-    artists_by_level = {
-        artist._skyborn_contour_level: artist
-        for artist in result._skyborn_contour_arrows
-    }
+    artists_by_level = {artist._skyborn_contour_level: artist for artist in result._skyborn_contour_arrows}
     positive_line = artists_by_level[0.5]
     negative_line = artists_by_level[-0.5]
 
@@ -251,10 +237,7 @@ def test_arrow_contour_uses_visual_direction_on_inverted_axes():
         arrow_count=1,
     )
 
-    artists_by_level = {
-        artist._skyborn_contour_level: artist
-        for artist in result._skyborn_contour_arrows
-    }
+    artists_by_level = {artist._skyborn_contour_level: artist for artist in result._skyborn_contour_arrows}
     positive_line = artists_by_level[0.5]
     negative_line = artists_by_level[-0.5]
 
@@ -413,10 +396,7 @@ def test_arrow_contour_preserves_contour_linestyles():
         negative_linestyles="dashed",
     )
 
-    artists_by_level = {
-        artist._skyborn_contour_level: artist
-        for artist in result._skyborn_contour_arrows
-    }
+    artists_by_level = {artist._skyborn_contour_level: artist for artist in result._skyborn_contour_arrows}
     _assert_linestyle_equal(
         artists_by_level[-0.5].get_linestyles()[0],
         result.get_linestyles()[0],
@@ -444,10 +424,7 @@ def test_arrow_contour_preserves_contour_linestyles():
         linestyles=[(3.0, (2.0, 4.0)), "dashdot"],
     )
 
-    artists_by_level = {
-        artist._skyborn_contour_level: artist
-        for artist in result._skyborn_contour_arrows
-    }
+    artists_by_level = {artist._skyborn_contour_level: artist for artist in result._skyborn_contour_arrows}
     _assert_linestyle_equal(
         artists_by_level[-0.5].get_linestyles()[0],
         result.get_linestyles()[0],
@@ -707,9 +684,7 @@ def test_shadow_contourf_layered_preserves_alpha_and_hatches():
     fill_artists = result._skyborn_shadow_artists[1::2]
     assert len(fill_artists) > 0
     # Check alpha on artists that have the attribute
-    alpha_artists = [
-        a for a in fill_artists if hasattr(a, "get_alpha") and a.get_alpha() is not None
-    ]
+    alpha_artists = [a for a in fill_artists if hasattr(a, "get_alpha") and a.get_alpha() is not None]
     if alpha_artists:
         assert all(artist.get_alpha() == 0.7 for artist in alpha_artists)
 
@@ -979,10 +954,7 @@ def test_arrow_contour_accepts_filled_style():
         arrow_style="filled",
     )
 
-    kinds = {
-        getattr(artist, "_skyborn_contour_kind", None)
-        for artist in result._skyborn_contour_arrows
-    }
+    kinds = {getattr(artist, "_skyborn_contour_kind", None) for artist in result._skyborn_contour_arrows}
     assert "arrow_contour_heads" in kinds
     fig.canvas.draw()
     plt.close(fig)
@@ -1006,9 +978,7 @@ def _sample_dipole_field(
     sigma_y = 1.2 * y_span
     z = 6.0 * np.exp(
         -(((xx - pos_center[0]) / sigma_x) ** 2 + ((yy - pos_center[1]) / sigma_y) ** 2)
-    ) - 6.0 * np.exp(
-        -(((xx - neg_center[0]) / sigma_x) ** 2 + ((yy - neg_center[1]) / sigma_y) ** 2)
-    )
+    ) - 6.0 * np.exp(-(((xx - neg_center[0]) / sigma_x) ** 2 + ((yy - neg_center[1]) / sigma_y) ** 2))
     return x, y, z, pos_center, neg_center
 
 
@@ -1032,16 +1002,8 @@ def _assert_dipole_circulation_in_display(
         assert lvl in by_level, f"Missing level {lvl}"
         artists = by_level[lvl]
         is_positive = lvl > 0.0
-        want_cw = (
-            positive_direction == "clockwise"
-            if is_positive
-            else positive_direction != "clockwise"
-        )
-        expected_dir = (
-            ("clockwise" if want_cw else "counterclockwise")
-            if lvl in closed_levels
-            else "forward"
-        )
+        want_cw = positive_direction == "clockwise" if is_positive else positive_direction != "clockwise"
+        expected_dir = ("clockwise" if want_cw else "counterclockwise") if lvl in closed_levels else "forward"
         center = c_pos if is_positive else c_neg
         seg_count = 0
         for artist in artists:
@@ -1062,9 +1024,7 @@ def _assert_dipole_circulation_in_display(
 @pytest.mark.parametrize("y_order", ["asc", "desc"])
 @pytest.mark.parametrize("invert_ylim", [False, True])
 @pytest.mark.parametrize("positive_direction", ["clockwise", "counterclockwise"])
-def test_arrow_contour_open_and_closed_dipole_orientation_matrix(
-    y_order, invert_ylim, positive_direction
-):
+def test_arrow_contour_open_and_closed_dipole_orientation_matrix(y_order, invert_ylim, positive_direction):
     x, y, z, pos_center, neg_center = _sample_dipole_field()
     if y_order == "desc":
         y = y[::-1]
@@ -1084,9 +1044,7 @@ def test_arrow_contour_open_and_closed_dipole_orientation_matrix(
         positive_direction=positive_direction,
         colors="black",
     )
-    _assert_dipole_circulation_in_display(
-        ax, cs, pos_center, neg_center, positive_direction
-    )
+    _assert_dipole_circulation_in_display(ax, cs, pos_center, neg_center, positive_direction)
     fig.canvas.draw()
     plt.close(fig)
 
@@ -1113,25 +1071,21 @@ def test_arrow_contour_inverted_xlim_and_descending_x_open_contours(
         positive_direction=positive_direction,
         colors="black",
     )
-    _assert_dipole_circulation_in_display(
-        ax, cs, pos_center, neg_center, positive_direction
-    )
+    _assert_dipole_circulation_in_display(ax, cs, pos_center, neg_center, positive_direction)
     fig.canvas.draw()
     plt.close(fig)
 
 
 @pytest.mark.parametrize("p_order", ["asc", "desc"])
 @pytest.mark.parametrize("positive_direction", ["clockwise", "counterclockwise"])
-def test_arrow_contour_log_pressure_cross_section_orientation(
-    p_order, positive_direction
-):
+def test_arrow_contour_log_pressure_cross_section_orientation(p_order, positive_direction):
     lat = np.linspace(-20.0, 20.0, 41)
     p = np.geomspace(10.0, 1000.0, 35)
     lat2d, p2d = np.meshgrid(lat, p)
     log_p = np.log10(p2d / 100.0)
-    z = 6.0 * np.exp(
-        -(((lat2d + 10.0) / 12.0) ** 2 + (log_p / 1.1) ** 2)
-    ) - 6.0 * np.exp(-(((lat2d - 10.0) / 12.0) ** 2 + (log_p / 1.1) ** 2))
+    z = 6.0 * np.exp(-(((lat2d + 10.0) / 12.0) ** 2 + (log_p / 1.1) ** 2)) - 6.0 * np.exp(
+        -(((lat2d - 10.0) / 12.0) ** 2 + (log_p / 1.1) ** 2)
+    )
     if p_order == "desc":
         p = p[::-1]
         z = z[::-1, :]
@@ -1151,17 +1105,13 @@ def test_arrow_contour_log_pressure_cross_section_orientation(
         positive_direction=positive_direction,
         colors="black",
     )
-    _assert_dipole_circulation_in_display(
-        ax, cs, (-10.0, 100.0), (10.0, 100.0), positive_direction
-    )
+    _assert_dipole_circulation_in_display(ax, cs, (-10.0, 100.0), (10.0, 100.0), positive_direction)
     fig.canvas.draw()
     plt.close(fig)
 
 
 def test_arrow_contour_small_span_cartesian_axes():
-    x, y, z, pos_center, neg_center = _sample_dipole_field(
-        x_lim=(-1e-6, 1e-6), y_lim=(-5e-7, 5e-7)
-    )
+    x, y, z, pos_center, neg_center = _sample_dipole_field(x_lim=(-1e-6, 1e-6), y_lim=(-5e-7, 5e-7))
     fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
     ax.set_xlim(-1e-6, 1e-6)
     ax.set_ylim(-1e-6, 1e-6)
@@ -1255,9 +1205,7 @@ def test_arrow_contour_2d_curvilinear_grid_open_and_closed(flip_grid):
         positive_direction="counterclockwise",
         colors="black",
     )
-    _assert_dipole_circulation_in_display(
-        ax, cs, pos_center, neg_center, "counterclockwise"
-    )
+    _assert_dipole_circulation_in_display(ax, cs, pos_center, neg_center, "counterclockwise")
     fig.canvas.draw()
     plt.close(fig)
 

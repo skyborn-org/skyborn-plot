@@ -61,7 +61,7 @@ def _get_plot_dataarray(ds: xr.Dataset, value, *, isel=None, role: str) -> xr.Da
 
 
 def _transpose_2d_dataarray_to_dims(
-    da: xr.DataArray, dims: tuple[Hashable, Hashable], *, role: str
+    da: xr.DataArray, dims: tuple[Hashable, ...], *, role: str
 ) -> xr.DataArray:
     if da.ndim != 2:
         raise ValueError(f"{role} must resolve to a 2D array before plotting")
@@ -88,9 +88,7 @@ def _extract_curly_vector_dataset_source(
     if u is None or v is None:
         raise TypeError("u and v must be provided when plotting from a Dataset")
     if (x is None) != (y is None):
-        raise ValueError(
-            "Pass both x and y, or omit both to infer coordinates from ds[u]"
-        )
+        raise ValueError("Pass both x and y, or omit both to infer coordinates from ds[u]")
 
     u_da = _get_plot_dataarray(ds, u, isel=isel, role="u")
     v_da = _get_plot_dataarray(ds, v, isel=isel, role="v")
@@ -135,8 +133,7 @@ def _extract_curly_vector_dataset_source(
         expected_shape = (y_da.size, x_da.size)
         if u_da.shape != expected_shape:
             raise ValueError(
-                f"u/v shape {u_da.shape} does not match the rectilinear x/y grid "
-                f"shape {expected_shape}"
+                f"u/v shape {u_da.shape} does not match the rectilinear x/y grid shape {expected_shape}"
             )
 
         if x_values.size > 1 and x_values[0] > x_values[-1]:
@@ -160,9 +157,7 @@ def _extract_curly_vector_dataset_source(
         if x_da.shape != y_da.shape:
             raise ValueError("2D x and y coordinates must have the same shape")
         if x_da.shape != u_da.shape:
-            raise ValueError(
-                f"2D x/y shape {x_da.shape} must match the u/v shape {u_da.shape}"
-            )
+            raise ValueError(f"2D x/y shape {x_da.shape} must match the u/v shape {u_da.shape}")
     else:
         raise ValueError("x and y must both be 1D or both be 2D")
 
@@ -197,11 +192,7 @@ def _prepare_dataset_style_field(
             array = _filled_scalar_field_array(da.data)
         else:
             raw_data = da.data
-            array = (
-                raw_data
-                if np.ma.isMaskedArray(raw_data)
-                else np.asarray(raw_data)
-            )
+            array = raw_data if np.ma.isMaskedArray(raw_data) else np.asarray(raw_data)
     elif np.ma.isMaskedArray(value):
         array = value
     else:

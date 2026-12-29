@@ -192,9 +192,7 @@ class TestDatasetCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_array_input_forwards_quiver_style_kwargs(
-        self, mock_curly_vector
-    ):
+    def test_curly_vector_array_input_forwards_quiver_style_kwargs(self, mock_curly_vector):
         """The public wrapper should pass through supported quiver-like style kwargs."""
         mock_result = Mock(spec=CurlyVectorPlotSet)
         mock_curly_vector.return_value = mock_result
@@ -230,9 +228,7 @@ class TestDatasetCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_array_input_forwards_quiver_style_aliases(
-        self, mock_curly_vector
-    ):
+    def test_curly_vector_array_input_forwards_quiver_style_aliases(self, mock_curly_vector):
         """The public wrapper should resolve Matplotlib-style aliases."""
         mock_result = Mock(spec=CurlyVectorPlotSet)
         mock_curly_vector.return_value = mock_result
@@ -270,9 +266,7 @@ class TestDatasetCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_dataset_input_resolves_quiver_style_aliases(
-        self, mock_curly_vector, sample_data
-    ):
+    def test_curly_vector_dataset_input_resolves_quiver_style_aliases(self, mock_curly_vector, sample_data):
         """Dataset wrapper should apply aliases before style-field preparation."""
         mock_result = Mock(spec=CurlyVectorPlotSet)
         mock_curly_vector.return_value = mock_result
@@ -311,9 +305,7 @@ class TestDatasetCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_wrapper_default_arrowstyle_matches_core(
-        self, mock_curly_vector, sample_data
-    ):
+    def test_curly_vector_wrapper_default_arrowstyle_matches_core(self, mock_curly_vector, sample_data):
         """Dataset wrapper should use the same default arrowstyle as the core API."""
         fig, ax = plt.subplots(figsize=(8, 6))
         mock_result = Mock(spec=CurlyVectorPlotSet)
@@ -354,9 +346,7 @@ class TestDatasetCurlyVector:
         # Define custom start points
         start_points = np.array([[-5, -2], [0, 0], [5, 2]])
 
-        result = curly_vector(
-            sample_data, x="x", y="y", u="u", v="v", ax=ax, start_points=start_points
-        )
+        result = curly_vector(sample_data, x="x", y="y", u="u", v="v", ax=ax, start_points=start_points)
 
         assert isinstance(result, CurlyVectorPlotSet)
         np.testing.assert_array_equal(result.start_points, start_points)
@@ -372,9 +362,7 @@ class TestDatasetCurlyVector:
         pytest.skip("Transform test requires complex matplotlib transform mocking")
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_converts_crs_like_transform(
-        self, mock_curly_vector, sample_data
-    ):
+    def test_curly_vector_converts_crs_like_transform(self, mock_curly_vector, sample_data):
         """Test CRS-like objects are converted through _as_mpl_transform."""
         fig, ax = plt.subplots(figsize=(8, 6))
         mock_result = Mock(spec=CurlyVectorPlotSet)
@@ -422,9 +410,7 @@ class TestDatasetCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_coerces_arraylike_color_and_linewidth(
-        self, mock_curly_vector, sample_data
-    ):
+    def test_curly_vector_coerces_arraylike_color_and_linewidth(self, mock_curly_vector, sample_data):
         """Array-like color/linewidth inputs should be normalized to ndarrays."""
         mock_result = Mock(spec=CurlyVectorPlotSet)
         mock_curly_vector.return_value = mock_result
@@ -458,9 +444,7 @@ class TestDatasetCurlyVector:
 
     @patch("skybornplot.vector._regrid_cartopy_vectors")
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_regrids_cartopy_vectors(
-        self, mock_curly_vector, mock_regrid_vectors, sample_data
-    ):
+    def test_curly_vector_regrids_cartopy_vectors(self, mock_curly_vector, mock_regrid_vectors, sample_data):
         """Test projection-aware vector regridding before calling curly_vector."""
         fig, ax = plt.subplots(figsize=(8, 6))
         mock_result = Mock(spec=CurlyVectorPlotSet)
@@ -532,9 +516,7 @@ class TestDatasetCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_supports_isel_for_multidimensional_inputs(
-        self, mock_curly_vector
-    ):
+    def test_curly_vector_supports_isel_for_multidimensional_inputs(self, mock_curly_vector):
         """Test that curly_vector can select a 2D slice via isel."""
         mock_result = Mock(spec=CurlyVectorPlotSet)
         mock_curly_vector.return_value = mock_result
@@ -570,19 +552,13 @@ class TestDatasetCurlyVector:
         np.testing.assert_allclose(call_args[0][2], y)
         np.testing.assert_allclose(call_args[0][3], u[1, 2])
         np.testing.assert_allclose(call_args[0][4], v[1, 2])
-        messages = [
-            str(item.message)
-            for item in caught
-            if "Ignoring isel indexers" in str(item.message)
-        ]
+        messages = [str(item.message) for item in caught if "Ignoring isel indexers" in str(item.message)]
         assert len(messages) == 1
 
         plt.close(fig)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_sorts_descending_rectilinear_coordinates(
-        self, mock_curly_vector
-    ):
+    def test_curly_vector_sorts_descending_rectilinear_coordinates(self, mock_curly_vector):
         """Descending 1D x/y coordinates should be normalized for plotting."""
         mock_result = Mock(spec=CurlyVectorPlotSet)
         mock_curly_vector.return_value = mock_result
@@ -720,9 +696,7 @@ class TestDatasetCurlyVector:
 
         fig, ax = plt.subplots(figsize=(8, 6))
 
-        result = curly_vector(
-            sample_data, x="x", y="y", u="u", v="v", ax=ax, density=2, linewidth=1.5
-        )
+        result = curly_vector(sample_data, x="x", y="y", u="u", v="v", ax=ax, density=2, linewidth=1.5)
 
         # Check that curly_vector was called
         mock_curly_vector.assert_called_once()
@@ -832,19 +806,13 @@ class TestDatasetCurlyVectorHelpers:
         assert selected.dims == ("level", "x")
         np.testing.assert_array_equal(selected.data, da.isel(time=1).data)
         np.testing.assert_array_equal(repeated.data, da.isel(time=1).data)
-        messages = [
-            str(item.message)
-            for item in caught
-            if "Ignoring isel indexers" in str(item.message)
-        ]
+        messages = [str(item.message) for item in caught if "Ignoring isel indexers" in str(item.message)]
         assert len(messages) == 1
 
     def test_get_plot_dataarray_rejects_scalar_after_selection(self):
         ds = xr.Dataset({"x": (["time"], np.array([1.0]))})
 
-        with pytest.raises(
-            ValueError, match="x must resolve to at least one dimension"
-        ):
+        with pytest.raises(ValueError, match="x must resolve to at least one dimension"):
             _get_plot_dataarray(ds, "x", isel={"time": 0}, role="x")
 
     def test_get_plot_dataarray_rejects_more_than_2d_after_selection(self):
@@ -977,9 +945,7 @@ class TestDatasetCurlyVectorHelpers:
         v = -u
         scalar = u + 100.0
 
-        x_out, y_out, u_out, v_out, scalars_out = _prepare_source_vector_grid(
-            x, y, u, v, scalars=(scalar,)
-        )
+        x_out, y_out, u_out, v_out, scalars_out = _prepare_source_vector_grid(x, y, u, v, scalars=(scalar,))
 
         np.testing.assert_allclose(x_out, np.array([10.0, 20.0, 30.0]))
         np.testing.assert_allclose(y_out, np.array([40.0, 50.0]))
@@ -996,9 +962,7 @@ class TestDatasetCurlyVectorHelpers:
         v = -u
         scalar = np.full((2, 4), 7.0)
 
-        x_out, y_out, u_out, v_out, scalars_out = _prepare_source_vector_grid(
-            x, y, u, v, scalars=(scalar,)
-        )
+        x_out, y_out, u_out, v_out, scalars_out = _prepare_source_vector_grid(x, y, u, v, scalars=(scalar,))
 
         np.testing.assert_allclose(x_out, np.array([0.0, 90.0, 180.0, 270.0, 360.0]))
         np.testing.assert_allclose(y_out, y)
@@ -1060,9 +1024,7 @@ class TestDatasetCurlyVectorHelpers:
             }
         )
 
-        x_out, y_out, u_out, v_out = _extract_curly_vector_dataset_source(
-            ds, "lon", "lat", "u", "v"
-        )
+        x_out, y_out, u_out, v_out = _extract_curly_vector_dataset_source(ds, "lon", "lat", "u", "v")
 
         np.testing.assert_allclose(x_out, x_values.transpose())
         np.testing.assert_allclose(y_out, y_values.transpose())
@@ -1070,9 +1032,7 @@ class TestDatasetCurlyVectorHelpers:
         np.testing.assert_allclose(v_out, v_values)
 
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_dataset_flips_external_style_fields_with_descending_axes(
-        self, mock_curly_vector
-    ):
+    def test_curly_vector_dataset_flips_external_style_fields_with_descending_axes(self, mock_curly_vector):
         u_values = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
         v_values = -u_values
         color = xr.DataArray(100.0 + u_values, dims=("y", "x"))
@@ -1092,20 +1052,14 @@ class TestDatasetCurlyVectorHelpers:
 
         fig, ax = plt.subplots(figsize=(8, 6))
 
-        curly_vector(
-            ds, x="x", y="y", u="u", v="v", ax=ax, color=color, linewidth=linewidth
-        )
+        curly_vector(ds, x="x", y="y", u="u", v="v", ax=ax, color=color, linewidth=linewidth)
 
         call_args = mock_curly_vector.call_args
         np.testing.assert_allclose(call_args.args[1], np.array([0.0, 1.0, 2.0]))
         np.testing.assert_allclose(call_args.args[2], np.array([0.0, 10.0]))
         expected = u_values[::-1, ::-1]
-        np.testing.assert_allclose(
-            np.asarray(call_args.kwargs["color"], dtype=float), 100.0 + expected
-        )
-        np.testing.assert_allclose(
-            np.asarray(call_args.kwargs["linewidth"], dtype=float), 200.0 + expected
-        )
+        np.testing.assert_allclose(np.asarray(call_args.kwargs["color"], dtype=float), 100.0 + expected)
+        np.testing.assert_allclose(np.asarray(call_args.kwargs["linewidth"], dtype=float), 200.0 + expected)
         assert call_args.args[0] is ax
         assert mock_result is not None
 
@@ -1133,14 +1087,12 @@ class TestDatasetCurlyVectorHelpers:
         v_grid = -u_grid
         scalar_grid = u_grid + 10.0
 
-        x_1d, y_1d, u_out, v_out, scalar_grids = (
-            _extract_regular_grid_from_regridded_vectors(
-                x_grid,
-                y_grid,
-                u_grid,
-                v_grid,
-                [scalar_grid],
-            )
+        x_1d, y_1d, u_out, v_out, scalar_grids = _extract_regular_grid_from_regridded_vectors(
+            x_grid,
+            y_grid,
+            u_grid,
+            v_grid,
+            [scalar_grid],
         )
 
         np.testing.assert_allclose(x_1d, np.array([10.0, 20.0, 30.0]))
@@ -1169,17 +1121,13 @@ class TestCurlyVectorKey:
         mock_set.ref_length_fraction = 0.12
         mock_set.arrowstyle = "->"
         mock_set.arrowsize = 1.0
-        mock_set.glyph_length_axes_fraction.side_effect = (
-            lambda value: float(value) / 100.0
-        )
+        mock_set.glyph_length_axes_fraction.side_effect = lambda value: float(value) / 100.0
         return mock_set
 
     def test_curly_vector_legend_default_ncl_layout(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
-        legend = CurlyVectorKey(
-            ax=ax, curly_vector_set=mock_curly_vector_set, U=10.0, units="m/s"
-        )
+        legend = CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=10.0, units="m/s")
         fig.canvas.draw()
 
         assert legend in ax.artists
@@ -1197,9 +1145,7 @@ class TestCurlyVectorKey:
     def test_curly_vector_legend_uses_plot_glyph_length(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
-        legend = CurlyVectorKey(
-            ax=ax, curly_vector_set=mock_curly_vector_set, U=12.0, units="m/s"
-        )
+        legend = CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=12.0, units="m/s")
 
         assert legend._calculate_arrow_length() == pytest.approx(0.12)
 
@@ -1255,9 +1201,7 @@ class TestCurlyVectorKey:
         finally:
             plt.close(fig)
 
-    def test_curly_vector_legend_supports_horizontal_layout(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_legend_supports_horizontal_layout(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         legend = CurlyVectorKey(
@@ -1311,9 +1255,7 @@ class TestCurlyVectorKey:
 
         plt.close(fig)
 
-    def test_curly_vector_legend_open_arrow_shaft_reaches_tip(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_legend_open_arrow_shaft_reaches_tip(self, mock_curly_vector_set):
         """Open key arrows should render as one connected glyph."""
         fig, ax = plt.subplots(figsize=(8, 6))
 
@@ -1332,9 +1274,7 @@ class TestCurlyVectorKey:
 
         plt.close(fig)
 
-    def test_curly_vector_legend_supports_explicit_xy_axes_position(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_legend_supports_explicit_xy_axes_position(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         legend = CurlyVectorKey(
@@ -1353,9 +1293,7 @@ class TestCurlyVectorKey:
 
         plt.close(fig)
 
-    def test_curly_vector_legend_explicit_label_and_description(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_legend_explicit_label_and_description(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         legend = CurlyVectorKey(
@@ -1400,18 +1338,14 @@ class TestCurlyVectorKeyInternals:
         mock_set.ref_length_fraction = 0.12
         mock_set.arrowstyle = "->"
         mock_set.arrowsize = 1.0
-        mock_set.glyph_length_axes_fraction.side_effect = (
-            lambda value: float(value) / 100.0
-        )
+        mock_set.glyph_length_axes_fraction.side_effect = lambda value: float(value) / 100.0
         return mock_set
 
     def test_curly_vector_key_rejects_invalid_labelpos(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         with pytest.raises(ValueError, match="labelpos must be one of"):
-            CurlyVectorKey(
-                ax=ax, curly_vector_set=mock_curly_vector_set, U=2.0, labelpos="Q"
-            )
+            CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=2.0, labelpos="Q")
 
         plt.close(fig)
 
@@ -1424,21 +1358,15 @@ class TestCurlyVectorKeyInternals:
         plt.close(fig)
 
     @pytest.mark.parametrize("bad_u", [np.nan, np.inf, -1.0, 0.0])
-    def test_curly_vector_key_rejects_non_positive_or_non_finite_u(
-        self, mock_curly_vector_set, bad_u
-    ):
+    def test_curly_vector_key_rejects_non_positive_or_non_finite_u(self, mock_curly_vector_set, bad_u):
         fig, ax = plt.subplots(figsize=(8, 6))
 
-        with pytest.raises(
-            ValueError, match="U must be a finite positive reference magnitude"
-        ):
+        with pytest.raises(ValueError, match="U must be a finite positive reference magnitude"):
             CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=bad_u)
 
         plt.close(fig)
 
-    def test_curly_vector_key_rejects_unsupported_arrowstyle(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_key_rejects_unsupported_arrowstyle(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         with pytest.raises(ValueError, match="arrowstyle must be one of"):
@@ -1451,9 +1379,7 @@ class TestCurlyVectorKeyInternals:
 
         plt.close(fig)
 
-    def test_curly_vector_key_center_label_hides_description(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_key_center_label_hides_description(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         legend = CurlyVectorKey(
@@ -1488,9 +1414,7 @@ class TestCurlyVectorKeyInternals:
         plt.close(fig)
 
     @pytest.mark.parametrize("speed", [10.0, 1.0])
-    def test_calculate_arrow_length_uses_ref_length_fraction_fallback(
-        self, mock_curly_vector_set, speed
-    ):
+    def test_calculate_arrow_length_uses_ref_length_fraction_fallback(self, mock_curly_vector_set, speed):
         fig, ax = plt.subplots(figsize=(8, 6))
         mock_curly_vector_set.glyph_length_axes_fraction.side_effect = ValueError("bad")
 
@@ -1500,9 +1424,7 @@ class TestCurlyVectorKeyInternals:
 
         plt.close(fig)
 
-    def test_calculate_arrow_length_uses_reference_speed_fallback(
-        self, mock_curly_vector_set
-    ):
+    def test_calculate_arrow_length_uses_reference_speed_fallback(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
         mock_curly_vector_set.glyph_length_axes_fraction.side_effect = TypeError("bad")
         mock_curly_vector_set.max_magnitude = None
@@ -1520,9 +1442,7 @@ class TestCurlyVectorKeyInternals:
 
         plt.close(fig)
 
-    def test_calculate_arrow_length_handles_unexpected_exception(
-        self, mock_curly_vector_set
-    ):
+    def test_calculate_arrow_length_handles_unexpected_exception(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
         legend = CurlyVectorKey(
             ax=ax,
@@ -1537,16 +1457,12 @@ class TestCurlyVectorKeyInternals:
 
         plt.close(fig)
 
-    def test_calculate_position_supports_all_corner_locations(
-        self, mock_curly_vector_set
-    ):
+    def test_calculate_position_supports_all_corner_locations(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
         legend = CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=4.0)
 
         legend.loc = "lower left"
-        assert legend._calculate_position() == pytest.approx(
-            (legend.margin, legend.margin)
-        )
+        assert legend._calculate_position() == pytest.approx((legend.margin, legend.margin))
 
         legend.loc = "upper left"
         assert legend._calculate_position() == pytest.approx(
@@ -1596,9 +1512,7 @@ class TestCurlyVectorKeyInternals:
 
         plt.close(fig1)
 
-    def test_draw_returns_early_when_invisible(
-        self, mock_curly_vector_set, monkeypatch
-    ):
+    def test_draw_returns_early_when_invisible(self, mock_curly_vector_set, monkeypatch):
         fig, ax = plt.subplots(figsize=(8, 6))
         legend = CurlyVectorKey(ax=ax, curly_vector_set=mock_curly_vector_set, U=4.0)
         legend.set_visible(False)
@@ -1612,9 +1526,7 @@ class TestCurlyVectorKeyInternals:
 
         plt.close(fig)
 
-    def test_curly_vector_key_rejects_missing_args_and_extra_positionals(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_key_rejects_missing_args_and_extra_positionals(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         with pytest.raises(TypeError, match="expects either"):
@@ -1647,9 +1559,7 @@ class TestCurlyVectorKeyHelper:
     def test_curly_vector_key_basic(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
-        result = curly_vector_key(
-            ax=ax, curly_vector_set=mock_curly_vector_set, U=2.0, units="m/s"
-        )
+        result = curly_vector_key(ax=ax, curly_vector_set=mock_curly_vector_set, U=2.0, units="m/s")
 
         assert isinstance(result, CurlyVectorKey)
         assert result.U == 2.0
@@ -1659,9 +1569,7 @@ class TestCurlyVectorKeyHelper:
 
         plt.close(fig)
 
-    def test_curly_vector_key_uses_current_axes_when_ax_is_omitted(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_key_uses_current_axes_when_ax_is_omitted(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         result = curly_vector_key(mock_curly_vector_set, U=2.0, units="m/s")
@@ -1671,9 +1579,7 @@ class TestCurlyVectorKeyHelper:
 
         plt.close(fig)
 
-    def test_curly_vector_key_accepts_positional_plotset_and_ax_keyword(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_key_accepts_positional_plotset_and_ax_keyword(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         result = curly_vector_key(mock_curly_vector_set, 3.0, ax=ax, labelpos="E")
@@ -1704,9 +1610,7 @@ class TestCurlyVectorKeyHelper:
 
         plt.close(fig)
 
-    def test_curly_vector_key_frame_and_description_options(
-        self, mock_curly_vector_set
-    ):
+    def test_curly_vector_key_frame_and_description_options(self, mock_curly_vector_set):
         fig, ax = plt.subplots(figsize=(8, 6))
 
         result = curly_vector_key(
@@ -1825,9 +1729,7 @@ class TestDatasetCurlyVectorIntegration:
         fig, ax = plt.subplots(figsize=(12, 8))
 
         # Create dataset curly-vector plot
-        quiver_set = curly_vector(
-            wind_data, x="lon", y="lat", u="u", v="v", ax=ax, density=1
-        )
+        quiver_set = curly_vector(wind_data, x="lon", y="lat", u="u", v="v", ax=ax, density=1)
 
         # Add multiple legends
         positions = ["lower left", "lower right", "upper left"]
@@ -1866,7 +1768,8 @@ class TestDatasetCurlyVectorErrorHandling:
 
         # Test with missing variables should raise error
         ds = xr.Dataset(
-            {"u": (["y", "x"], u_data)}, coords={"x": x, "y": y}  # Missing v variable
+            {"u": (["y", "x"], u_data)},
+            coords={"x": x, "y": y},  # Missing v variable
         )
 
         fig, ax = plt.subplots()
@@ -1977,17 +1880,13 @@ class TestCurlyVectorOpenHeadGeometry:
             )
             assert data_polylines.shape == (2, 3, 2)
             np.testing.assert_array_equal(sources, np.array([0, 1], dtype=int))
-            disp_polylines = transform.transform(data_polylines.reshape(-1, 2)).reshape(
-                -1, 3, 2
-            )
+            disp_polylines = transform.transform(data_polylines.reshape(-1, 2)).reshape(-1, 3, 2)
             for idx, (curve, hlen, hwid) in enumerate(
                 zip(display_curves, head_lengths, head_widths, strict=True)
             ):
                 ref = open_arrow_geometry_reference(curve, hlen, hwid)
                 assert ref is not None
-                expected = np.vstack(
-                    [ref["left_display"], ref["tip_display"], ref["right_display"]]
-                )
+                expected = np.vstack([ref["left_display"], ref["tip_display"], ref["right_display"]])
                 assert float(np.max(np.abs(disp_polylines[idx] - expected))) < 1e-11
 
         cases = [
@@ -2060,13 +1959,9 @@ class TestCurlyVectorOpenHeadGeometry:
                     assert open_head.shape == (3, 2)
                     shaft_disp = ax_open.transData.transform(open_shaft)
                     head_disp = ax_open.transData.transform(open_head)
-                    ref = open_arrow_geometry_reference(
-                        shaft_disp, head_len_px, head_wid_px
-                    )
+                    ref = open_arrow_geometry_reference(shaft_disp, head_len_px, head_wid_px)
                     assert ref is not None
-                    expected = np.vstack(
-                        [ref["left_display"], ref["tip_display"], ref["right_display"]]
-                    )
+                    expected = np.vstack([ref["left_display"], ref["tip_display"], ref["right_display"]])
                     assert float(np.max(np.abs(head_disp - expected))) < 1e-11
             finally:
                 plt.close(fig_open)
@@ -2114,9 +2009,7 @@ class TestVectorAdapterAndKeyBugRegressions:
         slanted_nan[1, 0] = np.nan
         unwrapped_nan = gp._unwrap_curvilinear_longitudes(slanted_nan)
         assert np.isnan(unwrapped_nan[1, 0])
-        np.testing.assert_allclose(
-            unwrapped_nan[1, 1:], np.array([183.0, 186.0, 189.0])
-        )
+        np.testing.assert_allclose(unwrapped_nan[1, 1:], np.array([183.0, 186.0, 189.0]))
 
         # Projected curvilinear coordinates in meters must NOT be corrupted mod 360
         proj_x = np.array(
@@ -2228,9 +2121,7 @@ class TestVectorAdapterAndKeyBugRegressions:
             fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
             try:
                 cv = curly_vector(ax, x, y, u, v)
-                key = curly_vector_key(
-                    ax, cv, U=4.0, x=0.75, y=1.08, labelpos="E", frameon=frameon
-                )
+                key = curly_vector_key(ax, cv, U=4.0, x=0.75, y=1.08, labelpos="E", frameon=frameon)
                 renderer = fig.canvas.get_renderer()
                 ext = key.get_window_extent(renderer)
                 assert ext.width > 0.0 and ext.height > 0.0
@@ -2253,9 +2144,7 @@ class TestVectorAdapterAndKeyBugRegressions:
             key2 = curly_vector_key(ax2, cv2, U=4.0)
             renderer2 = fig2.canvas.get_renderer()
 
-            with patch(
-                "skybornplot._artists.vector_key_artist.Text", wraps=MplText
-            ) as spy_text:
+            with patch("skybornplot._artists.vector_key_artist.Text", wraps=MplText) as spy_text:
                 key2.get_window_extent(renderer2)
                 after_extent = spy_text.call_count
                 key2.draw(renderer2)
@@ -2288,12 +2177,8 @@ class TestVectorAdapterAndKeyBugRegressions:
         fig = plt.figure(figsize=(5, 4), dpi=100)
         try:
             ax = plt.axes(projection=ccrs.Robinson())
-            with pytest.raises(
-                ValueError, match="regrid_shape requires a Cartopy Projection"
-            ):
-                curly_vector(
-                    ax, lon, lat, u, v, transform=ccrs.Geodetic(), regrid_shape=10
-                )
+            with pytest.raises(ValueError, match="regrid_shape requires a Cartopy Projection"):
+                curly_vector(ax, lon, lat, u, v, transform=ccrs.Geodetic(), regrid_shape=10)
         finally:
             plt.close(fig)
 
@@ -2348,13 +2233,11 @@ class TestVectorAdapterAndKeyBugRegressions:
                     continue
                 for child in ast.walk(node):
                     if isinstance(child, ast.Import):
-                        assert all(
-                            alias.name != "xarray" for alias in child.names
-                        ), f"Eager xarray import found in {mod.__file__}"
+                        assert all(alias.name != "xarray" for alias in child.names), (
+                            f"Eager xarray import found in {mod.__file__}"
+                        )
                     elif isinstance(child, ast.ImportFrom):
-                        assert (
-                            child.module != "xarray"
-                        ), f"Eager xarray import found in {mod.__file__}"
+                        assert child.module != "xarray", f"Eager xarray import found in {mod.__file__}"
 
     def test_curly_vector_log_y_arrowheads_attach_to_shafts(self):
         """Log-y curly_vector shafts and arrowhead tips must stay aligned (<1e-6 px)."""
@@ -2383,38 +2266,22 @@ class TestVectorAdapterAndKeyBugRegressions:
                 fig.canvas.draw()
                 segs = cv.lines.get_segments()
                 if style == "->":
-                    shafts = [
-                        ax.transData.transform(np.asarray(s, dtype=float))
-                        for s in segs
-                        if len(s) != 3
-                    ]
+                    shafts = [ax.transData.transform(np.asarray(s, dtype=float)) for s in segs if len(s) != 3]
                     tips = [
-                        ax.transData.transform(np.asarray(s, dtype=float))[1]
-                        for s in segs
-                        if len(s) == 3
+                        ax.transData.transform(np.asarray(s, dtype=float))[1] for s in segs if len(s) == 3
                     ]
                 else:
-                    shafts = [
-                        ax.transData.transform(np.asarray(s, dtype=float))
-                        for s in segs
-                    ]
+                    shafts = [ax.transData.transform(np.asarray(s, dtype=float)) for s in segs]
                     tips = [
-                        ax.transData.transform(
-                            np.asarray(p.vertices[:1], dtype=float)
-                        )[0]
+                        ax.transData.transform(np.asarray(p.vertices[:1], dtype=float))[0]
                         for p in cv.arrows[0].get_paths()
                     ]
                 assert len(shafts) > 0
                 assert len(tips) > 0
                 max_gap = max(
-                    min(
-                        float(np.hypot(*(tip - shaft[j])))
-                        for j in range(len(shaft))
-                    )
+                    min(float(np.hypot(*(tip - shaft[j]))) for j in range(len(shaft)))
                     for tip in tips
-                    for shaft in [
-                        min(shafts, key=lambda s: float(np.hypot(*(tip - s[-1]))))
-                    ]
+                    for shaft in [min(shafts, key=lambda s: float(np.hypot(*(tip - s[-1]))))]
                 )
                 assert max_gap < 1e-6, f"Detached curly_vector tip: {max_gap:.6g} px"
             finally:
@@ -2545,9 +2412,7 @@ class TestVectorAdapterAndKeyBugRegressions:
         # 3. Matplotlib PolarAxes unwraps branch-cut shafts and arrowheads
         theta = np.linspace(0.0, 2.0 * np.pi, 37)
         r = np.linspace(0.5, 4.0, 9)
-        fig_p, ax_p = plt.subplots(
-            figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"}
-        )
+        fig_p, ax_p = plt.subplots(figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"})
         try:
             cv_p = curly_vector(
                 ax_p,
@@ -2660,9 +2525,7 @@ class TestVectorAdapterAndKeyBugRegressions:
 
     @patch("skybornplot.vector._regrid_cartopy_vectors")
     @patch("skybornplot.vector._array_curly_vector")
-    def test_curly_vector_wrappers_forward_regridded_flag(
-        self, mock_array_cv, mock_regrid_cv
-    ):
+    def test_curly_vector_wrappers_forward_regridded_flag(self, mock_array_cv, mock_regrid_cv):
         mock_array_cv.return_value = Mock(spec=CurlyVectorPlotSet)
         x_grid, y_grid = np.meshgrid(np.linspace(-2.0, 2.0, 4), np.linspace(-1.0, 1.0, 3))
         u_grid = np.ones_like(x_grid)

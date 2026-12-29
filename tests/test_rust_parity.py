@@ -26,6 +26,7 @@ from skybornplot.contour_core import _contour_core as rs_contour
 from skybornplot.nclcurly_core import _ncl_curly_core as rs_nclcurly
 from tests._reference_oracles import _build_arrow_segments_swept_python
 
+
 def _load_c_oracle(rel_dir: str, module_name: str):
     oracle_dir = os.environ.get("SKYBORN_PLOT_C_ORACLE_DIR", "").strip()
     if not oracle_dir:
@@ -74,19 +75,13 @@ def test_nclcurly_11_functions_parity_against_c_oracle():
             assert r_val == pytest.approx(c_val, rel=1e-14, abs=1e-14)
 
     # 2. sample_grid_field_array
-    pts = np.array(
-        [[-10.0, 0.0], [5.5, 11.2], [39.0, 29.0], [100.0, 100.0]], dtype=float
-    )
+    pts = np.array([[-10.0, 0.0], [5.5, 11.2], [39.0, 29.0], [100.0, 100.0]], dtype=float)
     c_arr = c_mod.sample_grid_field_array(u, x_origin, y_origin, dx, dy, pts)
     r_arr = rs_nclcurly.sample_grid_field_array(u, x_origin, y_origin, dx, dy, pts)
     np.testing.assert_allclose(r_arr, c_arr, rtol=1e-14, atol=1e-14, equal_nan=True)
 
-    c_1d = c_mod.sample_grid_field_array(
-        u, x_origin, y_origin, dx, dy, np.array([5.5, 11.2])
-    )
-    r_1d = rs_nclcurly.sample_grid_field_array(
-        u, x_origin, y_origin, dx, dy, np.array([5.5, 11.2])
-    )
+    c_1d = c_mod.sample_grid_field_array(u, x_origin, y_origin, dx, dy, np.array([5.5, 11.2]))
+    r_1d = rs_nclcurly.sample_grid_field_array(u, x_origin, y_origin, dx, dy, np.array([5.5, 11.2]))
     np.testing.assert_allclose(r_1d, c_1d, rtol=1e-14, atol=1e-14)
 
     # 3. compute_display_cell_valid
@@ -129,9 +124,7 @@ def test_nclcurly_11_functions_parity_against_c_oracle():
     # 6. thin_display_candidates (v0.1.0 C oracle used anisotropic independent scaling)
     disp_pts = rng.uniform(40.0, 620.0, size=(500, 2))
     c_dthin = c_mod.thin_display_candidates(disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04)
-    r_dthin = rs_nclcurly.thin_display_candidates(
-        disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04, isotropic=False
-    )
+    r_dthin = rs_nclcurly.thin_display_candidates(disp_pts, 50.0, 40.0, 600.0, 400.0, 0.04, isotropic=False)
     np.testing.assert_array_equal(r_dthin, c_dthin)
 
     # 7. generate_cell_candidates
@@ -150,12 +143,8 @@ def test_nclcurly_11_functions_parity_against_c_oracle():
         dtype=float,
     )
     src_pts = np.array([[0.5, 0.5], [2.5, 1.5]], dtype=float)
-    c_cands, c_pos = c_mod.generate_cell_candidates(
-        corners, mapped_corners, src_pts, 0.03
-    )
-    r_cands, r_pos = rs_nclcurly.generate_cell_candidates(
-        corners, mapped_corners, src_pts, 0.03
-    )
+    c_cands, c_pos = c_mod.generate_cell_candidates(corners, mapped_corners, src_pts, 0.03)
+    r_cands, r_pos = rs_nclcurly.generate_cell_candidates(corners, mapped_corners, src_pts, 0.03)
     np.testing.assert_allclose(r_cands, c_cands, rtol=1e-14, atol=1e-14)
     np.testing.assert_array_equal(r_pos, c_pos)
 
@@ -208,9 +197,9 @@ def test_nclcurly_11_functions_parity_against_c_oracle():
     np.testing.assert_allclose(r_curve, c_curve, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(r_disp, c_disp, rtol=1e-13, atol=1e-13)
 
-    assert rs_nclcurly.validate_display_curve(
-        r_disp, 600.0, 400.0
-    ) == c_mod.validate_display_curve(c_disp, 600.0, 400.0)
+    assert rs_nclcurly.validate_display_curve(r_disp, 600.0, 400.0) == c_mod.validate_display_curve(
+        c_disp, 600.0, 400.0
+    )
 
     # 10 & 11. build_open_arrow_segments + build_filled_arrow_polygons
     curve2 = c_disp[: max(2, len(c_disp) // 2)]
@@ -219,21 +208,13 @@ def test_nclcurly_11_functions_parity_against_c_oracle():
     hlen = np.array([10.0, 8.0], dtype=float)
     hwid = np.array([6.0, 5.0], dtype=float)
 
-    c_open_segs, c_open_src = c_mod.build_open_arrow_segments(
-        packed, offsets, hlen, hwid
-    )
-    r_open_segs, r_open_src = rs_nclcurly.build_open_arrow_segments(
-        packed, offsets, hlen, hwid
-    )
+    c_open_segs, c_open_src = c_mod.build_open_arrow_segments(packed, offsets, hlen, hwid)
+    r_open_segs, r_open_src = rs_nclcurly.build_open_arrow_segments(packed, offsets, hlen, hwid)
     np.testing.assert_allclose(r_open_segs, c_open_segs, rtol=1e-14, atol=1e-14)
     np.testing.assert_array_equal(r_open_src, c_open_src)
 
-    c_fill_poly, c_fill_src = c_mod.build_filled_arrow_polygons(
-        packed, offsets, hlen, hwid
-    )
-    r_fill_poly, r_fill_src = rs_nclcurly.build_filled_arrow_polygons(
-        packed, offsets, hlen, hwid
-    )
+    c_fill_poly, c_fill_src = c_mod.build_filled_arrow_polygons(packed, offsets, hlen, hwid)
+    r_fill_poly, r_fill_src = rs_nclcurly.build_filled_arrow_polygons(packed, offsets, hlen, hwid)
     np.testing.assert_allclose(r_fill_poly, c_fill_poly, rtol=1e-14, atol=1e-14)
     np.testing.assert_array_equal(r_fill_src, c_fill_src)
 
@@ -258,12 +239,8 @@ def test_contour_arrows_4_functions_parity_against_c_oracle():
         assert r_score == pytest.approx(c_score, rel=1e-14, abs=1e-14)
 
     for spacing_override in [None, 18.0]:
-        c_dists = c_mod.select_arrow_end_distances(
-            verts, total_len, 4, 6.0, spacing_override
-        )
-        r_dists = rs_contour_arrows.select_arrow_end_distances(
-            verts, total_len, 4, 6.0, spacing_override
-        )
+        c_dists = c_mod.select_arrow_end_distances(verts, total_len, 4, 6.0, spacing_override)
+        r_dists = rs_contour_arrows.select_arrow_end_distances(verts, total_len, 4, 6.0, spacing_override)
         np.testing.assert_allclose(r_dists, c_dists, rtol=1e-14, atol=1e-14)
 
 
@@ -399,9 +376,7 @@ def test_trace_ncl_glyphs_batch_matches_single_curve_loop(anchor):
                 return fwd
             if fwd is None:
                 return bwd[0][::-1], bwd[1][::-1]
-            return np.vstack([bwd[0][::-1], fwd[0][1:]]), np.vstack(
-                [bwd[1][::-1], fwd[1][1:]]
-            )
+            return np.vstack([bwd[0][::-1], fwd[0][1:]]), np.vstack([bwd[1][::-1], fwd[1][1:]])
         if anchor == "tail":
             return _trace_dir(
                 start_point,
@@ -492,9 +467,7 @@ def test_trace_ncl_glyphs_batch_matches_single_curve_loop(anchor):
 
 @pytest.mark.parametrize("min_spacing", [None, 25.0])
 @pytest.mark.parametrize("arrow_count", [1, 3, 5])
-def test_build_swept_arrow_segments_matches_python_reference(
-    arrow_count, min_spacing
-):
+def test_build_swept_arrow_segments_matches_python_reference(arrow_count, min_spacing):
     theta = np.linspace(0.0, 1.75 * np.pi, 90, dtype=np.float64)
     verts = np.column_stack([120.0 * np.cos(theta), 90.0 * np.sin(theta)])
     total_len = _segment_total_length(verts)
@@ -511,9 +484,7 @@ def test_build_swept_arrow_segments_matches_python_reference(
 
 @pytest.mark.parametrize("min_spacing", [None, 25.0])
 @pytest.mark.parametrize("arrow_count", [1, 3, 5])
-def test_build_filled_and_line_arrow_builders_match_python_reference(
-    arrow_count, min_spacing
-):
+def test_build_filled_and_line_arrow_builders_match_python_reference(arrow_count, min_spacing):
     theta = np.linspace(0.0, 1.75 * np.pi, 90, dtype=np.float64)
     verts = np.column_stack([120.0 * np.cos(theta), 90.0 * np.sin(theta)])
     total_len = _segment_total_length(verts)
@@ -524,9 +495,7 @@ def test_build_filled_and_line_arrow_builders_match_python_reference(
     rs_tri, rs_tri_meta = rs_contour_arrows.build_filled_arrow_triangles(
         verts, total_len, arrow_count, 12.0, 0.45, min_spacing
     )
-    np.testing.assert_allclose(
-        rs_tri, np.asarray(py_tri, dtype=float), rtol=1e-13, atol=1e-13
-    )
+    np.testing.assert_allclose(rs_tri, np.asarray(py_tri, dtype=float), rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(rs_tri_meta, py_tri_meta, rtol=1e-13, atol=1e-13)
 
     py_line, py_line_meta = _build_arrow_segments_python(
@@ -642,9 +611,7 @@ def test_bug3_compute_display_cell_valid_anisotropic_and_log_pressure():
         fig.canvas.draw()
         p_uniform = np.linspace(10.0, 1000.0, 17)
         gx, gy = np.meshgrid(lat, p_uniform, indexing="xy")
-        disp_log = ax.transData.transform(
-            np.column_stack([gx.ravel(), gy.ravel()])
-        ).reshape(17, 37, 2)
+        disp_log = ax.transData.transform(np.column_stack([gx.ravel(), gy.ravel()])).reshape(17, 37, 2)
         valid_log = rs_nclcurly.compute_display_cell_valid(disp_log)
         assert bool(valid_log.all())
 
@@ -724,48 +691,26 @@ def test_bug10_out_of_viewport_trace_rejects_stubs():
     )
     assert valid_idx.tolist() == [2]
     assert offsets.tolist() == [0, len(data_pts)]
-    assert bool(
-        np.all((disp_pts[:, 0] >= 300.0 - 1e-9) & (disp_pts[:, 0] <= 600.0 + 1e-9))
-    )
+    assert bool(np.all((disp_pts[:, 0] >= 300.0 - 1e-9) & (disp_pts[:, 0] <= 600.0 + 1e-9)))
 
 
 def test_bug16_rust_parameter_validation_guards():
     line = np.array([[0.0, 0.0], [100.0, 0.0]], dtype=float)
     for bad_len in [-5.0, 0.0, float("nan"), float("inf")]:
-        assert (
-            rs_contour_arrows.select_arrow_end_distances(
-                line, 100.0, 3, bad_len, None
-            ).size
-            == 0
-        )
-        assert not np.isfinite(
-            rs_contour_arrows.local_straightness_score(line, 50.0, bad_len)
-        )
+        assert rs_contour_arrows.select_arrow_end_distances(line, 100.0, 3, bad_len, None).size == 0
+        assert not np.isfinite(rs_contour_arrows.local_straightness_score(line, 50.0, bad_len))
 
     for bad_spacing in [float("nan"), -1.0, 0.0, float("inf")]:
-        assert (
-            rs_contour_arrows.select_arrow_end_distances(
-                line, 100.0, 3, 5.0, bad_spacing
-            ).size
-            == 0
-        )
-        h_f, m_f = rs_contour_arrows.build_filled_arrow_triangles(
-            line, 100.0, 3, 5.0, 0.45, bad_spacing
-        )
+        assert rs_contour_arrows.select_arrow_end_distances(line, 100.0, 3, 5.0, bad_spacing).size == 0
+        h_f, m_f = rs_contour_arrows.build_filled_arrow_triangles(line, 100.0, 3, 5.0, 0.45, bad_spacing)
         assert h_f.shape == (0, 3, 2) and m_f.shape == (0, 2, 2)
-        h_l, m_l = rs_contour_arrows.build_line_arrow_segments(
-            line, 100.0, 3, 5.0, 0.45, bad_spacing
-        )
+        h_l, m_l = rs_contour_arrows.build_line_arrow_segments(line, 100.0, 3, 5.0, 0.45, bad_spacing)
         assert h_l.shape == (0, 2, 2) and m_l.shape == (0, 2, 2)
-        h_s, m_s = rs_contour.build_swept_arrow_segments(
-            line, 100.0, 3, 5.0, 0.45, 22.5, bad_spacing
-        )
+        h_s, m_s = rs_contour.build_swept_arrow_segments(line, 100.0, 3, 5.0, 0.45, 22.5, bad_spacing)
         assert h_s.shape == (0, 2, 2) and m_s.shape == (0, 2, 2)
 
     field = np.array([[10.0, 20.0], [30.0, 40.0]], dtype=float)
-    disp = np.array(
-        [[[0.0, 0.0], [10.0, 0.0]], [[0.0, 10.0], [10.0, 10.0]]], dtype=float
-    )
+    disp = np.array([[[0.0, 0.0], [10.0, 0.0]], [[0.0, 10.0], [10.0, 10.0]]], dtype=float)
     cv = np.ones((1, 1), dtype=bool)
     for bad_dx, bad_dy in [
         (float("inf"), 1.0),
@@ -774,15 +719,8 @@ def test_bug16_rust_parameter_validation_guards():
         (0.0, 1.0),
         (-1.0, 1.0),
     ]:
-        assert (
-            rs_nclcurly.sample_grid_field(
-                field, 0.0, 0.0, bad_dx, bad_dy, 0.5, 0.5
-            )
-            is None
-        )
-        arr = rs_nclcurly.sample_grid_field_array(
-            field, 0.0, 0.0, bad_dx, bad_dy, np.array([[0.5, 0.5]])
-        )
+        assert rs_nclcurly.sample_grid_field(field, 0.0, 0.0, bad_dx, bad_dy, 0.5, 0.5) is None
+        arr = rs_nclcurly.sample_grid_field_array(field, 0.0, 0.0, bad_dx, bad_dy, np.array([[0.5, 0.5]]))
         assert np.isnan(arr[0])
         _, _, valid = rs_nclcurly.sample_display_grid(
             disp, cv, 0.0, 0.0, bad_dx, bad_dy, np.array([[0.5, 0.5]]), True
@@ -798,13 +736,9 @@ def test_bug16_rust_parameter_validation_guards():
         (0.0, 2.0),
         (-2.0, 2.0),
     ]:
-        o_v, o_p = rs_nclcurly.build_open_arrow_segments(
-            curve, offsets, np.array([hl]), np.array([hw])
-        )
+        o_v, o_p = rs_nclcurly.build_open_arrow_segments(curve, offsets, np.array([hl]), np.array([hw]))
         assert o_v.shape == (0, 3, 2) and o_p.size == 0
-        f_v, f_p = rs_nclcurly.build_filled_arrow_polygons(
-            curve, offsets, np.array([hl]), np.array([hw])
-        )
+        f_v, f_p = rs_nclcurly.build_filled_arrow_polygons(curve, offsets, np.array([hl]), np.array([hw]))
         assert f_v.shape == (0, 3, 2) and f_p.size == 0
 
 
@@ -918,13 +852,9 @@ def test_build_contour_arrows_batch_matches_references(arrow_style, min_spacing)
                 curve, total_len, 3, 12.0, 0.45, 22.5, min_spacing
             )
         elif arrow_style == "line":
-            ref_h, ref_m = _build_arrow_segments_python(
-                curve, total_len, 3, 12.0, 0.45, min_spacing
-            )
+            ref_h, ref_m = _build_arrow_segments_python(curve, total_len, 3, 12.0, 0.45, min_spacing)
         else:
-            ref_h_list, ref_m = _build_arrow_triangles_python(
-                curve, total_len, 3, 12.0, 0.45, min_spacing
-            )
+            ref_h_list, ref_m = _build_arrow_triangles_python(curve, total_len, 3, 12.0, 0.45, min_spacing)
             ref_h = np.asarray(ref_h_list, dtype=float)
 
         np.testing.assert_allclose(heads[h0:h1], ref_h, rtol=1e-13, atol=1e-13)
@@ -932,13 +862,9 @@ def test_build_contour_arrows_batch_matches_references(arrow_style, min_spacing)
 
     # Validation checks
     with pytest.raises(ValueError):
-        rs_ca_mod.build_contour_arrows_batch(
-            packed, offsets, "invalid", 3, arrow_lengths, 0.45
-        )
+        rs_ca_mod.build_contour_arrows_batch(packed, offsets, "invalid", 3, arrow_lengths, 0.45)
     with pytest.raises(ValueError):
-        rs_ca_mod.build_contour_arrows_batch(
-            packed, offsets, "swept", -1, arrow_lengths, 0.45
-        )
+        rs_ca_mod.build_contour_arrows_batch(packed, offsets, "swept", -1, arrow_lengths, 0.45)
     # Invalid min_spacing_override returns empty batch
     eh, eho, em, emo = rs_ca_mod.build_contour_arrows_batch(
         packed, offsets, arrow_style, 3, arrow_lengths, 0.45, 22.5, float("nan")
@@ -956,9 +882,7 @@ def test_stitch_display_contour_subpaths_and_label_anchors_batch():
     # - Group 1 (seg 1 & 2, orient=0): open smooth seam pair reunited across cyclic seam
     # - Group 1 (seg 3): sharp-turn non-merge pair (dot <= 0.5) stays separate
     # - Group 1 (seg 4): degenerate stub < 0.5 px filtered out
-    p0 = np.array(
-        [[0.0, 0.0], [10.0, 0.0], [np.nan, np.nan], [10.0, 0.0], [10.0, 10.0]]
-    )
+    p0 = np.array([[0.0, 0.0], [10.0, 0.0], [np.nan, np.nan], [10.0, 0.0], [10.0, 10.0]])
     p1 = np.array([[10.0, 10.0], [0.0, 10.0], [0.0, 0.0]])
     p2 = np.array([[0.0, 50.0], [20.0, 50.0]])
     p3 = np.array([[20.004, 50.0], [40.0, 50.0]])
@@ -974,17 +898,15 @@ def test_stitch_display_contour_subpaths_and_label_anchors_batch():
     raw_closed = np.array([True, True, False, True, False, False, False], dtype=bool)
     orient_modes = np.array([-1, -1, 0, 0, 0, 0, 0], dtype=np.int8)
 
-    out_v, out_off, out_grp, out_rc, out_cl, out_len = (
-        rs_ca_mod.stitch_display_contour_subpaths(
-            packed,
-            poly_offsets,
-            seg_ids,
-            grp_ids,
-            raw_closed,
-            orient_modes,
-            1e-2,
-            0.5,
-        )
+    out_v, out_off, out_grp, out_rc, out_cl, out_len = rs_ca_mod.stitch_display_contour_subpaths(
+        packed,
+        poly_offsets,
+        seg_ids,
+        grp_ids,
+        raw_closed,
+        orient_modes,
+        1e-2,
+        0.5,
     )
     assert out_grp.tolist() == [0, 1, 1, 1]
     assert out_cl.tolist() == [True, False, False, False]
@@ -992,9 +914,7 @@ def test_stitch_display_contour_subpaths_and_label_anchors_batch():
     # Check CW reversal on group 0 closed square
     sq = out_v[int(out_off[0]) : int(out_off[1])]
     area = 0.5 * (
-        np.sum(sq[:-1, 0] * sq[1:, 1] - sq[1:, 0] * sq[:-1, 1])
-        + sq[-1, 0] * sq[0, 1]
-        - sq[0, 0] * sq[-1, 1]
+        np.sum(sq[:-1, 0] * sq[1:, 1] - sq[1:, 0] * sq[:-1, 1]) + sq[-1, 0] * sq[0, 1] - sq[0, 0] * sq[-1, 1]
     )
     assert area < 0.0
     assert out_len[0] == pytest.approx(40.0, abs=1e-12)
@@ -1026,9 +946,7 @@ def test_stitch_display_contour_subpaths_and_label_anchors_batch():
     packed_p = np.ascontiguousarray(np.concatenate(paths, axis=0), dtype=np.float64)
     p_offs = np.cumsum([0, *[len(p) for p in paths]], dtype=np.intp)
     non_empty_mids = [m for m in mids_list if len(m)]
-    packed_m = np.ascontiguousarray(
-        np.concatenate(non_empty_mids, axis=0), dtype=np.float64
-    )
+    packed_m = np.ascontiguousarray(np.concatenate(non_empty_mids, axis=0), dtype=np.float64)
     m_offs = np.cumsum([0, *[len(m) for m in mids_list]], dtype=np.intp)
     cl_arr = np.asarray(closed_list, dtype=bool)
 

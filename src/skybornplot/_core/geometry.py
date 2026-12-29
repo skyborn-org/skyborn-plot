@@ -21,9 +21,7 @@ def _display_points_to_data(
         return None
 
     try:
-        inverse = (
-            transform.inverted() if inverse_transform is None else inverse_transform
-        )
+        inverse = transform.inverted() if inverse_transform is None else inverse_transform
         data_points = inverse.transform(display_points)
     except Exception:
         return None
@@ -52,12 +50,8 @@ def _local_display_jacobian(transform, point, grid):
     except Exception:
         return None
 
-    x_step = _finite_difference_step(
-        point[0], grid.x_origin, grid.x_origin + grid.width, grid.dx / 2.0
-    )
-    y_step = _finite_difference_step(
-        point[1], grid.y_origin, grid.y_origin + grid.height, grid.dy / 2.0
-    )
+    x_step = _finite_difference_step(point[0], grid.x_origin, grid.x_origin + grid.width, grid.dx / 2.0)
+    y_step = _finite_difference_step(point[1], grid.y_origin, grid.y_origin + grid.height, grid.dy / 2.0)
     if abs(x_step) <= 1e-12 or abs(y_step) <= 1e-12:
         return None
 

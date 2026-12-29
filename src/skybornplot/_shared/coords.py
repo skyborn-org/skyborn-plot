@@ -14,18 +14,10 @@ if TYPE_CHECKING:  # pragma: no cover
     import xarray as xr
 
 
-_LON_AXIS_NAMES = frozenset(
-    {"lon", "longitude", "lons", "longitudes", "x", "glon", "nav_lon", "xlon"}
-)
-_LAT_AXIS_NAMES = frozenset(
-    {"lat", "latitude", "lats", "latitudes", "y", "glat", "nav_lat", "xlat"}
-)
-_LON_STANDARD_NAMES = frozenset(
-    {"longitude", "grid_longitude", "projection_x_coordinate"}
-)
-_LAT_STANDARD_NAMES = frozenset(
-    {"latitude", "grid_latitude", "projection_y_coordinate"}
-)
+_LON_AXIS_NAMES = frozenset({"lon", "longitude", "lons", "longitudes", "x", "glon", "nav_lon", "xlon"})
+_LAT_AXIS_NAMES = frozenset({"lat", "latitude", "lats", "latitudes", "y", "glat", "nav_lat", "xlat"})
+_LON_STANDARD_NAMES = frozenset({"longitude", "grid_longitude", "projection_x_coordinate"})
+_LAT_STANDARD_NAMES = frozenset({"latitude", "grid_latitude", "projection_y_coordinate"})
 _LON_UNIT_SUBSTRINGS = ("degrees_east", "degree_east", "degrees_e", "degree_e")
 _LAT_UNIT_SUBSTRINGS = ("degrees_north", "degree_north", "degrees_n", "degree_n")
 
@@ -120,13 +112,8 @@ def _resolve_dataarray_2d_coords(
         k0 = _resolve_da_axis_kind(squeezed, dim0)
         k1 = _resolve_da_axis_kind(squeezed, dim1)
         has_cf_attrs = (
-            _classify_cf_axis_name_and_attrs(
-                "", getattr(squeezed.coords[dim0], "attrs", None)
-            )
-            is not None
-            and _classify_cf_axis_name_and_attrs(
-                "", getattr(squeezed.coords[dim1], "attrs", None)
-            )
+            _classify_cf_axis_name_and_attrs("", getattr(squeezed.coords[dim0], "attrs", None)) is not None
+            and _classify_cf_axis_name_and_attrs("", getattr(squeezed.coords[dim1], "attrs", None))
             is not None
         )
         if allow_curvilinear and not has_cf_attrs:
@@ -154,11 +141,7 @@ def _resolve_dataarray_2d_coords(
             lon_coord, lat_coord = aux
             return lon_coord, lat_coord, squeezed, (dim0, dim1), True
 
-    missing_dims = [
-        dim
-        for dim, has_1d in ((dim0, has_dim0_1d), (dim1, has_dim1_1d))
-        if not has_1d
-    ]
+    missing_dims = [dim for dim, has_1d in ((dim0, has_dim0_1d), (dim1, has_dim1_1d)) if not has_1d]
     raise ValueError(
         f"{role} with dims {tuple(squeezed.dims)} lacks usable 1D coordinates for "
         f"{missing_dims} and has no matching 2D auxiliary lon/lat coordinates; "
@@ -183,15 +166,11 @@ def _align_vector_companion_field(
     if da is not None:
         if da.ndim == 2:
             if set(da.dims) != set(target_dims):
-                raise ValueError(
-                    f"{role} dims {tuple(da.dims)} do not match vector dims {target_dims}"
-                )
+                raise ValueError(f"{role} dims {tuple(da.dims)} do not match vector dims {target_dims}")
             if da.dims != target_dims:
                 da = da.transpose(*target_dims)
             if da.shape != expected_shape:
-                raise ValueError(
-                    f"{role} shape {da.shape} does not match vector shape {expected_shape}"
-                )
+                raise ValueError(f"{role} shape {da.shape} does not match vector shape {expected_shape}")
             if y_descending:
                 da = da[::-1, :]
             if x_descending:
@@ -221,9 +200,7 @@ def _resolve_vector_dataarray_pair(
     role_v: str = "v",
 ) -> tuple[Any, Any, Any, Any, dict[str, Any]]:
     """Resolve ``(x, y, u, v, aligned_companions)`` from two 2D vector DataArrays."""
-    x_coord, y_coord, u_aligned, target_dims, is_curvilinear = (
-        _resolve_dataarray_2d_coords(u, role=role_u)
-    )
+    x_coord, y_coord, u_aligned, target_dims, is_curvilinear = _resolve_dataarray_2d_coords(u, role=role_u)
 
     v_squeezed = _maybe_squeezed_dataarray(v)
     if v_squeezed is None:
@@ -240,11 +217,7 @@ def _resolve_vector_dataarray_pair(
             f"{role_v} dims {tuple(v_squeezed.dims)} do not match {role_u} dims "
             f"{target_dims}; 2D vector inputs must live on the same grid"
         )
-    v_aligned = (
-        v_squeezed
-        if v_squeezed.dims == target_dims
-        else v_squeezed.transpose(*target_dims)
-    )
+    v_aligned = v_squeezed if v_squeezed.dims == target_dims else v_squeezed.transpose(*target_dims)
     if u_aligned.shape != v_aligned.shape:
         raise ValueError(
             f"{role_u} shape {u_aligned.shape} and {role_v} shape {v_aligned.shape} "
@@ -256,12 +229,9 @@ def _resolve_vector_dataarray_pair(
             if dim in v_aligned.coords and v_aligned.coords[dim].ndim == 1:
                 u_c = _filled_float_array(u_aligned.coords[dim].data)
                 v_c = _filled_float_array(v_aligned.coords[dim].data)
-                if u_c.shape != v_c.shape or not np.allclose(
-                    u_c, v_c, equal_nan=True
-                ):
+                if u_c.shape != v_c.shape or not np.allclose(u_c, v_c, equal_nan=True):
                     raise ValueError(
-                        f"{role_u} and {role_v} have mismatched coordinate values "
-                        f"along dimension {dim!r}"
+                        f"{role_u} and {role_v} have mismatched coordinate values along dimension {dim!r}"
                     )
     else:
         v_aux = _find_curvilinear_aux_coords(v_aligned, target_dims)
@@ -270,19 +240,13 @@ def _resolve_vector_dataarray_pair(
             u_lat = _filled_float_array(y_coord.data)
             v_lon = _filled_float_array(v_aux[0].data)
             v_lat = _filled_float_array(v_aux[1].data)
-            if u_lon.shape != v_lon.shape or not np.allclose(
-                u_lon, v_lon, equal_nan=True
-            ):
+            if u_lon.shape != v_lon.shape or not np.allclose(u_lon, v_lon, equal_nan=True):
                 raise ValueError(
-                    f"{role_u} and {role_v} have mismatched 2D longitude coordinates "
-                    f"for dims {target_dims}"
+                    f"{role_u} and {role_v} have mismatched 2D longitude coordinates for dims {target_dims}"
                 )
-            if u_lat.shape != v_lat.shape or not np.allclose(
-                u_lat, v_lat, equal_nan=True
-            ):
+            if u_lat.shape != v_lat.shape or not np.allclose(u_lat, v_lat, equal_nan=True):
                 raise ValueError(
-                    f"{role_u} and {role_v} have mismatched 2D latitude coordinates "
-                    f"for dims {target_dims}"
+                    f"{role_u} and {role_v} have mismatched 2D latitude coordinates for dims {target_dims}"
                 )
 
     x_descending = False
@@ -374,12 +338,7 @@ def _align_dataarray_fields(
     *fields: Any,
 ) -> tuple[Any, ...]:
     """Transpose 2D ``xarray.DataArray`` fields from ``(x_dim, y_dim)`` to ``(y_dim, x_dim)``."""
-    if (
-        _is_xarray_dataarray(x)
-        and _is_xarray_dataarray(y)
-        and x.ndim == 1
-        and y.ndim == 1
-    ):
+    if _is_xarray_dataarray(x) and _is_xarray_dataarray(y) and x.ndim == 1 and y.ndim == 1:
         x_dim = x.dims[0]
         y_dim = y.dims[0]
         if x_dim != y_dim:
@@ -387,11 +346,7 @@ def _align_dataarray_fields(
             target_dims = (y_dim, x_dim)
             return tuple(
                 field.transpose(*target_dims)
-                if (
-                    _is_xarray_dataarray(field)
-                    and field.ndim == 2
-                    and field.dims == source_dims
-                )
+                if (_is_xarray_dataarray(field) and field.ndim == 2 and field.dims == source_dims)
                 else field
                 for field in fields
             )
@@ -457,8 +412,7 @@ def _normalize_coordinates(
     )
     if not grid_like:
         grid_like = any(
-            _infer_grid_from_reference(field, grid_shape, target_dims)
-            for field in reference_fields
+            _infer_grid_from_reference(field, grid_shape, target_dims) for field in reference_fields
         )
 
     if grid_like:
@@ -494,8 +448,7 @@ def _normalize_selection_mask(
     selector_array = _subset_ready_array(selector)
     if selector_array.shape != candidate_shape:
         raise ValueError(
-            f"Selection mask shape {selector_array.shape} must match candidate shape "
-            f"{candidate_shape}"
+            f"Selection mask shape {selector_array.shape} must match candidate shape {candidate_shape}"
         )
 
     if np.issubdtype(selector_array.dtype, np.bool_):
@@ -652,9 +605,7 @@ def _unwrap_longitudes_2d(lon2d: Any) -> np.ndarray:
             if np.any(overlap):
                 delta = float(np.median(work[row, overlap] - ref[overlap]))
             else:
-                delta = float(
-                    np.median(work[row, valid]) - np.median(ref[np.isfinite(ref)])
-                )
+                delta = float(np.median(work[row, valid]) - np.median(ref[np.isfinite(ref)]))
             shift = -360.0 * np.round(delta / 360.0)
             if shift != 0.0:
                 work[row, valid] += shift
@@ -704,13 +655,9 @@ def _rectilinear_cell_edges(
     if x_axis is None or y_axis is None:
         return None
 
-    if x_values.ndim == 2 and not np.allclose(
-        x_values, x_axis[np.newaxis, :], equal_nan=True
-    ):
+    if x_values.ndim == 2 and not np.allclose(x_values, x_axis[np.newaxis, :], equal_nan=True):
         return None
-    if y_values.ndim == 2 and not np.allclose(
-        y_values, y_axis[:, np.newaxis], equal_nan=True
-    ):
+    if y_values.ndim == 2 and not np.allclose(y_values, y_axis[:, np.newaxis], equal_nan=True):
         return None
 
     if unwrap_x and x_axis.size >= 3:
@@ -770,9 +717,7 @@ def _center_grid_to_corner_grid(values: Any) -> np.ndarray:
         padded[-1, 0] = array[0, 0]
         padded[-1, -1] = array[0, 0]
 
-    return 0.25 * (
-        padded[:-1, :-1] + padded[1:, :-1] + padded[:-1, 1:] + padded[1:, 1:]
-    )
+    return 0.25 * (padded[:-1, :-1] + padded[1:, :-1] + padded[:-1, 1:] + padded[1:, 1:])
 
 
 def _scatter_cell_geometry(
@@ -847,22 +792,16 @@ def _extract_meshgrid_axes(x: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
         return x_values, y_values
 
     if x_values.ndim != 2 or y_values.ndim != 2:
-        raise ValueError(
-            "allow_non_uniform_grid requires 1D axes or meshgrid-like 2D x/y coordinates"
-        )
+        raise ValueError("allow_non_uniform_grid requires 1D axes or meshgrid-like 2D x/y coordinates")
     if x_values.shape != y_values.shape:
         raise ValueError("2D x and y coordinates must have the same shape")
 
     x_axis = x_values[0, :]
     y_axis = y_values[:, 0]
     if not np.allclose(x_values, x_axis[np.newaxis, :], equal_nan=True):
-        raise ValueError(
-            "2D x coordinates must be meshgrid-like when allow_non_uniform_grid=True"
-        )
+        raise ValueError("2D x coordinates must be meshgrid-like when allow_non_uniform_grid=True")
     if not np.allclose(y_values, y_axis[:, np.newaxis], equal_nan=True):
-        raise ValueError(
-            "2D y coordinates must be meshgrid-like when allow_non_uniform_grid=True"
-        )
+        raise ValueError("2D y coordinates must be meshgrid-like when allow_non_uniform_grid=True")
     return x_axis, y_axis
 
 
@@ -924,9 +863,7 @@ def _filled_array_preserving_float32(values: Any) -> np.ndarray:
     """Return a plain float ndarray (preserving float32) with masks filled to NaN."""
     if np.ma.isMaskedArray(values):
         dtype = np.float32 if values.dtype == np.float32 else float
-        return np.asarray(
-            np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype
-        )
+        return np.asarray(np.ma.asarray(values, dtype=dtype).filled(np.nan), dtype=dtype)
     arr = np.asarray(values)
     if arr.dtype in (np.float32, np.float64):
         return arr

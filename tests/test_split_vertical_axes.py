@@ -288,9 +288,7 @@ def test_lic_plot_shared_norm_reblends_and_grayscale_preserves_colorbar(field):
     # Grayscale LIC overlay must not clobber underlying contourf colorbar mappable.
     split2 = split_vertical_axes(upper_scale="log")
     cf_upper, _ = split2.contourf(x, y, z, levels=7, cmap="plasma")
-    g_upper, g_lower = split2.lic_plot(
-        x, y, u, v, scalar=False, resolution=(32, 24), dynamic=False
-    )
+    g_upper, g_lower = split2.lic_plot(x, y, u, v, scalar=False, resolution=(32, 24), dynamic=False)
     assert g_upper.grayscale and g_lower.grayscale
     assert split2.colorbar().mappable is cf_upper
 

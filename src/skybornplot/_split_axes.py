@@ -9,10 +9,11 @@ from typing import Any, Literal, TypeVar
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.axis import Axis
 from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
 from matplotlib.colorbar import Colorbar
-from matplotlib.colors import BoundaryNorm
+from matplotlib.colors import BoundaryNorm, Normalize
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.gridspec import GridSpecBase, SubplotSpec
 from matplotlib.ticker import Formatter
@@ -52,9 +53,7 @@ def _as_sequence(value: Any, name: str) -> tuple[Any, ...]:
 class _SeamFormatter(Formatter):
     """Preserve the original formatter, hiding only a duplicate seam label."""
 
-    def __init__(
-        self, formatter: Formatter, neighbor: Axes, seam: float, *, minor: bool
-    ) -> None:
+    def __init__(self, formatter: Formatter, neighbor: Axes, seam: float, *, minor: bool) -> None:
         self._formatter = formatter
         self._neighbor = neighbor
         self._seam = seam
@@ -69,15 +68,13 @@ class _SeamFormatter(Formatter):
             axis = self._neighbor.yaxis
             for minor in (False, True):
                 locs = axis.get_minorticklocs() if minor else axis.get_majorticklocs()
-                formatter = (
-                    axis.get_minor_formatter() if minor else axis.get_major_formatter()
-                )
+                formatter = axis.get_minor_formatter() if minor else axis.get_major_formatter()
                 matches = np.flatnonzero(np.isclose(locs, x, rtol=1e-9, atol=1e-12))
                 if matches.size:
-                    labels = formatter.format_ticks(locs)
+                    labels = formatter.format_ticks(list(locs))
                     if any(labels[i] for i in matches):
                         return ""
-            if self._minor and self.axis is not None:
+            if self._minor and isinstance(self.axis, Axis):
                 locs = self.axis.get_majorticklocs()
                 if np.any(np.isclose(locs, x, rtol=1e-9, atol=1e-12)):
                     return ""
@@ -93,9 +90,7 @@ class _SeamFormatter(Formatter):
         return self._formatter.format_data_short(value)
 
 
-def _extract_mappable_target(
-    result: Any, *, require_array: bool = True
-) -> tuple[Any, ScalarMappable] | None:
+def _extract_mappable_target(result: Any, *, require_array: bool = True) -> tuple[Any, ScalarMappable] | None:
     """Return ``(setter_target, scalar_mappable)`` for scalar-mapped plot results."""
     if getattr(result, "grayscale", False):
         return None
@@ -149,7 +144,10 @@ class SplitVerticalAxes:
     @property
     def figure(self) -> Figure | SubFigure:
         """Parent figure or subfigure hosting the stack."""
-        return self.lower.get_figure()
+        fig = self.lower.get_figure()
+        if fig is None:
+            raise RuntimeError("SplitVerticalAxes is not attached to a figure")
+        return fig
 
     @property
     def seam_lines(self) -> tuple[Any, ...]:
@@ -177,20 +175,14 @@ class SplitVerticalAxes:
 
     def deduplicate_seam_ticks(self) -> None:
         """Wrap non-deduplicated y-axis formatters at each seam to suppress duplicates."""
-        for upper_ax, lower_ax, seam in zip(
-            self.axes[:-1], self.axes[1:], self._seam_levels
-        ):
+        for upper_ax, lower_ax, seam in zip(self.axes[:-1], self.axes[1:], self._seam_levels):
             axis = upper_ax.yaxis
             major_fmt = axis.get_major_formatter()
             if not isinstance(major_fmt, _SeamFormatter):
-                axis.set_major_formatter(
-                    _SeamFormatter(major_fmt, lower_ax, seam, minor=False)
-                )
+                axis.set_major_formatter(_SeamFormatter(major_fmt, lower_ax, seam, minor=False))
             minor_fmt = axis.get_minor_formatter()
             if not isinstance(minor_fmt, _SeamFormatter):
-                axis.set_minor_formatter(
-                    _SeamFormatter(minor_fmt, lower_ax, seam, minor=True)
-                )
+                axis.set_minor_formatter(_SeamFormatter(minor_fmt, lower_ax, seam, minor=True))
 
     def plot_both(
         self,
@@ -217,37 +209,31 @@ class SplitVerticalAxes:
                 and getattr(caller_norm, "vmax", None) is not None
             )
         )
-        clone_unfixed_norm = (
-            share_norm and caller_norm is not None and not caller_norm_fixed
-        )
+        clone_unfixed_norm = share_norm and caller_norm is not None and not caller_norm_fixed
 
         if clone_unfixed_norm:
-            results = tuple(
-                fn(ax, *args, **{**kwargs, "norm": copy.copy(caller_norm)})
-                for ax in self.axes
-            )
+            results = tuple(fn(ax, *args, **{**kwargs, "norm": copy.copy(caller_norm)}) for ax in self.axes)
         else:
             results = tuple(fn(ax, *args, **kwargs) for ax in self.axes)
         pairs = [
             pair
             for result in results
-            if (pair := _extract_mappable_target(result, require_array=True))
-            is not None
+            if (pair := _extract_mappable_target(result, require_array=True)) is not None
         ]
         if pairs:
             first_target, first = pairs[0]
             if share_norm:
                 norm = caller_norm if clone_unfixed_norm else first.norm
-                if not caller_norm_fixed and not isinstance(norm, BoundaryNorm):
+                if (
+                    not caller_norm_fixed
+                    and isinstance(norm, Normalize)
+                    and not isinstance(norm, BoundaryNorm)
+                ):
                     old_vmin = getattr(norm, "vmin", None)
                     old_vmax = getattr(norm, "vmax", None)
                     limits = [m.get_clim() for _, m in pairs]
-                    lower = [
-                        lo for lo, _ in limits if lo is not None and math.isfinite(lo)
-                    ]
-                    upper = [
-                        hi for _, hi in limits if hi is not None and math.isfinite(hi)
-                    ]
+                    lower = [lo for lo, _ in limits if lo is not None and math.isfinite(lo)]
+                    upper = [hi for _, hi in limits if hi is not None and math.isfinite(hi)]
                     if lower and upper:
                         new_vmin, new_vmax = min(lower), max(upper)
                         if (new_vmin, new_vmax) != (old_vmin, old_vmax):
@@ -329,9 +315,7 @@ class SplitVerticalAxes:
             extracted = _extract_mappable_target(mappable, require_array=False)
             resolved = extracted[1] if extracted is not None else None
         if resolved is None:
-            raise ValueError(
-                "No scalar mappable available; pass mappable or plot scalar data first"
-            )
+            raise ValueError("No scalar mappable available; pass mappable or plot scalar data first")
         if loc not in {"left", "right", "top", "bottom"}:
             raise ValueError("loc must be 'left', 'right', 'top', or 'bottom'")
         pad_val = _finite_float(pad, "pad")
@@ -340,9 +324,7 @@ class SplitVerticalAxes:
             raise ValueError("pad must be non-negative and width must be positive")
         fig = self.figure
         cax = add_equal_axes(self.axes, loc, pad_val, width_val)
-        kwargs.setdefault(
-            "orientation", "vertical" if loc in {"left", "right"} else "horizontal"
-        )
+        kwargs.setdefault("orientation", "vertical" if loc in {"left", "right"} else "horizontal")
         kwargs.setdefault("ticklocation", loc)
         return fig.colorbar(resolved, cax=cax, **kwargs)
 
@@ -385,95 +367,73 @@ def split_vertical_axes(
     if seam_style is not None and not isinstance(seam_style, Mapping):
         raise TypeError("seam_style must be a mapping or None")
 
+    boundaries: tuple[float, ...]
     if levels is None:
         split_val = _finite_float(split_level, "split_level")
         raw_lower = _as_sequence(lower_lim, "lower_lim")
         raw_upper = _as_sequence(upper_lim, "upper_lim")
         if len(raw_lower) != 2 or len(raw_upper) != 2:
-            raise ValueError(
-                "lower_lim and upper_lim must each contain exactly two finite limits"
-            )
-        lower_vals = tuple(
-            _finite_float(v, f"lower_lim[{i}]") for i, v in enumerate(raw_lower)
-        )
-        upper_vals = tuple(
-            _finite_float(v, f"upper_lim[{i}]") for i, v in enumerate(raw_upper)
-        )
+            raise ValueError("lower_lim and upper_lim must each contain exactly two finite limits")
+        lower_vals = tuple(_finite_float(v, f"lower_lim[{i}]") for i, v in enumerate(raw_lower))
+        upper_vals = tuple(_finite_float(v, f"upper_lim[{i}]") for i, v in enumerate(raw_upper))
         lower = sorted(lower_vals, reverse=bool(invert_y))
         upper = sorted(upper_vals, reverse=bool(invert_y))
         if lower[1] != split_val or upper[0] != split_val:
-            raise ValueError(
-                "lower_lim and upper_lim must meet at split_level in bottom-to-top order"
-            )
+            raise ValueError("lower_lim and upper_lim must meet at split_level in bottom-to-top order")
         boundaries = (lower[0], split_val, upper[1])
     else:
         raw_levels = _as_sequence(levels, "levels")
-        boundaries = tuple(
-            _finite_float(v, f"levels[{i}]") for i, v in enumerate(raw_levels)
-        )
+        boundaries = tuple(_finite_float(v, f"levels[{i}]") for i, v in enumerate(raw_levels))
     if len(boundaries) < 3:
         raise ValueError("levels must contain at least three finite boundaries")
     pairs = tuple(zip(boundaries[:-1], boundaries[1:]))
     if not all((a > b if invert_y else a < b) for a, b in pairs):
-        raise ValueError(
-            "levels must be strictly monotonic in the selected y-axis direction"
-        )
+        raise ValueError("levels must be strictly monotonic in the selected y-axis direction")
 
     count = len(pairs)
     if height_ratios is not None:
         raw_ratios = _as_sequence(height_ratios, "height_ratios")
-        ratios = tuple(
-            _finite_float(r, f"height_ratios[{i}]") for i, r in enumerate(raw_ratios)
-        )
+        ratios = tuple(_finite_float(r, f"height_ratios[{i}]") for i, r in enumerate(raw_ratios))
     else:
         ratios = (0.65, 0.35) if count == 2 else (1.0,) * count
     if len(ratios) != count or not all(ratio > 0 for ratio in ratios):
-        raise ValueError(
-            "height_ratios must contain one positive finite value per segment"
-        )
+        raise ValueError("height_ratios must contain one positive finite value per segment")
 
+    segment_scales: tuple[_Scale, ...]
     if scales is not None:
         if isinstance(scales, (str, bytes)) or not isinstance(scales, Sequence):
             raise ValueError("scales must be a sequence of 'linear' or 'log'")
         segment_scales = tuple(scales)
     else:
-        segment_scales = (
-            (lower_scale, upper_scale) if count == 2 else ("linear",) * count
-        )
+        default_scale: _Scale = "linear"
+        segment_scales = (lower_scale, upper_scale) if count == 2 else (default_scale,) * count
     if len(segment_scales) != count or any(
-        not isinstance(scale, str) or scale not in {"linear", "log"}
-        for scale in segment_scales
+        not isinstance(scale, str) or scale not in {"linear", "log"} for scale in segment_scales
     ):
         raise ValueError("scales must contain one 'linear' or 'log' value per segment")
-    if any(
-        scale == "log" and min(pair) <= 0 for pair, scale in zip(pairs, segment_scales)
-    ):
+    if any(scale == "log" and min(pair) <= 0 for pair, scale in zip(pairs, segment_scales)):
         raise ValueError("logarithmic segments require positive limits")
 
-    grid_kwargs = dict(nrows=count, ncols=1, height_ratios=ratios[::-1], hspace=0)
     created_fig = fig_or_gs is None
     if created_fig:
         fig_or_gs = plt.figure()
+    fig: Figure | SubFigure
+    grid: GridSpecBase
     if isinstance(fig_or_gs, (Figure, SubFigure)):
         fig = fig_or_gs
-        grid = fig.add_gridspec(**grid_kwargs)
+        grid = fig.add_gridspec(nrows=count, ncols=1, height_ratios=ratios[::-1], hspace=0)
     elif isinstance(fig_or_gs, (GridSpecBase, SubplotSpec)):
         slot = fig_or_gs if isinstance(fig_or_gs, SubplotSpec) else fig_or_gs[:, :]
-        fig = slot.get_gridspec().figure
-        if fig is None:
-            fig = plt.gcf()
-        grid = slot.subgridspec(**grid_kwargs)
+        parent_fig = getattr(slot.get_gridspec(), "figure", None)
+        fig = parent_fig if isinstance(parent_fig, (Figure, SubFigure)) else plt.gcf()
+        grid = slot.subgridspec(nrows=count, ncols=1, height_ratios=ratios[::-1], hspace=0)
     else:
         raise TypeError("fig_or_gs must be a Figure, SubFigure, GridSpec or SubplotSpec")
 
     try:
         axes: list[Axes] = []
-        for row, (pair, scale) in enumerate(
-            zip(reversed(pairs), reversed(segment_scales))
-        ):
-            ax = fig.add_subplot(
-                grid[row, 0], sharex=axes[0] if share_x and axes else None
-            )
+        for row, (pair, scale) in enumerate(zip(reversed(pairs), reversed(segment_scales))):
+            ax = fig.add_subplot(grid[row, 0], sharex=axes[0] if share_x and axes else None)
             ax.set_yscale(scale)
             ax.set_ylim(*pair)
             if share_x and row < count - 1:
@@ -498,7 +458,7 @@ def split_vertical_axes(
             # Draw on the lower panel, which is rendered after the upper one.
             seam_lines.append(lower_ax.axhline(seam, **style))
     except Exception:
-        if created_fig:
+        if created_fig and isinstance(fig, Figure):
             plt.close(fig)
         raise
 

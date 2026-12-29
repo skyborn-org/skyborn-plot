@@ -174,9 +174,9 @@ def scatter(*args: Any, **kwargs: Any):
         The scatter collection returned by ``Axes.scatter``.
     """
 
-    has_kw_dataarray_mask = _is_xarray_dataarray(
-        kwargs.get("where")
-    ) or _is_xarray_dataarray(kwargs.get("mask"))
+    has_kw_dataarray_mask = _is_xarray_dataarray(kwargs.get("where")) or _is_xarray_dataarray(
+        kwargs.get("mask")
+    )
     if not args and not has_kw_dataarray_mask:
         raise TypeError("scatter() expects at least x and y positional arguments")
 
@@ -198,21 +198,15 @@ def scatter(*args: Any, **kwargs: Any):
             raise ValueError("Use only one of 'where' or 'mask'")
         selector_key = "where" if where_val is not None else "mask"
         selector_da = where_val if where_val is not None else mask_val
-        x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(
-            selector_da, role=selector_key
-        )
+        x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(selector_da, role=selector_key)
         kwargs[selector_key] = aligned_mask
         s = kwargs.pop("s", None)
         c = kwargs.pop("c", None)
     elif len(remaining_args) == 1 and _is_xarray_dataarray(remaining_args[0]):
         if kwargs.get("where") is not None or kwargs.get("mask") is not None:
-            raise ValueError(
-                "Pass the selection mask either positionally or via 'where'/'mask', not both"
-            )
+            raise ValueError("Pass the selection mask either positionally or via 'where'/'mask', not both")
         selector_da = remaining_args.pop(0)
-        x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(
-            selector_da, role="mask"
-        )
+        x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(selector_da, role="mask")
         kwargs["where"] = aligned_mask
         s = kwargs.pop("s", None)
         c = kwargs.pop("c", None)

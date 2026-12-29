@@ -118,9 +118,7 @@ def test_builtin_projection_inverse_parity_with_cartopy(proj_factory, tol_deg: f
     data_lat = np.broadcast_to(lat_field[:, None], (lat_field.size, lon_field.size)).copy()
     data_lon = np.broadcast_to(lon_field[None, :], data_lat.shape).copy()
 
-    for px, py, ref_lon, ref_lat in zip(
-        xs[valid], ys[valid], llon.ravel()[valid], llat.ravel()[valid]
-    ):
+    for px, py, ref_lon, ref_lat in zip(xs[valid], ys[valid], llon.ravel()[valid], llat.ravel()[valid]):
         half = 100.0 if pname != "plate_carree" else 0.05
         kw = dict(
             extent=(float(px - half), float(py - half), float(px + half), float(py + half)),
@@ -244,7 +242,11 @@ def test_healpix_ring_nested_edges_geo_raster_and_colorbar_lifecycle() -> None:
     da = xr.DataArray(
         data_nested,
         dims=("cell",),
-        coords={"crs": xr.DataArray(0, attrs={"grid_mapping_name": "healpix", "healpix_nside": nside, "healpix_order": "nested"})},
+        coords={
+            "crs": xr.DataArray(
+                0, attrs={"grid_mapping_name": "healpix", "healpix_nside": nside, "healpix_order": "nested"}
+            )
+        },
     )
 
     fig = plt.figure(figsize=(6.0, 4.0), dpi=100)

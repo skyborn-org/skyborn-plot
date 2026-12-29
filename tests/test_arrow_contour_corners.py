@@ -161,9 +161,7 @@ def test_mre_diamond_rust_python_parity_and_barb_symmetry():
     )
     np.testing.assert_allclose(rs_swept_heads, py_swept_heads, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(rs_swept_meta, py_swept_meta, rtol=1e-13, atol=1e-13)
-    np.testing.assert_allclose(
-        batch_swept_heads, py_swept_heads, rtol=1e-13, atol=1e-13
-    )
+    np.testing.assert_allclose(batch_swept_heads, py_swept_heads, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(batch_swept_meta, py_swept_meta, rtol=1e-13, atol=1e-13)
     _assert_swept_barbs_symmetric(_MRE_DIAMOND, rs_swept_heads, arrow_angle)
 
@@ -209,17 +207,11 @@ def test_mre_diamond_rust_python_parity_and_barb_symmetry():
     )
     np.testing.assert_allclose(rs_filled_heads, py_filled_heads, rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(rs_filled_meta, py_filled_meta, rtol=1e-13, atol=1e-13)
-    np.testing.assert_allclose(
-        batch_filled_heads, py_filled_heads, rtol=1e-13, atol=1e-13
-    )
-    np.testing.assert_allclose(
-        batch_filled_meta, py_filled_meta, rtol=1e-13, atol=1e-13
-    )
+    np.testing.assert_allclose(batch_filled_heads, py_filled_heads, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(batch_filled_meta, py_filled_meta, rtol=1e-13, atol=1e-13)
 
     # Legacy contour_core.build_arrow_segments uses midpoint for arrow_count=1
-    legacy_heads, legacy_meta = build_arrow_segments(
-        _MRE_DIAMOND, arrow_count, arrow_length, arrow_size
-    )
+    legacy_heads, legacy_meta = build_arrow_segments(_MRE_DIAMOND, arrow_count, arrow_length, arrow_size)
     assert legacy_heads.shape == (2, 2, 2)
     assert legacy_meta.shape == (1, 2, 2)
     expected_legacy = _expected_line_v_head(
@@ -260,9 +252,7 @@ def test_coarse_polygon_avoids_vertex_corners(polygon: np.ndarray, arrow_count: 
     total_length = _segment_total_length(polygon)
     vertex_dists = _vertex_arc_lengths(polygon)
 
-    selected = select_arrow_end_distances(
-        polygon, total_length, arrow_count, arrow_length, None
-    )
+    selected = select_arrow_end_distances(polygon, total_length, arrow_count, arrow_length, None)
     assert len(selected) == arrow_count
 
     min_clearance = 0.25 * arrow_length
@@ -287,10 +277,7 @@ def test_arrow_contour_tiny_closed_extremum_loop():
     fig, ax = plt.subplots(figsize=(3.0, 3.0), dpi=100)
     try:
         cs = arrow_contour(x, y, z, levels=levels, ax=ax)
-        by_level = {
-            round(float(a._skyborn_contour_level), 6): a
-            for a in cs._skyborn_arrow_contour_artists
-        }
+        by_level = {round(float(a._skyborn_contour_level), 6): a for a in cs._skyborn_arrow_contour_artists}
         assert set(by_level) == {1.0, 2.0, 3.0}
         assert by_level[3.0]._skyborn_contour_path_count == 1
         assert len(by_level[3.0].get_segments()) == 1
@@ -307,13 +294,9 @@ def test_arrow_contour_tiny_closed_extremum_loop():
     # and its swept barbs must stay symmetric on opposite sides of the edge.
     fig, ax = plt.subplots(figsize=(3.0, 3.0), dpi=100)
     try:
-        cs_zero = arrow_contour(
-            x, y, z, levels=levels, ax=ax, arrow_min_path_length=0.0
-        )
+        cs_zero = arrow_contour(x, y, z, levels=levels, ax=ax, arrow_min_path_length=0.0)
         artist_3 = next(
-            a
-            for a in cs_zero._skyborn_arrow_contour_artists
-            if np.isclose(a._skyborn_contour_level, 3.0)
+            a for a in cs_zero._skyborn_arrow_contour_artists if np.isclose(a._skyborn_contour_level, 3.0)
         )
         assert artist_3._skyborn_contour_path_count == 1
         assert len(artist_3._skyborn_contour_arrow_segments) == 1
@@ -321,9 +304,7 @@ def test_arrow_contour_tiny_closed_extremum_loop():
         assert len(segs) == 3
 
         main_disp = ax.transData.transform(segs[0])
-        head_disp = np.asarray(
-            [ax.transData.transform(seg) for seg in segs[1:]], dtype=np.float64
-        )
+        head_disp = np.asarray([ax.transData.transform(seg) for seg in segs[1:]], dtype=np.float64)
         _assert_swept_barbs_symmetric(main_disp, head_disp, arrow_angle=22.5)
     finally:
         plt.close(fig)
@@ -331,9 +312,7 @@ def test_arrow_contour_tiny_closed_extremum_loop():
     # Large arrow_min_path_length keeps every contour line drawn with 0 arrows.
     fig, ax = plt.subplots(figsize=(3.0, 3.0), dpi=100)
     try:
-        cs_high = arrow_contour(
-            x, y, z, levels=levels, ax=ax, arrow_min_path_length=500.0
-        )
+        cs_high = arrow_contour(x, y, z, levels=levels, ax=ax, arrow_min_path_length=500.0)
         assert len(cs_high._skyborn_arrow_contour_artists) == 3
         for artist in cs_high._skyborn_arrow_contour_artists:
             assert artist._skyborn_contour_path_count == 1
@@ -350,8 +329,6 @@ def test_arrow_min_path_length_validation(bad_value: float):
     fig, ax = plt.subplots(figsize=(3.0, 3.0), dpi=100)
     try:
         with pytest.raises(ValueError, match="non-negative"):
-            arrow_contour(
-                x, y, z, levels=levels, ax=ax, arrow_min_path_length=bad_value
-            )
+            arrow_contour(x, y, z, levels=levels, ax=ax, arrow_min_path_length=bad_value)
     finally:
         plt.close(fig)

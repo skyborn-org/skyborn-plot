@@ -249,9 +249,7 @@ class TestCurlyVectorDataArrayEntry:
 
     @pytest.mark.parametrize("transposed", [False, True])
     def test_curly_vector_matches_explicit_arrays(self, transposed):
-        lon, lat, u_vals, v_vals, u_da, v_da = _sample_wind_dataarrays(
-            transposed=transposed
-        )
+        lon, lat, u_vals, v_vals, u_da, v_da = _sample_wind_dataarrays(transposed=transposed)
         fig1, ax1 = plt.subplots(figsize=(5, 4))
         fig2, ax2 = plt.subplots(figsize=(5, 4))
         fig3, ax3 = plt.subplots(figsize=(5, 4))
@@ -324,9 +322,7 @@ class TestCurlyVectorDataArrayEntry:
             plt.close(fig3)
 
     def test_curly_vector_dataset_without_x_y_and_with_isel(self):
-        lon, lat, u_vals, v_vals, u_da, v_da = _sample_wind_dataarrays(
-            descending_lat=True
-        )
+        lon, lat, u_vals, v_vals, u_da, v_da = _sample_wind_dataarrays(descending_lat=True)
         u_3d = xr.concat([u_da, u_da * 2.0], dim="time")
         v_3d = xr.concat([v_da, v_da * 2.0], dim="time")
         ds = xr.Dataset({"u": u_3d, "v": v_3d})
@@ -361,10 +357,7 @@ class TestCurlyVectorDataArrayEntry:
         from skybornplot._adapters import grid_prepare as _gp
 
         def _fake_rcm2rgrid(lat2d, lon2d, fields, lat1d, lon1d):
-            return tuple(
-                np.full((len(lat1d), len(lon1d)), float(np.nanmean(f)), dtype=float)
-                for f in fields
-            )
+            return tuple(np.full((len(lat1d), len(lon1d)), float(np.nanmean(f)), dtype=float) for f in fields)
 
         monkeypatch.setattr(_gp, "_rcm2rgrid_fields", _fake_rcm2rgrid)
 
@@ -436,9 +429,7 @@ class TestStreamlineDataArrayEntry:
         fig1, ax1 = plt.subplots(figsize=(5, 4))
         fig2, ax2 = plt.subplots(figsize=(5, 4))
         try:
-            expected = streamline(
-                ds, x="lon", y="lat", u="u", v="v", ax=ax1, isel={"time": 0}
-            )
+            expected = streamline(ds, x="lon", y="lat", u="u", v="v", ax=ax1, isel={"time": 0})
             actual = streamline(ds, u="u", v="v", ax=ax2, isel={"time": 0})
             _assert_plot_sets_equal(actual, expected)
         finally:
@@ -472,15 +463,9 @@ class TestScatterDataArrayEntry:
 
         figs = [plt.subplots(figsize=(5, 4)) for _ in range(6)]
         try:
-            expected = scatter(
-                figs[0][1], lon, lat, where=mask_vals, c=c_da_t.values.T, density=1.2
-            )
-            out_where_ax = scatter(
-                figs[1][1], where=mask_da, c=c_da_t, density=1.2
-            )
-            out_mask_ax = scatter(
-                figs[2][1], mask=mask_da_t, c=c_da_t, density=1.2
-            )
+            expected = scatter(figs[0][1], lon, lat, where=mask_vals, c=c_da_t.values.T, density=1.2)
+            out_where_ax = scatter(figs[1][1], where=mask_da, c=c_da_t, density=1.2)
+            out_mask_ax = scatter(figs[2][1], mask=mask_da_t, c=c_da_t, density=1.2)
             plt.sca(figs[3][1])
             out_where_gca = scatter(where=mask_da, c=c_da_t, density=1.2)
             out_pos_ax = scatter(figs[4][1], mask_da, c=c_da_t, density=1.2)

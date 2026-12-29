@@ -138,9 +138,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_adds_line_collection_without_autolim(
-        self, sample_vector_field, monkeypatch
-    ):
+    def test_curly_vector_adds_line_collection_without_autolim(self, sample_vector_field, monkeypatch):
         """The NCL-like renderer should skip expensive collection autolim work."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -241,9 +239,7 @@ class TestCurlyVector:
             plt.close(fig)
 
     @patch("skybornplot.vector._curly_vector_ncl")
-    def test_curly_vector_accepts_quiver_pivot_alias(
-        self, mock_ncl_curly, sample_vector_field
-    ):
+    def test_curly_vector_accepts_quiver_pivot_alias(self, mock_ncl_curly, sample_vector_field):
         """Matplotlib-style pivot should map onto the native anchor concept."""
         x, y, u, v = sample_vector_field
         mock_ncl_curly.return_value = Mock(spec=CurlyVectorPlotSet)
@@ -256,9 +252,7 @@ class TestCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._curly_vector_ncl")
-    def test_curly_vector_accepts_quiver_style_aliases(
-        self, mock_ncl_curly, sample_vector_field
-    ):
+    def test_curly_vector_accepts_quiver_style_aliases(self, mock_ncl_curly, sample_vector_field):
         """Matplotlib-style aliases should resolve onto canonical kwargs."""
         x, y, u, v = sample_vector_field
         color_field = np.hypot(u, v)
@@ -289,9 +283,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_rejects_conflicting_anchor_and_pivot(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_rejects_conflicting_anchor_and_pivot(self, sample_vector_field):
         """Conflicting anchor/pivot aliases should fail fast."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -319,9 +311,7 @@ class TestCurlyVector:
             ),
         ],
     )
-    def test_curly_vector_rejects_conflicting_style_aliases(
-        self, sample_vector_field, kwargs, message
-    ):
+    def test_curly_vector_rejects_conflicting_style_aliases(self, sample_vector_field, kwargs, message):
         """Conflicting singular/plural style aliases should fail fast."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -395,9 +385,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_filled_arrowstyle_creates_arrow_paths(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_filled_arrowstyle_creates_arrow_paths(self, sample_vector_field):
         """Filled arrow styles should return actual arrow-head artists."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -458,9 +446,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_rasterized_marks_lines_and_arrow_patches(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_rasterized_marks_lines_and_arrow_patches(self, sample_vector_field):
         """Rasterized output should propagate to the generated artists."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -483,9 +469,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_all_nan_field_returns_empty_artists(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_all_nan_field_returns_empty_artists(self, sample_vector_field):
         """All-NaN vector fields should return empty artists without crashing."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -504,9 +488,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_all_nan_color_field_raises_clear_error(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_all_nan_color_field_raises_clear_error(self, sample_vector_field):
         """All-NaN color fields should fail fast with a clear error."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -527,9 +509,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_all_nan_linewidth_field_raises_clear_error(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_all_nan_linewidth_field_raises_clear_error(self, sample_vector_field):
         """All-NaN linewidth fields should fail fast with a clear error."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -549,9 +529,7 @@ class TestCurlyVector:
 
         plt.close(fig)
 
-    def test_curly_vector_partial_nan_linewidth_field_falls_back_to_finite_mean(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_partial_nan_linewidth_field_falls_back_to_finite_mean(self, sample_vector_field):
         """NaN gaps in a linewidth field should not leak NaN into the artists."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -570,15 +548,11 @@ class TestCurlyVector:
         )
 
         assert len(result.lines.get_segments()) > 0
-        assert not np.isnan(
-            np.asarray(result.lines.get_linewidths(), dtype=float)
-        ).any()
+        assert not np.isnan(np.asarray(result.lines.get_linewidths(), dtype=float)).any()
 
         plt.close(fig)
 
-    def test_curly_vector_no_longer_accepts_render_mode_argument(
-        self, sample_vector_field
-    ):
+    def test_curly_vector_no_longer_accepts_render_mode_argument(self, sample_vector_field):
         """The legacy render-mode switch should be removed from the public API."""
         x, y, u, v = sample_vector_field
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -669,19 +643,13 @@ class TestCurlyVector:
         curly_vector(ax, x, y, u, v, color=color, linewidth=linewidth)
 
         call_kwargs = mock_ncl_curly.call_args.kwargs
-        np.testing.assert_allclose(
-            np.asarray(call_kwargs["color"], dtype=float), 100.0 + u
-        )
-        np.testing.assert_allclose(
-            np.asarray(call_kwargs["linewidth"], dtype=float), 200.0 + u
-        )
+        np.testing.assert_allclose(np.asarray(call_kwargs["color"], dtype=float), 100.0 + u)
+        np.testing.assert_allclose(np.asarray(call_kwargs["linewidth"], dtype=float), 200.0 + u)
 
         plt.close(fig)
 
     @patch("skybornplot.vector._curly_vector_ncl")
-    def test_curly_vector_sorts_descending_regular_array_coordinates(
-        self, mock_ncl_curly
-    ):
+    def test_curly_vector_sorts_descending_regular_array_coordinates(self, mock_ncl_curly):
         """Direct array input should accept descending lat/lon style axes."""
         x = np.array([110.0, 108.0, 106.0, 104.0])
         y = np.array([90.0, 60.0, 30.0, 0.0, -30.0, -60.0, -90.0])
@@ -790,9 +758,7 @@ class TestCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._curly_vector_ncl")
-    def test_curly_vector_non_uniform_2d_meshgrid_preserves_original_resolution(
-        self, mock_ncl_curly
-    ):
+    def test_curly_vector_non_uniform_2d_meshgrid_preserves_original_resolution(self, mock_ncl_curly):
         """2D meshgrid profile input should keep its native (ny, nx) resolution."""
         x_1d = np.linspace(-60.0, 60.0, 5)
         y_1d = np.array([1000.0, 700.0, 400.0])
@@ -814,9 +780,7 @@ class TestCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._curly_vector_ncl")
-    def test_curly_vector_non_uniform_masked_values_stay_nan_after_regridding(
-        self, mock_ncl_curly
-    ):
+    def test_curly_vector_non_uniform_masked_values_stay_nan_after_regridding(self, mock_ncl_curly):
         """Masked profile data should not be converted into synthetic vectors."""
         x = np.array([-30.0, -10.0, 10.0, 30.0])
         y = np.array([1000.0, 700.0, 400.0])
@@ -839,9 +803,7 @@ class TestCurlyVector:
         plt.close(fig)
 
     @patch("skybornplot.vector._curly_vector_ncl")
-    def test_curly_vector_non_uniform_style_fields_follow_vector_regridding(
-        self, mock_ncl_curly
-    ):
+    def test_curly_vector_non_uniform_style_fields_follow_vector_regridding(self, mock_ncl_curly):
         """Non-uniform style fields must be reordered/regridded with the vectors."""
         x = np.array([3.0, 2.0, 1.0, 0.0])
         y = np.array([2.0, 1.0, 0.0])
@@ -865,12 +827,8 @@ class TestCurlyVector:
         )
 
         call_args = mock_ncl_curly.call_args
-        np.testing.assert_allclose(
-            np.asarray(call_args.args[1], dtype=float), [0, 1, 2, 3]
-        )
-        np.testing.assert_allclose(
-            np.asarray(call_args.args[2], dtype=float), [0, 1, 2]
-        )
+        np.testing.assert_allclose(np.asarray(call_args.args[1], dtype=float), [0, 1, 2, 3])
+        np.testing.assert_allclose(np.asarray(call_args.args[2], dtype=float), [0, 1, 2])
         np.testing.assert_allclose(
             np.asarray(call_args.args[3], dtype=float),
             u[::-1, ::-1],
@@ -905,9 +863,7 @@ class TestCurlyVector:
         grid = Grid(np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0, 2.0]))
         field = np.arange(9.0).reshape(3, 3)
 
-        monkeypatch.setattr(
-            vector_plot_module, "_sample_grid_field_native", lambda **kwargs: 4.25
-        )
+        monkeypatch.setattr(vector_plot_module, "_sample_grid_field_native", lambda **kwargs: 4.25)
 
         value = _native_helpers._call_native_sample_grid_field(
             vector_plot_module._sample_grid_field_native,
@@ -942,9 +898,7 @@ class TestCurlyVector:
 
         np.testing.assert_allclose(sampled, expected)
 
-    def test_sample_grid_field_array_returns_none_when_native_returns_none(
-        self, monkeypatch
-    ):
+    def test_sample_grid_field_array_returns_none_when_native_returns_none(self, monkeypatch):
         """Vectorized scalar sampling should return the native result directly."""
         grid = Grid(np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0, 2.0]))
         field = np.array(
@@ -956,9 +910,7 @@ class TestCurlyVector:
         )
         points = np.array([[0.5, 0.5], [1.5, 1.5], [3.0, 3.0]])
 
-        monkeypatch.setattr(
-            vector_plot_module, "_sample_grid_field_array_native", lambda **kwargs: None
-        )
+        monkeypatch.setattr(vector_plot_module, "_sample_grid_field_array_native", lambda **kwargs: None)
 
         sampled = _native_helpers._call_native_sample_grid_field_array(
             vector_plot_module._sample_grid_field_array_native,
@@ -1025,9 +977,7 @@ class TestCurlyVector:
         grid = Grid(np.linspace(0.0, 10.0, 144), np.linspace(0.0, 10.0, 73))
         bbox = Bbox.from_bounds(0.0, 0.0, 697.5, 346.5)
 
-        expected = np.sqrt(
-            ((bbox.width / grid.nx) ** 2 + (bbox.height / grid.ny) ** 2) / 2.0
-        )
+        expected = np.sqrt(((bbox.width / grid.nx) ** 2 + (bbox.height / grid.ny) ** 2) / 2.0)
 
         assert _default_ncl_max_length_px(bbox, grid) == pytest.approx(expected)
         assert _default_ncl_max_length_px(bbox, grid) == pytest.approx(4.7954088222)
@@ -1052,12 +1002,8 @@ class TestCurlyVector:
 
     def test_profile_spacing_fraction_still_tracks_density(self):
         """Profile preset should remain density-aware instead of pinning one fixed spacing."""
-        low_density = _resolve_ncl_min_distance_fraction(
-            0.5, None, ncl_preset="profile"
-        )
-        high_density = _resolve_ncl_min_distance_fraction(
-            2.0, None, ncl_preset="profile"
-        )
+        low_density = _resolve_ncl_min_distance_fraction(0.5, None, ncl_preset="profile")
+        high_density = _resolve_ncl_min_distance_fraction(2.0, None, ncl_preset="profile")
 
         assert low_density == pytest.approx(0.036)
         assert high_density == pytest.approx(0.009)
@@ -1123,16 +1069,14 @@ class TestCurlyVector:
         monkeypatch.setattr(
             vector_plot_module._native_helpers,
             "_call_native_thin_ncl_display_candidates",
-            lambda native_thinner, display_points, viewport, spacing_frac: (
-                _display_thinner(display_points, viewport, spacing_frac)
+            lambda native_thinner, display_points, viewport, spacing_frac: _display_thinner(
+                display_points, viewport, spacing_frac
             ),
         )
         monkeypatch.setattr(
             vector_plot_module._native_helpers,
             "_call_native_thin_ncl_mapped_candidates",
-            lambda *args, **kwargs: (_ for _ in ()).throw(
-                AssertionError("mapped thinning should not run")
-            ),
+            lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("mapped thinning should not run")),
         )
 
         selected = _select_ncl_centers_native_adapter(
@@ -1222,9 +1166,7 @@ class TestCurlyVector:
         display_point, jacobian = sampler.sample(np.array([0.5, 0.5]))
 
         expected_display = ax.transData.transform(np.asarray([[0.5, 0.5]]))[0]
-        expected_jacobian = _local_display_jacobian(
-            ax.transData, np.array([0.5, 0.5]), grid
-        )
+        expected_jacobian = _local_display_jacobian(ax.transData, np.array([0.5, 0.5]), grid)
 
         np.testing.assert_allclose(display_point, expected_display)
         np.testing.assert_allclose(jacobian, expected_jacobian)
@@ -1287,20 +1229,16 @@ class TestCurlyVector:
         finally:
             plt.close(fig)
 
-    def test_curly_vector_select_center_adapter_normalizes_1d_and_empty_points(
-        self, monkeypatch
-    ):
+    def test_curly_vector_select_center_adapter_normalizes_1d_and_empty_points(self, monkeypatch):
         captured = {}
 
         def _capture_impl(**kwargs):
-            captured["sample_grid_field_array"] = kwargs[
-                "select_ncl_centers_fn"
-            ].keywords["sample_grid_field_array"]
+            captured["sample_grid_field_array"] = kwargs["select_ncl_centers_fn"].keywords[
+                "sample_grid_field_array"
+            ]
             return Mock()
 
-        monkeypatch.setattr(
-            vector_plot_module._vector_engine, "_curly_vector_ncl_impl", _capture_impl
-        )
+        monkeypatch.setattr(vector_plot_module._vector_engine, "_curly_vector_ncl_impl", _capture_impl)
 
         fig, ax = plt.subplots(figsize=(4, 3))
         try:
@@ -1364,9 +1302,7 @@ class TestCurlyVector:
         assert np.isnan(sampled[2])
 
     @pytest.mark.parametrize("central_longitude", [179.0, 90.0])
-    def test_curly_vector_geoaxes_bakes_segments_into_axes_data(
-        self, central_longitude
-    ):
+    def test_curly_vector_geoaxes_bakes_segments_into_axes_data(self, central_longitude):
         """GeoAxes rendering should store final line geometry in projection data space."""
         ccrs = pytest.importorskip("cartopy.crs")
 
@@ -1436,14 +1372,9 @@ class TestCurlyVector:
             arrowstyle="-|>",
         )
 
-        filled_collections = [
-            artist for artist in ax.collections if isinstance(artist, PolyCollection)
-        ]
+        filled_collections = [artist for artist in ax.collections if isinstance(artist, PolyCollection)]
         assert filled_collections
-        assert all(
-            collection.get_transform() is ax.transData
-            for collection in filled_collections
-        )
+        assert all(collection.get_transform() is ax.transData for collection in filled_collections)
         plt.close(fig)
 
     def test_curly_vector_integration_directions(self, sample_vector_field):
@@ -1556,9 +1487,7 @@ class TestCurlyVector:
             [[-10, -10], [10, 10]]  # Outside domain  # Outside domain
         )
 
-        with pytest.raises(
-            ValueError, match="Starting point .* outside of data boundaries"
-        ):
+        with pytest.raises(ValueError, match="Starting point .* outside of data boundaries"):
             curly_vector(ax, x, y, u, v, start_points=start_points)
 
         plt.close(fig)
@@ -1580,9 +1509,7 @@ class TestInternalHelperFunctions:
     def test_axis_coordinate_1d_extracts_expected_axis_and_validates_name(self):
         x2d, y2d = np.meshgrid(np.array([1.0, 2.0, 3.0]), np.array([4.0, 5.0]))
 
-        np.testing.assert_allclose(
-            _axis_coordinate_1d(np.array([1.0, 2.0]), "x"), [1.0, 2.0]
-        )
+        np.testing.assert_allclose(_axis_coordinate_1d(np.array([1.0, 2.0]), "x"), [1.0, 2.0])
         np.testing.assert_allclose(_axis_coordinate_1d(x2d, "x"), [1.0, 2.0, 3.0])
         np.testing.assert_allclose(_axis_coordinate_1d(y2d, "y"), [4.0, 5.0])
         assert _axis_coordinate_1d(np.ones((2, 2, 2)), "x") is None
@@ -1819,9 +1746,7 @@ class TestCurlyVectorPlotSet:
         # Test unscale_value (display to physical)
         assert quiver_set.unscale_value(5.0) == 10.0
 
-    def test_curly_vector_plot_set_init_does_not_call_set_cmap_and_handles_none_lines(
-        self, mock_collections
-    ):
+    def test_curly_vector_plot_set_init_does_not_call_set_cmap_and_handles_none_lines(self, mock_collections):
         """Initialization does not mutate mock lines and handles lines=None fallbacks."""
         lines, arrows = mock_collections
         quiver_set = CurlyVectorPlotSet(
@@ -2111,22 +2036,15 @@ class TestVectorBugAndPerfRegressions:
             assert cv_high.glyph_length_axes_fraction(0.001) >= 0.0
 
             # ref_magnitude <= min_mag with min_frac_length > 0 and implicit ref_length
-            cv_auto = curly_vector(
-                ax, x, y, u, v, ref_magnitude=2.0, min_frac_length=0.2
-            )
-            expected_frac = (
-                cv_auto.length_scale["ref_length_px"]
-                / cv_auto.length_scale["axes_width_px"]
-            )
+            cv_auto = curly_vector(ax, x, y, u, v, ref_magnitude=2.0, min_frac_length=0.2)
+            expected_frac = cv_auto.length_scale["ref_length_px"] / cv_auto.length_scale["axes_width_px"]
             assert cv_auto.ref_length_fraction > 0.0
             assert cv_auto.ref_length_fraction == pytest.approx(expected_frac)
         finally:
             plt.close(fig)
 
     @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
-    def test_curly_vector_scalar_colored_lines_is_scalar_mappable_for_colorbar(
-        self, arrowstyle
-    ):
+    def test_curly_vector_scalar_colored_lines_is_scalar_mappable_for_colorbar(self, arrowstyle):
         """fig.colorbar(cv.lines) renders the true colormap and clim."""
         fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
         try:
@@ -2169,9 +2087,7 @@ class TestVectorBugAndPerfRegressions:
             plt.close(fig)
 
     @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
-    def test_curly_vector_plot_set_direct_colorbar_and_scalarmappable_forwarding(
-        self, arrowstyle
-    ):
+    def test_curly_vector_plot_set_direct_colorbar_and_scalarmappable_forwarding(self, arrowstyle):
         """fig.colorbar(cv, ax=ax) and ScalarMappable methods work directly on CurlyVectorPlotSet."""
         from skybornplot._split_axes import _extract_mappable_target
 
@@ -2214,13 +2130,9 @@ class TestVectorBugAndPerfRegressions:
             np.testing.assert_array_equal(arr, cv.lines.get_array())
             np.testing.assert_allclose(cv.to_rgba(10.0), cv.lines.to_rgba(10.0))
 
-            filled_heads = next(
-                (a for a in cv.arrows if isinstance(a, PolyCollection)), None
-            )
+            filled_heads = next((a for a in cv.arrows if isinstance(a, PolyCollection)), None)
             before_head_fc = (
-                np.asarray(filled_heads.get_facecolor()).copy()
-                if filled_heads is not None
-                else None
+                np.asarray(filled_heads.get_facecolor()).copy() if filled_heads is not None else None
             )
 
             cv.set_clim(5.0, 15.0)
@@ -2299,12 +2211,8 @@ class TestVectorBugAndPerfRegressions:
         viewport = Bbox.from_bounds(100.0, 100.0, 200.0, 150.0)
         cands = np.array([[1.0, 1.0], [5.0, 5.0], [8.0, 8.0], [12.0, 5.0]])
         mags = np.array([1.0, 2.0, 3.0, 4.0])
-        disp = np.array(
-            [[50.0, 150.0], [150.0, 150.0], [350.0, 150.0], [150.0, 150.0]]
-        )
-        valid = _valid_ncl_center_candidates(
-            grid, cands, mags, disp, start_points=None, viewport=viewport
-        )
+        disp = np.array([[50.0, 150.0], [150.0, 150.0], [350.0, 150.0], [150.0, 150.0]])
+        valid = _valid_ncl_center_candidates(grid, cands, mags, disp, start_points=None, viewport=viewport)
         np.testing.assert_array_equal(valid, np.array([False, True, False, False]))
 
         ccrs = pytest.importorskip("cartopy.crs")
@@ -2337,9 +2245,7 @@ class TestVectorBugAndPerfRegressions:
             plt.close(fig)
 
     @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
-    def test_curly_vector_plot_set_remove_clears_lines_and_filled_arrows(
-        self, arrowstyle
-    ):
+    def test_curly_vector_plot_set_remove_clears_lines_and_filled_arrows(self, arrowstyle):
         """CurlyVectorPlotSet.remove() removes both lines and arrow collections."""
         fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
         try:
@@ -2379,9 +2285,7 @@ class TestVectorBugAndPerfRegressions:
             ("ref_length_px", -10.0),
         ],
     )
-    def test_curly_vector_rejects_non_positive_or_non_finite_ref_controls(
-        self, param_name, bad_value
-    ):
+    def test_curly_vector_rejects_non_positive_or_non_finite_ref_controls(self, param_name, bad_value):
         """Non-finite or non-positive reference controls raise ValueError."""
         fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
         try:

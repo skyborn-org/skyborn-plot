@@ -67,10 +67,7 @@ def test_internal_lib_helper_name_guard() -> None:
     assert len(errs) == 3
 
     clean = guardrails.check_internal_lib_helper_names_source(
-        (
-            "def _is_xarray_dataarray(): pass\n"
-            "def _extract_grid_values(): pass\n"
-        ),
+        ("def _is_xarray_dataarray(): pass\ndef _extract_grid_values(): pass\n"),
         "src/skybornplot/_shared/coords.py",
     )
     assert clean == []
@@ -82,9 +79,7 @@ def test_privacy_scan_and_ramdisk_exemption(tmp_path: pathlib.Path) -> None:
     (tmp_path / "assets").mkdir(parents=True)
 
     leaked = "/" + "Users/alice/work"
-    (tmp_path / "src" / "skybornplot" / "leak.py").write_text(
-        f'PATH = "{leaked}"\n', encoding="utf-8"
-    )
+    (tmp_path / "src" / "skybornplot" / "leak.py").write_text(f'PATH = "{leaked}"\n', encoding="utf-8")
     (tmp_path / "tools" / "with_ramdisk.sh").write_text(
         'VOLUME_PATH="' + "/" + 'Volumes/CargoRAM"\n', encoding="utf-8"
     )
@@ -103,9 +98,7 @@ def test_filename_and_pr_diff_guards() -> None:
     assert guardrails.check_roadmap_stage_filename("test_stage_1a.py") is not None
     assert guardrails.check_roadmap_stage_filename("ci_guardrails.py") is None
 
-    assert guardrails.check_diff_added_line(
-        "rust/skybornplot-core/src/lib.rs", "10", "#[allow(dead_code)]"
-    )
+    assert guardrails.check_diff_added_line("rust/skybornplot-core/src/lib.rs", "10", "#[allow(dead_code)]")
     assert guardrails.check_diff_added_line(
         "rust/skybornplot-core/src/contour.rs", "10", "#[allow(clippy::unwrap_used)]"
     )
@@ -121,9 +114,7 @@ def test_filename_and_pr_diff_guards() -> None:
         "rust/skybornplot-py/src/contour_py.rs", "20", "py.detach(|| work())"
     )
     assert (
-        guardrails.check_diff_added_line(
-            "rust/skybornplot-py/src/lib.rs", "20", "py.detach(|| work())"
-        )
+        guardrails.check_diff_added_line("rust/skybornplot-py/src/lib.rs", "20", "py.detach(|| work())")
         is None
     )
     assert (
@@ -132,9 +123,7 @@ def test_filename_and_pr_diff_guards() -> None:
         )
         is None
     )
-    assert guardrails.check_diff_added_line(
-        "tests/test_contour.py", "5", "def test_" + "phase2_roundtrip():"
-    )
+    assert guardrails.check_diff_added_line("tests/test_contour.py", "5", "def test_" + "phase2_roundtrip():")
     assert guardrails.check_diff_added_line(
         "rust/skybornplot-core/src/lib.rs", "5", "fn test_" + "audit_layout() {}"
     )
@@ -146,10 +135,7 @@ def test_filename_and_pr_diff_guards() -> None:
 def test_cpd_detects_clones_and_repo_passes(tmp_path: pathlib.Path) -> None:
     src_dir = tmp_path / "src" / "pkg"
     src_dir.mkdir(parents=True)
-    block = "\n".join(
-        f"    val_{i} = (alpha + beta * {i}) // 3 + len(items)"
-        for i in range(34)
-    )
+    block = "\n".join(f"    val_{i} = (alpha + beta * {i}) // 3 + len(items)" for i in range(34))
     (src_dir / "a.py").write_text(
         f"def compute_a(alpha, beta, items):\n{block}\n    return val_33\n",
         encoding="utf-8",
@@ -158,9 +144,7 @@ def test_cpd_detects_clones_and_repo_passes(tmp_path: pathlib.Path) -> None:
         f"def compute_b(alpha, beta, items):\n{block}\n    return val_33\n",
         encoding="utf-8",
     )
-    ok, errs = guardrails.run_cpd(
-        tmp_path, min_lines=30, min_tokens=120, threshold=2.0, workers=1
-    )
+    ok, errs = guardrails.run_cpd(tmp_path, min_lines=30, min_tokens=120, threshold=2.0, workers=1)
     assert not ok
     assert errs
 
@@ -295,6 +279,24 @@ def test_fast_verify_ci_plan_writes_github_outputs(
     assert json.loads(raw["rust_os_matrix"]) == ["ubuntu-24.04"]
 
 
+def test_fast_verify_local_commands_include_ruff_format_and_package_mypy() -> None:
+    py_plan = fast_verify.build_verification_plan(
+        ["src/skybornplot/plotting.py"],
+        event_name="pull_request",
+        repo_private=False,
+        input_full_matrix=False,
+        pr_has_full_ci_label=False,
+    )
+    cmds = fast_verify.build_local_commands(py_plan, base_ref="origin/main")
+    assert ["ruff", "check", "--no-cache", "src", "tests", "tools"] in cmds
+    assert ["ruff", "format", "--check", "--no-cache", "src", "tests", "tools"] in cmds
+    mypy_cmds = [cmd for cmd in cmds if "mypy" in cmd]
+    assert len(mypy_cmds) == 2
+    assert {cmd[cmd.index("--python-version") + 1] for cmd in mypy_cmds} == {"3.10", "3.12"}
+    for cmd in mypy_cmds:
+        assert cmd[-2:] == ["src/skybornplot", "tools"]
+
+
 def test_fast_verify_hygiene_and_rust_quality_match_ci() -> None:
     hygiene_cmds = [
         spec.format_display()
@@ -305,21 +307,17 @@ def test_fast_verify_hygiene_and_rust_quality_match_ci() -> None:
         )
     ]
     assert any("ruff check --no-cache src tests tools" in cmd for cmd in hygiene_cmds)
+    assert any("ruff format --check --no-cache src tests tools" in cmd for cmd in hygiene_cmds)
     assert any(
-        "--python-version 3.10" in cmd and cmd.endswith(" tools")
-        for cmd in hygiene_cmds
+        "--python-version 3.10" in cmd and cmd.endswith(" src/skybornplot tools") for cmd in hygiene_cmds
     )
     assert any(
-        "--python-version 3.12" in cmd and cmd.endswith(" tools")
-        for cmd in hygiene_cmds
+        "--python-version 3.12" in cmd and cmd.endswith(" src/skybornplot tools") for cmd in hygiene_cmds
     )
     assert any(cmd == "actionlint" for cmd in hygiene_cmds)
+    assert any("tools/check_ci_guardrails.py --self-test" in cmd for cmd in hygiene_cmds)
     assert any(
-        "tools/check_ci_guardrails.py --self-test" in cmd for cmd in hygiene_cmds
-    )
-    assert any(
-        "tools/check_ci_guardrails.py" in cmd and "--cpd --cpd-threshold 1.5" in cmd
-        for cmd in hygiene_cmds
+        "tools/check_ci_guardrails.py" in cmd and "--cpd --cpd-threshold 1.5" in cmd for cmd in hygiene_cmds
     )
 
     rust_cmds = [spec.format_display() for spec in fast_verify.build_rust_quality_commands()]
@@ -331,4 +329,3 @@ def test_fast_verify_hygiene_and_rust_quality_match_ci() -> None:
     )
     assert any("--all-features --all-targets" in cmd for cmd in rust_cmds)
     assert any("--no-default-features --lib --bins" in cmd for cmd in rust_cmds)
-

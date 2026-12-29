@@ -106,9 +106,7 @@ def test_python_and_rust_curve_validation_parity():
         ),
     ]
     for label, curve, expected, kwargs in cases:
-        py_disp, py_failed = _evaluate_ncl_display_curve(
-            curve, IdentityTransform(), **kwargs
-        )
+        py_disp, py_failed = _evaluate_ncl_display_curve(curve, IdentityTransform(), **kwargs)
         assert not py_failed, label
         py_ok = py_disp is not None
         rs_ok = rs_nclcurly.validate_display_curve(curve, 500.0, 500.0, **kwargs)
@@ -144,9 +142,7 @@ def test_multipole_divergent_field_eliminates_wormy_glyphs_and_overshoot():
             assert metrics["total_turn"] <= 95.0 + 1e-6
             assert metrics["minor_turn"] <= 10.0 + 1e-6
             assert metrics["tortuosity"] <= 1.18 + 1e-6
-            assert rs_nclcurly.validate_display_curve(
-                disp, float(ax.bbox.width), float(ax.bbox.height)
-            )
+            assert rs_nclcurly.validate_display_curve(disp, float(ax.bbox.width), float(ax.bbox.height))
 
         # No glyph around the interior poles should trace straight across a pole center
         for px, py, *_ in poles:
@@ -236,8 +232,7 @@ def test_rotational_cyclone_and_rossby_jet_preserve_smooth_glyphs():
         shafts = cv.lines.get_segments()
         assert len(shafts) >= 850
         max_tot_turn = max(
-            _measure_curve_metrics(ax.transData.transform(seg))["total_turn"]
-            for seg in shafts
+            _measure_curve_metrics(ax.transData.transform(seg))["total_turn"] for seg in shafts
         )
         assert max_tot_turn > 25.0
     finally:
@@ -246,12 +241,10 @@ def test_rotational_cyclone_and_rossby_jet_preserve_smooth_glyphs():
     lon = np.linspace(0.0, 360.0, 145)
     lat = np.linspace(-60.0, 60.0, 49)
     lon2d, lat2d = np.meshgrid(lon, lat, indexing="xy")
-    u_jet = 20.0 * np.exp(-((lat2d - 35.0) / 18.0) ** 2) + 4.0 * np.cos(
-        np.deg2rad(3.0 * lon2d)
-    ) * np.cos(np.deg2rad(2.0 * lat2d))
-    v_jet = 10.0 * np.sin(np.deg2rad(3.0 * lon2d)) * np.exp(
-        -((lat2d - 35.0) / 22.0) ** 2
+    u_jet = 20.0 * np.exp(-(((lat2d - 35.0) / 18.0) ** 2)) + 4.0 * np.cos(np.deg2rad(3.0 * lon2d)) * np.cos(
+        np.deg2rad(2.0 * lat2d)
     )
+    v_jet = 10.0 * np.sin(np.deg2rad(3.0 * lon2d)) * np.exp(-(((lat2d - 35.0) / 22.0) ** 2))
 
     fig2, ax2 = plt.subplots(figsize=(9, 4), dpi=150)
     try:
@@ -283,9 +276,7 @@ def test_trace_and_validation_reject_invalid_configs():
     with pytest.raises(ValueError, match="max_tortuosity"):
         rs_nclcurly.validate_display_curve(straight, 100.0, 100.0, max_tortuosity=0.9)
     with pytest.raises(ValueError, match="max_step_turn"):
-        rs_nclcurly.validate_display_curve(
-            straight, 100.0, 100.0, max_step_turn=float("nan")
-        )
+        rs_nclcurly.validate_display_curve(straight, 100.0, 100.0, max_step_turn=float("nan"))
 
     u = np.ones((3, 3), dtype=float)
     v = np.zeros((3, 3), dtype=float)
@@ -294,12 +285,46 @@ def test_trace_and_validation_reject_invalid_configs():
     cv = np.ones((2, 2), dtype=bool)
     with pytest.raises(ValueError, match="min_speed_ratio"):
         rs_nclcurly.trace_ncl_direction(
-            u, v, disp, cv, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 10.0, 1.0, 2.0, 1.0,
-            0.0, 0.0, 20.0, 20.0, 32, False, min_speed_ratio=1.0
+            u,
+            v,
+            disp,
+            cv,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            10.0,
+            1.0,
+            2.0,
+            1.0,
+            0.0,
+            0.0,
+            20.0,
+            20.0,
+            32,
+            False,
+            min_speed_ratio=1.0,
         )
     with pytest.raises(ValueError, match="min_speed_ratio"):
         rs_nclcurly.trace_ncl_glyphs_batch(
-            u, v, disp, cv, 0.0, 0.0, 1.0, 1.0,
-            np.array([[1.0, 1.0]]), np.array([10.0]), "center", 2.0, 1.0,
-            0.0, 0.0, 20.0, 20.0, min_speed_ratio=-0.1
+            u,
+            v,
+            disp,
+            cv,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            np.array([[1.0, 1.0]]),
+            np.array([10.0]),
+            "center",
+            2.0,
+            1.0,
+            0.0,
+            0.0,
+            20.0,
+            20.0,
+            min_speed_ratio=-0.1,
         )

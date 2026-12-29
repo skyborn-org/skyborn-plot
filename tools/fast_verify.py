@@ -74,12 +74,10 @@ FULL_PYTHON_MATRIX: tuple[dict[str, str], ...] = (
     {"os": "macos-latest", "python-version": "3.12"},
     {"os": "windows-latest", "python-version": "3.12"},
 )
-FAST_PYTHON_MATRIX: tuple[dict[str, str], ...] = (
-    {"os": "ubuntu-24.04", "python-version": "3.12"},
-)
+FAST_PYTHON_MATRIX: tuple[dict[str, str], ...] = ({"os": "ubuntu-24.04", "python-version": "3.12"},)
 
 RUFF_TARGETS: tuple[str, ...] = ("src", "tests", "tools")
-MYPY_TARGETS: tuple[str, ...] = ("tools",)
+MYPY_TARGETS: tuple[str, ...] = ("src/skybornplot", "tools")
 MYPY_PYTHON_VERSIONS: tuple[str, ...] = ("3.10", "3.12")
 CPD_THRESHOLD: str = "1.5"
 
@@ -248,9 +246,7 @@ def build_verification_plan(
     pr_has_full_ci_label: bool = False,
 ) -> VerificationPlan:
     """Classify changed paths into selective 2-crate CI and local verification gates."""
-    normalized = tuple(
-        norm for item in changed_files if (norm := _normalize_path(item))
-    )
+    normalized = tuple(norm for item in changed_files if (norm := _normalize_path(item)))
 
     full_ci = (
         event_name in {"push", "schedule"}
@@ -419,13 +415,16 @@ def collect_ci_changed_files(
 def collect_local_changed_files(root: pathlib.Path, base_ref: str) -> list[str]:
     """Collect committed diff vs base_ref plus unstaged/untracked local files."""
     files: set[str] = set()
-    if subprocess.run(
-        ["git", "rev-parse", "--verify", base_ref],
-        cwd=root,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    ).returncode == 0:
+    if (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", base_ref],
+            cwd=root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        == 0
+    ):
         files.update(_git_lines(root, ["diff", "--name-only", f"{base_ref}...HEAD"]))
     files.update(_git_lines(root, ["diff", "--name-only"]))
     files.update(_git_lines(root, ["diff", "--cached", "--name-only"]))
@@ -497,6 +496,7 @@ def build_hygiene_commands(
     mypy_cmd = _mypy_prefix(py_exe)
     specs: list[CommandSpec] = [
         CommandSpec(argv=("ruff", "check", "--no-cache", *RUFF_TARGETS)),
+        CommandSpec(argv=("ruff", "format", "--check", "--no-cache", *RUFF_TARGETS)),
     ]
     for py_ver in MYPY_PYTHON_VERSIONS:
         specs.append(
@@ -518,9 +518,7 @@ def build_hygiene_commands(
     if include_actionlint and (require_actionlint or shutil.which("actionlint") is not None):
         specs.append(CommandSpec(argv=("actionlint",)))
 
-    specs.append(
-        CommandSpec(argv=(py_exe, "-B", "tools/check_ci_guardrails.py", "--self-test"))
-    )
+    specs.append(CommandSpec(argv=(py_exe, "-B", "tools/check_ci_guardrails.py", "--self-test")))
 
     guardrail_argv: list[str] = [py_exe, "-B", "tools/check_ci_guardrails.py"]
     if base_ref and _git_ref_exists(root, base_ref):
@@ -606,6 +604,7 @@ def build_local_commands(
 
     if plan.type_check or plan.python_test:
         commands.append(["ruff", "check", "--no-cache", *RUFF_TARGETS])
+        commands.append(["ruff", "format", "--check", "--no-cache", *RUFF_TARGETS])
         for py_ver in MYPY_PYTHON_VERSIONS:
             commands.append(
                 [
@@ -626,11 +625,7 @@ def build_local_commands(
             guardrail_cmd.extend(["--base-ref", base_ref])
         guardrail_cmd.extend(["--cpd", "--cpd-threshold", CPD_THRESHOLD])
         commands.append(guardrail_cmd)
-        if (
-            run_pytest
-            and plan.tier == "L1"
-            and (REPO_ROOT / "tests" / "test_ci_guardrails.py").is_file()
-        ):
+        if run_pytest and plan.tier == "L1" and (REPO_ROOT / "tests" / "test_ci_guardrails.py").is_file():
             commands.append(
                 [
                     py_exe,
@@ -679,13 +674,10 @@ def build_local_commands(
             test_flags = _pkg_flags(plan.rust_crates)
             if shutil.which("cargo-nextest"):
                 commands.append(
-                    prefix
-                    + ["cargo", "nextest", "run", "--cargo-profile", "fast-test", *test_flags]
+                    prefix + ["cargo", "nextest", "run", "--cargo-profile", "fast-test", *test_flags]
                 )
             else:
-                commands.append(
-                    prefix + ["cargo", "test", "--profile", "fast-test", *test_flags]
-                )
+                commands.append(prefix + ["cargo", "test", "--profile", "fast-test", *test_flags])
 
     return commands
 
@@ -826,9 +818,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         push_sha = os.environ.get("PUSH_SHA", "")
         repo_private = _parse_bool(os.environ.get("REPO_PRIVATE"), default=False)
         input_full_matrix = _parse_bool(os.environ.get("INPUT_FULL_MATRIX"), default=True)
-        pr_has_full_ci_label = _parse_bool(
-            os.environ.get("PR_HAS_FULL_CI_LABEL"), default=False
-        )
+        pr_has_full_ci_label = _parse_bool(os.environ.get("PR_HAS_FULL_CI_LABEL"), default=False)
         changed = (
             list(args.files)
             if args.files is not None
@@ -853,9 +843,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     changed = (
-        list(args.files)
-        if args.files is not None
-        else collect_local_changed_files(REPO_ROOT, args.base_ref)
+        list(args.files) if args.files is not None else collect_local_changed_files(REPO_ROOT, args.base_ref)
     )
     plan = build_verification_plan(
         changed,

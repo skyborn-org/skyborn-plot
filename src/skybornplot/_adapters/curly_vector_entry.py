@@ -56,9 +56,7 @@ def _prepare_curly_vector_dataset_inputs_impl(
     maybe_as_scalar_field_fn=_grid_prepare_adapter._maybe_as_scalar_field,
     is_curvilinear_grid_fn=_grid_prepare_adapter._is_curvilinear_grid,
     normalize_regrid_shape_fn=_grid_prepare_adapter._normalize_regrid_shape,
-    default_curvilinear_regrid_shape_fn=(
-        _grid_prepare_adapter._default_curvilinear_regrid_shape
-    ),
+    default_curvilinear_regrid_shape_fn=(_grid_prepare_adapter._default_curvilinear_regrid_shape),
     regrid_curvilinear_vectors_fn=_grid_prepare_adapter._regrid_curvilinear_vectors,
     regrid_cartopy_vectors_fn=_cartopy_adapter._regrid_cartopy_vectors,
     default_cartopy_target_extent_fn=_cartopy_adapter._default_cartopy_target_extent,
@@ -90,9 +88,7 @@ def _prepare_curly_vector_dataset_inputs_impl(
             else default_curvilinear_regrid_shape_fn(x, density)
         )
         curvilinear_kwargs: dict[str, Any] = {"target_shape": target_shape}
-        effective_crs = (
-            src_crs if src_crs is not None else getattr(ax, "projection", None)
-        )
+        effective_crs = src_crs if src_crs is not None else getattr(ax, "projection", None)
         if effective_crs is not None and (
             hasattr(effective_crs, "is_geographic")
             or hasattr(effective_crs, "is_geodetic")
@@ -274,27 +270,21 @@ def _dispatch_plot_from_dataset(
     isel: Any = None,
     pass_regridded: bool = False,
     resolve_curly_style_aliases_fn=_resolve_curly_style_aliases,
-    extract_curly_vector_dataset_source_fn=(
-        _dataset_adapter._extract_curly_vector_dataset_source
-    ),
+    extract_curly_vector_dataset_source_fn=(_dataset_adapter._extract_curly_vector_dataset_source),
     prepare_dataset_style_field_fn=_dataset_adapter._prepare_dataset_style_field,
     gca_fn=plt.gca,
     prepare_inputs_fn=_prepare_vector_inputs,
 ):
-    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
-        **style_aliases
-    )
+    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
 
-    x_arr, y_arr, u_arr, v_arr, source_metadata = (
-        extract_curly_vector_dataset_source_fn(
-            ds,
-            x,
-            y,
-            u,
-            v,
-            isel=isel,
-            return_metadata=True,
-        )
+    x_arr, y_arr, u_arr, v_arr, source_metadata = extract_curly_vector_dataset_source_fn(
+        ds,
+        x,
+        y,
+        u,
+        v,
+        isel=isel,
+        return_metadata=True,
     )
     color = prepare_dataset_style_field_fn(
         color,
@@ -397,13 +387,9 @@ def _dispatch_plot_from_arrays(
     asarray_fn=_filled_array_preserving_float32,
     prepare_inputs_fn=_prepare_vector_inputs,
 ):
-    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(
-        **style_aliases
-    )
+    color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
 
-    x, y, u, v, color, linewidth = _align_dataarray_fields_for_axes(
-        x, y, u, v, color, linewidth
-    )
+    x, y, u, v, color, linewidth = _align_dataarray_fields_for_axes(x, y, u, v, color, linewidth)
 
     x_arr = asarray_fn(x)
     y_arr = asarray_fn(y)
@@ -470,13 +456,9 @@ def _dispatch_from_vector_dataarrays(
     from_arrays_fn,
 ):
     """Resolve coordinates and companion fields from two DataArrays and invoke ``from_arrays_fn``."""
-    companions = {
-        key: call_kwargs[key]
-        for key in _VECTOR_COMPANION_FIELD_KEYS
-        if key in call_kwargs
-    }
-    x_coord, y_coord, u_aligned, v_aligned, aligned_companions = (
-        _resolve_vector_dataarray_pair(u_da, v_da, companion_fields=companions)
+    companions = {key: call_kwargs[key] for key in _VECTOR_COMPANION_FIELD_KEYS if key in call_kwargs}
+    x_coord, y_coord, u_aligned, v_aligned, aligned_companions = _resolve_vector_dataarray_pair(
+        u_da, v_da, companion_fields=companions
     )
     call_kwargs.update(aligned_companions)
     return from_arrays_fn(ax, x_coord, y_coord, u_aligned, v_aligned, **call_kwargs)
@@ -503,13 +485,8 @@ def _dispatch_grid_plot(
                 ax = plt.gca()
             return from_arrays_fn(ax, **call_kwargs)
         if "u" in kwargs and "v" in kwargs and "x" not in kwargs and "y" not in kwargs:
-            if not (
-                _is_xarray_dataarray(kwargs["u"])
-                and _is_xarray_dataarray(kwargs["v"])
-            ):
-                raise TypeError(
-                    f"{api_name}() requires xarray.DataArray u and v when x and y are omitted"
-                )
+            if not (_is_xarray_dataarray(kwargs["u"]) and _is_xarray_dataarray(kwargs["v"])):
+                raise TypeError(f"{api_name}() requires xarray.DataArray u and v when x and y are omitted")
             call_kwargs = dict(kwargs)
             ax = call_kwargs.pop("ax", None)
             if ax is None:
@@ -561,11 +538,7 @@ def _dispatch_grid_plot(
     if xr is not None and isinstance(first, xr.Dataset):
         return from_dataset_fn(*args, **kwargs)
 
-    if (
-        len(args) == 2
-        and _is_xarray_dataarray(args[0])
-        and _is_xarray_dataarray(args[1])
-    ):
+    if len(args) == 2 and _is_xarray_dataarray(args[0]) and _is_xarray_dataarray(args[1]):
         call_kwargs = dict(kwargs)
         ax = call_kwargs.pop("ax", None)
         if ax is None:

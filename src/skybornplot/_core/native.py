@@ -510,9 +510,7 @@ def _call_native_trace_ncl_direction_with_display(
     if native_tracer is _rs_trace_ncl_direction:
         max_steps = _trace_step_budget(max_length_px)
         cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
-        geographic_cos_lat = bool(
-            getattr(native_trace_context, "geographic_cos_lat", False)
-        )
+        geographic_cos_lat = bool(getattr(native_trace_context, "geographic_cos_lat", False))
         geo_kwargs = {"geographic_cos_lat": True} if geographic_cos_lat else {}
         traced = _rs_trace_ncl_direction(
             native_trace_context.u,
@@ -544,9 +542,7 @@ def _call_native_trace_ncl_direction_with_display(
         if curve.shape[0] < 2:
             return None
         if curve.shape[0] == max_steps + 1:
-            travelled_px = np.linalg.norm(
-                np.diff(display_curve, axis=0), axis=1
-            ).sum()
+            travelled_px = np.linalg.norm(np.diff(display_curve, axis=0), axis=1).sum()
             if travelled_px + 1e-6 < float(max_length_px):
                 warnings.warn(
                     "curly-vector tracing reached max_steps before the requested "
@@ -583,9 +579,7 @@ def _call_native_trace_ncl_direction_with_display(
     ):
         return None
     travelled_px = np.linalg.norm(np.diff(display_curve, axis=0), axis=1).sum()
-    if curve.shape[0] == trace_kwargs["max_steps"] + 1 and travelled_px + 1e-6 < float(
-        max_length_px
-    ):
+    if curve.shape[0] == trace_kwargs["max_steps"] + 1 and travelled_px + 1e-6 < float(max_length_px):
         warnings.warn(
             "curly-vector tracing reached max_steps before the requested "
             "display length; the returned curve is truncated",
@@ -647,9 +641,7 @@ def _call_native_trace_ncl_glyphs_batch(
             return [], [], []
 
         cyclic_x = bool(getattr(native_trace_context, "cyclic_x", False))
-        geographic_cos_lat = bool(
-            getattr(native_trace_context, "geographic_cos_lat", False)
-        )
+        geographic_cos_lat = bool(getattr(native_trace_context, "geographic_cos_lat", False))
         geo_kwargs = {"geographic_cos_lat": True} if geographic_cos_lat else {}
         data_points, display_points, curve_offsets, valid_indices, truncated_count = (
             _rs_trace_ncl_glyphs_batch(
@@ -694,12 +686,8 @@ def _call_native_trace_ncl_glyphs_batch(
         offsets = curve_offsets.tolist()
         valid_list = valid_indices.tolist()
         n_valid = len(valid_list)
-        curves = [
-            data_points[offsets[i] : offsets[i + 1]] for i in range(n_valid)
-        ]
-        display_curves = [
-            display_points[offsets[i] : offsets[i + 1]] for i in range(n_valid)
-        ]
+        curves = [data_points[offsets[i] : offsets[i + 1]] for i in range(n_valid)]
+        display_curves = [display_points[offsets[i] : offsets[i + 1]] for i in range(n_valid)]
         return valid_list, curves, display_curves
 
     centers_arr = np.asarray(centers, dtype=float)
@@ -738,8 +726,8 @@ def _call_native_trace_ncl_glyphs_batch(
         batch_kwargs["cyclic_x"] = True
     if bool(getattr(native_trace_context, "geographic_cos_lat", False)):
         batch_kwargs["geographic_cos_lat"] = True
-    data_points, display_points, curve_offsets, valid_indices, truncated_count = (
-        native_batch_tracer(**batch_kwargs)
+    data_points, display_points, curve_offsets, valid_indices, truncated_count = native_batch_tracer(
+        **batch_kwargs
     )
 
     if int(truncated_count) > 0:
@@ -759,12 +747,8 @@ def _call_native_trace_ncl_glyphs_batch(
         )
 
     n_valid = len(valid_indices)
-    curves = [
-        data_points[int(curve_offsets[i]) : int(curve_offsets[i + 1])]
-        for i in range(n_valid)
-    ]
+    curves = [data_points[int(curve_offsets[i]) : int(curve_offsets[i + 1])] for i in range(n_valid)]
     display_curves = [
-        display_points[int(curve_offsets[i]) : int(curve_offsets[i + 1])]
-        for i in range(n_valid)
+        display_points[int(curve_offsets[i]) : int(curve_offsets[i + 1])] for i in range(n_valid)
     ]
     return [int(idx) for idx in valid_indices], curves, display_curves

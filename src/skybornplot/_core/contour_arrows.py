@@ -8,7 +8,7 @@ from typing import Any
 
 import matplotlib as mpl
 import numpy as np
-from matplotlib.collections import LineCollection, PolyCollection
+from matplotlib.collections import Collection, LineCollection, PolyCollection
 from matplotlib.path import Path
 
 from .._plot_rs import contour_arrows as _plot_rs_contour_arrows
@@ -33,9 +33,7 @@ from .contour_arrows_core import (
 _native_stitch_display_contour_subpaths = getattr(
     _plot_rs_contour_arrows, "stitch_display_contour_subpaths", None
 )
-_native_build_contour_arrows_batch = getattr(
-    _plot_rs_contour_arrows, "build_contour_arrows_batch", None
-)
+_native_build_contour_arrows_batch = getattr(_plot_rs_contour_arrows, "build_contour_arrows_batch", None)
 _native_select_contour_label_anchors_batch = getattr(
     _plot_rs_contour_arrows, "select_contour_label_anchors_batch", None
 )
@@ -83,7 +81,7 @@ def _validate_contour_direction(value: Any, name: str) -> str:
     return direction
 
 
-def _copy_line_collection_properties(source: Any, target: LineCollection) -> None:
+def _copy_line_collection_properties(source: Any, target: Collection) -> None:
     if hasattr(source, "get_alpha"):
         alpha = source.get_alpha()
         if alpha is not None:
@@ -91,11 +89,11 @@ def _copy_line_collection_properties(source: Any, target: LineCollection) -> Non
     if hasattr(source, "get_antialiaseds"):
         antialiaseds = source.get_antialiaseds()
         if len(antialiaseds):
-            target.set_antialiaseds([antialiaseds[0]])
+            target.set_antialiased([antialiaseds[0]])
     elif hasattr(source, "get_antialiased"):
         antialiased = source.get_antialiased()
         if len(antialiased):
-            target.set_antialiaseds([antialiased[0]])
+            target.set_antialiased([antialiased[0]])
     if hasattr(source, "get_clip_on"):
         target.set_clip_on(source.get_clip_on())
     if hasattr(source, "get_clip_box"):
@@ -111,11 +109,7 @@ def _copy_line_collection_properties(source: Any, target: LineCollection) -> Non
 
 
 def _line_collection_linestyle_from_contour(linestyle: Any, linewidth: Any) -> Any:
-    if not (
-        isinstance(linestyle, tuple)
-        and len(linestyle) == 2
-        and linestyle[1] is not None
-    ):
+    if not (isinstance(linestyle, tuple) and len(linestyle) == 2 and linestyle[1] is not None):
         return linestyle
 
     linewidth_value = float(np.asarray(linewidth).reshape(-1)[0])
@@ -135,9 +129,7 @@ def _signed_area(vertices: np.ndarray) -> float:
         return 0.0
     x = vertices[:, 0]
     y = vertices[:, 1]
-    area = 0.5 * (
-        np.sum(x[:-1] * y[1:] - x[1:] * y[:-1]) + (x[-1] * y[0] - x[0] * y[-1])
-    )
+    area = 0.5 * (np.sum(x[:-1] * y[1:] - x[1:] * y[:-1]) + (x[-1] * y[0] - x[0] * y[-1]))
     return float(area) if np.isfinite(area) else 0.0
 
 
@@ -146,9 +138,7 @@ def _is_closed_path(vertices: np.ndarray) -> bool:
         return False
     x0, y0 = float(vertices[0, 0]), float(vertices[0, 1])
     x1, y1 = float(vertices[-1, 0]), float(vertices[-1, 1])
-    return abs(x0 - x1) <= 1e-8 + 1e-5 * abs(x1) and abs(y0 - y1) <= 1e-8 + 1e-5 * abs(
-        y1
-    )
+    return abs(x0 - x1) <= 1e-8 + 1e-5 * abs(x1) and abs(y0 - y1) <= 1e-8 + 1e-5 * abs(y1)
 
 
 def _uses_projected_paths(transform: Any, ax: Any) -> bool:
@@ -263,9 +253,7 @@ def _stitch_level_cyclic_subpaths(
     merged = True
     while merged and len(items) >= 2:
         merged = False
-        open_indices = [
-            idx for idx, (pts, _) in enumerate(items) if not _is_closed_path(pts)
-        ]
+        open_indices = [idx for idx, (pts, _) in enumerate(items) if not _is_closed_path(pts)]
         if len(open_indices) < 2:
             break
 
@@ -276,9 +264,7 @@ def _stitch_level_cyclic_subpaths(
             end_a = ends[pos_a]
             # Find all other open sub-paths whose start matches end_a within tol
             start_dists = np.hypot(starts[:, 0] - end_a[0], starts[:, 1] - end_a[1])
-            start_matches = [
-                p for p in np.flatnonzero(start_dists <= tol) if p != pos_a
-            ]
+            start_matches = [p for p in np.flatnonzero(start_dists <= tol) if p != pos_a]
             if len(start_matches) != 1:
                 continue
             pos_b = int(start_matches[0])
@@ -398,10 +384,7 @@ def _transform_orientation_sign(
             step_x = disp[1] - disp[0]
             step_y = disp[2] - disp[0]
             # Reject probes that straddled a projection seam
-            if (
-                float(np.hypot(step_x[0], step_x[1])) > 50.0
-                or float(np.hypot(step_y[0], step_y[1])) > 50.0
-            ):
+            if float(np.hypot(step_x[0], step_x[1])) > 50.0 or float(np.hypot(step_y[0], step_y[1])) > 50.0:
                 continue
             vx = step_x / dx
             vy = step_y / dy
@@ -514,11 +497,7 @@ def _prepare_projected_level_segments(
             continue
         y_vals = pts[:, 1]
         finite_y = y_vals[np.isfinite(y_vals)]
-        if (
-            finite_y.size
-            and float(np.min(finite_y)) >= -90.5
-            and float(np.max(finite_y)) <= 90.5
-        ):
+        if finite_y.size and float(np.min(finite_y)) >= -90.5 and float(np.max(finite_y)) <= 90.5:
             open_geo.append(idx)
 
     if len(open_geo) >= 2:
@@ -599,17 +578,13 @@ def _prepare_projected_level_segments(
                 if affine_sign != 0.0
                 else _transform_orientation_sign(pts, transform, is_projected=True)
             )
-            if det_sign != 0.0 and (
-                (grid_orientation_sign * det_sign > 0.0) == positive_clockwise
-            ):
+            if det_sign != 0.0 and ((grid_orientation_sign * det_sign > 0.0) == positive_clockwise):
                 raw_verts[idx] = pts[::-1]
 
     return list(zip(raw_verts, raw_closed_flags))
 
 
-def _project_contour_segment_to_display(
-    vertices: np.ndarray, transform: Any
-) -> list[np.ndarray]:
+def _project_contour_segment_to_display(vertices: np.ndarray, transform: Any) -> list[np.ndarray]:
     """Project a contour segment via ``transform_path`` into display sub-paths."""
     projected: list[np.ndarray] = []
     for run in _split_finite_runs(vertices):
@@ -663,9 +638,7 @@ def _incoming_arrow_tangent(
     """Return the unit incoming tangent ending at ``end_point`` over ``probe``."""
     if not np.isfinite(probe) or probe <= 0.0:
         return None
-    before = _point_at_distance(
-        display_vertices, max(0.0, float(end_distance) - float(probe))
-    )
+    before = _point_at_distance(display_vertices, max(0.0, float(end_distance) - float(probe)))
     if before is None:
         return None
     tx, ty = float(end_point[0] - before[0]), float(end_point[1] - before[1])
@@ -682,7 +655,7 @@ def _build_arrow_triangles_python(
     arrow_length: float,
     arrow_size: float,
     min_spacing_override: float | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[list[np.ndarray], np.ndarray]:
     """Build filled triangle arrowheads instead of V-shaped line segments."""
     triangles = []
     head_metadata = []
@@ -779,9 +752,7 @@ def _build_arrow_segments_python(
         )
         head_metadata.append([start, end])
 
-    return np.asarray(head_segments, dtype=float), np.asarray(
-        head_metadata, dtype=float
-    )
+    return np.asarray(head_segments, dtype=float), np.asarray(head_metadata, dtype=float)
 
 
 _DEFAULT_BUILD_ARROW_TRIANGLES_PY = _build_arrow_triangles_python
@@ -871,9 +842,9 @@ def _add_contour_arrows(
     grid_orientation_sign: float | None = None,
 ) -> list[Any]:
     arrows: list[Any] = []
-    edgecolors = getattr(contour_set, "get_edgecolors", lambda: [])()
-    linewidths = getattr(contour_set, "get_linewidths", lambda: [])()
-    linestyles = getattr(contour_set, "get_linestyles", lambda: [])()
+    edgecolors: Any = getattr(contour_set, "get_edgecolors", lambda: [])()
+    linewidths: Any = getattr(contour_set, "get_linewidths", lambda: [])()
+    linestyles: Any = getattr(contour_set, "get_linestyles", lambda: [])()
     transform = contour_set.get_transform()
     base_zorder = contour_set.get_zorder() if zorder is None else zorder
     dpi = float(ax.figure.dpi)
@@ -912,9 +883,7 @@ def _add_contour_arrows(
 
             for level_index, (raw_level, segments) in enumerate(zip(levels, allsegs)):
                 level = float(raw_level)
-                clockwise = (
-                    positive_clockwise if level > 0.0 else not positive_clockwise
-                )
+                clockwise = positive_clockwise if level > 0.0 else not positive_clockwise
                 orient_mode = 0 if level == 0.0 else (-1 if clockwise else 1)
                 prepared_segments = _prepare_projected_level_segments(
                     segments,
@@ -929,14 +898,8 @@ def _add_contour_arrows(
                         transformed_path = transform.transform_path(Path(run))
                         for raw_poly in transformed_path.to_polygons(closed_only=False):
                             arr = np.asarray(raw_poly, dtype=np.float64)
-                            if (
-                                arr.ndim == 2
-                                and arr.shape[0] >= 2
-                                and arr.shape[1] >= 2
-                            ):
-                                raw_polys.append(
-                                    np.ascontiguousarray(arr[:, :2], dtype=np.float64)
-                                )
+                            if arr.ndim == 2 and arr.shape[0] >= 2 and arr.shape[1] >= 2:
+                                raw_polys.append(np.ascontiguousarray(arr[:, :2], dtype=np.float64))
                                 poly_seg_ids.append(seg_counter)
                                 poly_group_ids.append(level_index)
                                 poly_raw_closed.append(raw_closed)
@@ -944,9 +907,7 @@ def _add_contour_arrows(
                         seg_counter += 1
 
             if raw_polys:
-                packed_polys = np.ascontiguousarray(
-                    np.concatenate(raw_polys, axis=0), dtype=np.float64
-                )
+                packed_polys = np.ascontiguousarray(np.concatenate(raw_polys, axis=0), dtype=np.float64)
                 poly_offsets = np.empty(len(raw_polys) + 1, dtype=np.intp)
                 poly_offsets[0] = 0
                 np.cumsum([p.shape[0] for p in raw_polys], out=poly_offsets[1:])
@@ -980,24 +941,15 @@ def _add_contour_arrows(
                         if v1 - v0 < 2:
                             continue
                         total_length = float(out_lengths[idx])
-                        if (
-                            not np.isfinite(total_length)
-                            or total_length <= _MIN_PROJECTED_SUBPATH_LENGTH_PX
-                        ):
+                        if not np.isfinite(total_length) or total_length <= _MIN_PROJECTED_SUBPATH_LENGTH_PX:
                             continue
                         data_sub = all_data_vertices[v0:v1]
                         if not bool(np.all(np.isfinite(data_sub))):
                             continue
                         level_index = int(out_group_ids[idx])
                         level = float(levels[level_index])
-                        clockwise = (
-                            positive_clockwise
-                            if level > 0.0
-                            else not positive_clockwise
-                        )
-                        if (
-                            bool(out_closed[idx]) or bool(out_raw_closed[idx])
-                        ) and level != 0.0:
+                        clockwise = positive_clockwise if level > 0.0 else not positive_clockwise
+                        if (bool(out_closed[idx]) or bool(out_raw_closed[idx])) and level != 0.0:
                             direction = "clockwise" if clockwise else "counterclockwise"
                         else:
                             direction = "forward"
@@ -1012,9 +964,7 @@ def _add_contour_arrows(
             staged_meta: list[tuple[int, float, str, float]] = []
             for level_index, (raw_level, segments) in enumerate(zip(levels, allsegs)):
                 level = float(raw_level)
-                clockwise = (
-                    positive_clockwise if level > 0.0 else not positive_clockwise
-                )
+                clockwise = positive_clockwise if level > 0.0 else not positive_clockwise
                 projected_items: list[tuple[np.ndarray, bool]] = []
                 prepared_segments = _prepare_projected_level_segments(
                     segments,
@@ -1025,9 +975,7 @@ def _add_contour_arrows(
                     grid_orientation_sign=grid_sign,
                 )
                 for vertices, raw_closed in prepared_segments:
-                    for subpath in _project_contour_segment_to_display(
-                        vertices, transform
-                    ):
+                    for subpath in _project_contour_segment_to_display(vertices, transform):
                         projected_items.append((subpath, raw_closed))
 
                 projected_items = _stitch_level_cyclic_subpaths(projected_items)
@@ -1038,18 +986,13 @@ def _add_contour_arrows(
                     if closed and level != 0.0:
                         area = _signed_area(display_vertices)
                         if area != 0.0 and (area < 0.0) != clockwise:
-                            display_vertices = np.ascontiguousarray(
-                                display_vertices[::-1], dtype=float
-                            )
+                            display_vertices = np.ascontiguousarray(display_vertices[::-1], dtype=float)
                         direction = "clockwise" if clockwise else "counterclockwise"
                     elif from_raw_closed and level != 0.0:
                         direction = "clockwise" if clockwise else "counterclockwise"
 
                     total_length = _segment_total_length(display_vertices)
-                    if (
-                        not np.isfinite(total_length)
-                        or total_length <= _MIN_PROJECTED_SUBPATH_LENGTH_PX
-                    ):
+                    if not np.isfinite(total_length) or total_length <= _MIN_PROJECTED_SUBPATH_LENGTH_PX:
                         continue
                     staged_display.append(display_vertices)
                     staged_meta.append((level_index, level, direction, total_length))
@@ -1097,9 +1040,7 @@ def _add_contour_arrows(
             closed = _is_closed_path(vertices)
             direction = "forward"
             if closed and level != 0.0:
-                clockwise = (
-                    positive_clockwise if level > 0.0 else not positive_clockwise
-                )
+                clockwise = positive_clockwise if level > 0.0 else not positive_clockwise
                 area = _signed_area(display_vertices)
                 if area != 0.0 and (area < 0.0) != clockwise:
                     vertices = vertices[::-1]
@@ -1111,14 +1052,10 @@ def _add_contour_arrows(
                 elif cached_disp_sign != 0.0:
                     disp_sign = cached_disp_sign
                 else:
-                    disp_sign = _transform_orientation_sign(
-                        vertices, transform, is_projected=False
-                    )
+                    disp_sign = _transform_orientation_sign(vertices, transform, is_projected=False)
                     if monotonic_axes_transform and disp_sign != 0.0:
                         cached_disp_sign = disp_sign
-                if disp_sign != 0.0 and (
-                    (grid_sign * disp_sign > 0.0) == positive_clockwise
-                ):
+                if disp_sign != 0.0 and ((grid_sign * disp_sign > 0.0) == positive_clockwise):
                     vertices = vertices[::-1]
                     display_vertices = display_vertices[::-1]
 
@@ -1130,9 +1067,7 @@ def _add_contour_arrows(
             path_levels.append(level)
             path_directions.append(direction)
             path_data_verts.append(vertices)
-            path_display_verts.append(
-                np.ascontiguousarray(display_vertices, dtype=np.float64)
-            )
+            path_display_verts.append(np.ascontiguousarray(display_vertices, dtype=np.float64))
             path_lengths.append(total_length)
 
     n_paths = len(path_data_verts)
@@ -1142,16 +1077,11 @@ def _add_contour_arrows(
     # Stage 2: Vectorized per-path arrowhead lengths.
     lengths_arr = np.asarray(path_lengths, dtype=np.float64)
     if arrow_length_points is not None:
-        local_lengths = np.full(
-            n_paths, float(arrow_length_points) * dpi_scale, dtype=np.float64
-        )
+        local_lengths = np.full(n_paths, float(arrow_length_points) * dpi_scale, dtype=np.float64)
     else:
-        local_lengths = np.minimum(
-            lengths_arr * arrow_length_fraction, max_length_pixels
-        )
-    local_lengths = np.maximum(
-        local_lengths, np.minimum(min_vis_pixels, lengths_arr * 0.25)
-    )
+        local_lengths = np.minimum(lengths_arr * arrow_length_fraction, max_length_pixels)
+    local_lengths = np.maximum(local_lengths, np.minimum(min_vis_pixels, lengths_arr * 0.25))
+    min_path_lengths_px: np.ndarray | float
     if arrow_min_path_length is None:
         min_path_lengths_px = local_lengths * _DEFAULT_MIN_PATH_ARROW_RATIO
     else:
@@ -1163,20 +1093,16 @@ def _add_contour_arrows(
     can_use_batched_arrows = (
         _native_build_contour_arrows_batch is not None
         and not (
-            arrow_style == "filled"
-            and _build_arrow_triangles_python is not _DEFAULT_BUILD_ARROW_TRIANGLES_PY
+            arrow_style == "filled" and _build_arrow_triangles_python is not _DEFAULT_BUILD_ARROW_TRIANGLES_PY
         )
         and not (
-            arrow_style == "line"
-            and _build_arrow_segments_python is not _DEFAULT_BUILD_ARROW_SEGMENTS_PY
+            arrow_style == "line" and _build_arrow_segments_python is not _DEFAULT_BUILD_ARROW_SEGMENTS_PY
         )
     )
 
     batches: dict[tuple[int, str], dict[str, Any]] = {}
 
-    def _get_or_create_batch(
-        level_index: int, level: float, direction: str
-    ) -> dict[str, Any]:
+    def _get_or_create_batch(level_index: int, level: float, direction: str) -> dict[str, Any]:
         key = (level_index, direction)
         batch = batches.get(key)
         if batch is not None:
@@ -1189,12 +1115,8 @@ def _add_contour_arrows(
 
         linewidth = arrow_linewidth
         if linewidth is None:
-            linewidth = (
-                linewidths[level_index % len(linewidths)] if len(linewidths) else 1.0
-            )
-        linestyle = (
-            linestyles[level_index % len(linestyles)] if len(linestyles) else "solid"
-        )
+            linewidth = linewidths[level_index % len(linewidths)] if len(linewidths) else 1.0
+        linestyle = linestyles[level_index % len(linestyles)] if len(linestyles) else "solid"
         linestyle = _line_collection_linestyle_from_contour(linestyle, linewidth)
         batch = {
             "level": level,
@@ -1213,25 +1135,21 @@ def _add_contour_arrows(
         batches[key] = batch
         return batch
 
-    if can_use_batched_arrows:
-        packed_display = np.ascontiguousarray(
-            np.concatenate(path_display_verts, axis=0), dtype=np.float64
-        )
+    if can_use_batched_arrows and _native_build_contour_arrows_batch is not None:
+        packed_display = np.ascontiguousarray(np.concatenate(path_display_verts, axis=0), dtype=np.float64)
         path_offsets = np.empty(n_paths + 1, dtype=np.intp)
         path_offsets[0] = 0
         np.cumsum([v.shape[0] for v in path_display_verts], out=path_offsets[1:])
 
-        batch_heads, head_offsets, batch_meta, meta_offsets = (
-            _native_build_contour_arrows_batch(
-                packed_display,
-                path_offsets,
-                str(arrow_style),
-                int(arrow_count),
-                effective_lengths,
-                float(arrow_size),
-                float(arrow_angle),
-                None if arrow_min_spacing is None else float(arrow_min_spacing),
-            )
+        batch_heads, head_offsets, batch_meta, meta_offsets = _native_build_contour_arrows_batch(
+            packed_display,
+            path_offsets,
+            str(arrow_style),
+            int(arrow_count),
+            effective_lengths,
+            float(arrow_size),
+            float(arrow_angle),
+            None if arrow_min_spacing is None else float(arrow_min_spacing),
         )
         batch_heads = np.asarray(batch_heads, dtype=float)
         batch_meta = np.asarray(batch_meta, dtype=float)
@@ -1258,9 +1176,7 @@ def _add_contour_arrows(
             all_valid_meta = np.empty(0, dtype=bool)
 
         for idx in range(n_paths):
-            batch = _get_or_create_batch(
-                path_level_indices[idx], path_levels[idx], path_directions[idx]
-            )
+            batch = _get_or_create_batch(path_level_indices[idx], path_levels[idx], path_directions[idx])
             batch["main_paths"].append(path_data_verts[idx])
 
             h0, h1 = int(head_offsets[idx]), int(head_offsets[idx + 1])
@@ -1279,9 +1195,7 @@ def _add_contour_arrows(
                 batch["path_arrow_counts"].append(0)
     else:
         for idx in range(n_paths):
-            batch = _get_or_create_batch(
-                path_level_indices[idx], path_levels[idx], path_directions[idx]
-            )
+            batch = _get_or_create_batch(path_level_indices[idx], path_levels[idx], path_directions[idx])
             batch["main_paths"].append(path_data_verts[idx])
             eff_length = float(effective_lengths[idx])
             if eff_length <= 0.0:
@@ -1348,12 +1262,12 @@ def _add_contour_arrows(
                 transform=artist_transform,
                 zorder=base_zorder,
             )
-            line._skyborn_contour_level = level
-            line._skyborn_contour_direction = direction
-            line._skyborn_contour_kind = "arrow_contour"
-            line._skyborn_contour_arrow_segments = head_metadata
-            line._skyborn_contour_path_count = len(main_paths)
-            line._skyborn_contour_path_arrow_counts = path_arrow_counts
+            setattr(line, "_skyborn_contour_level", level)
+            setattr(line, "_skyborn_contour_direction", direction)
+            setattr(line, "_skyborn_contour_kind", "arrow_contour")
+            setattr(line, "_skyborn_contour_arrow_segments", head_metadata)
+            setattr(line, "_skyborn_contour_path_count", len(main_paths))
+            setattr(line, "_skyborn_contour_path_arrow_counts", path_arrow_counts)
             ax.add_collection(line)
             _copy_line_collection_properties(contour_set, line)
             arrows.append(line)
@@ -1377,16 +1291,16 @@ def _add_contour_arrows(
 
             if len(data_triangles):
                 poly = PolyCollection(
-                    data_triangles,
+                    list(data_triangles),
                     facecolors=[color],
                     edgecolors=[color],
                     linewidths=[linewidth * 0.5],
                     transform=artist_transform,
                     zorder=base_zorder + 0.1,
                 )
-                poly._skyborn_contour_level = level
-                poly._skyborn_contour_direction = direction
-                poly._skyborn_contour_kind = "arrow_contour_heads"
+                setattr(poly, "_skyborn_contour_level", level)
+                setattr(poly, "_skyborn_contour_direction", direction)
+                setattr(poly, "_skyborn_contour_kind", "arrow_contour_heads")
                 ax.add_collection(poly)
                 _copy_line_collection_properties(contour_set, poly)
                 arrows.append(poly)
@@ -1420,12 +1334,12 @@ def _add_contour_arrows(
                 transform=artist_transform,
                 zorder=base_zorder,
             )
-            line._skyborn_contour_level = level
-            line._skyborn_contour_direction = direction
-            line._skyborn_contour_kind = "arrow_contour"
-            line._skyborn_contour_arrow_segments = head_metadata
-            line._skyborn_contour_path_count = len(main_paths)
-            line._skyborn_contour_path_arrow_counts = path_arrow_counts
+            setattr(line, "_skyborn_contour_level", level)
+            setattr(line, "_skyborn_contour_direction", direction)
+            setattr(line, "_skyborn_contour_kind", "arrow_contour")
+            setattr(line, "_skyborn_contour_arrow_segments", head_metadata)
+            setattr(line, "_skyborn_contour_path_count", len(main_paths))
+            setattr(line, "_skyborn_contour_path_arrow_counts", path_arrow_counts)
             ax.add_collection(line)
             _copy_line_collection_properties(contour_set, line)
             arrows.append(line)
@@ -1466,10 +1380,7 @@ def _label_anchor_away_from_arrows(
         x = display_path[:, 0]
         y = display_path[:, 1]
         occupied = np.fromiter(
-            (
-                cumulative[int(np.argmin((x - mx) ** 2 + (y - my) ** 2))]
-                for mx, my in mids
-            ),
+            (cumulative[int(np.argmin((x - mx) ** 2 + (y - my) ** 2))] for mx, my in mids),
             dtype=float,
             count=mids.shape[0],
         )
@@ -1534,9 +1445,7 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
 
             get_line_transform = getattr(line, "get_transform", None)
             line_transform = (
-                get_line_transform()
-                if callable(get_line_transform)
-                else contour_set.get_transform()
+                get_line_transform() if callable(get_line_transform) else contour_set.get_transform()
             )
             transform_key = id(line_transform)
             cached = inverted_cache.get(transform_key)
@@ -1553,9 +1462,7 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                 main_segments = list(segments[: int(path_count)])
 
             arrow_spans = getattr(line, "_skyborn_contour_arrow_segments", None) or []
-            path_arrow_counts = getattr(
-                line, "_skyborn_contour_path_arrow_counts", None
-            )
+            path_arrow_counts = getattr(line, "_skyborn_contour_path_arrow_counts", None)
 
             # Batch-transform all arrow midpoints for this artist in one call.
             all_midpoints_display = np.empty((0, 2), dtype=float)
@@ -1564,16 +1471,12 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                 spans_arr = np.asarray(arrow_spans, dtype=float).reshape(-1, 2, 2)
                 finite_spans = np.all(np.isfinite(spans_arr), axis=(1, 2))
                 if bool(np.any(finite_spans)):
-                    midpoints_data = 0.5 * (
-                        spans_arr[finite_spans, 0, :] + spans_arr[finite_spans, 1, :]
-                    )
+                    midpoints_data = 0.5 * (spans_arr[finite_spans, 0, :] + spans_arr[finite_spans, 1, :])
                     transformed_mids = np.asarray(
                         line_transform.transform(midpoints_data), dtype=float
                     ).reshape(-1, 2)
                     finite_mids = np.all(np.isfinite(transformed_mids), axis=1)
-                    all_midpoints_display = np.full(
-                        (len(arrow_spans), 2), np.nan, dtype=float
-                    )
+                    all_midpoints_display = np.full((len(arrow_spans), 2), np.nan, dtype=float)
                     finite_indices = np.flatnonzero(finite_spans)
                     kept_indices = finite_indices[finite_mids]
                     all_midpoints_display[kept_indices] = transformed_mids[finite_mids]
@@ -1597,13 +1500,11 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                 continue
 
             stacked_vertices = np.concatenate([pts for _, pts in valid_paths], axis=0)
-            stacked_display = np.asarray(
-                line_transform.transform(stacked_vertices), dtype=float
-            ).reshape(-1, 2)
+            stacked_display = np.asarray(line_transform.transform(stacked_vertices), dtype=float).reshape(
+                -1, 2
+            )
 
-            if path_arrow_counts is not None and len(path_arrow_counts) == len(
-                main_segments
-            ):
+            if path_arrow_counts is not None and len(path_arrow_counts) == len(main_segments):
                 span_offsets = np.cumsum([0, *path_arrow_counts])
             else:
                 span_offsets = None
@@ -1616,9 +1517,7 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                     vert_offset += nverts
                     if not bool(np.all(np.isfinite(display_path))):
                         continue
-                    batched_paths.append(
-                        np.ascontiguousarray(display_path, dtype=np.float64)
-                    )
+                    batched_paths.append(np.ascontiguousarray(display_path, dtype=np.float64))
                     batched_closed.append(_is_closed_path(display_path))
                     if span_offsets is not None:
                         s0 = int(span_offsets[path_idx])
@@ -1634,18 +1533,14 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                         else:
                             batched_mid_counts.append(0)
                     elif bool(np.any(valid_span_mask)):
-                        mids = np.ascontiguousarray(
-                            all_midpoints_display[valid_span_mask], dtype=np.float64
-                        )
+                        mids = np.ascontiguousarray(all_midpoints_display[valid_span_mask], dtype=np.float64)
                         batched_mids.append(mids)
                         batched_mid_counts.append(int(mids.shape[0]))
                     else:
                         batched_mid_counts.append(0)
                 group_end = len(batched_paths)
                 if group_end > group_start:
-                    batched_artist_groups.append(
-                        (group_start, group_end, inverted_transform)
-                    )
+                    batched_artist_groups.append((group_start, group_end, inverted_transform))
             else:
                 anchors_display: list[np.ndarray] = []
                 vert_offset = 0
@@ -1655,37 +1550,28 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                     if not bool(np.all(np.isfinite(display_path))):
                         continue
                     closed = _is_closed_path(display_path)
+                    mids_for_path: Any
                     if span_offsets is not None:
                         s0 = int(span_offsets[path_idx])
                         s1 = int(span_offsets[path_idx + 1])
                         sub_valid = valid_span_mask[s0:s1]
                         mids_for_path = (
-                            all_midpoints_display[s0:s1][sub_valid]
-                            if bool(np.any(sub_valid))
-                            else []
+                            all_midpoints_display[s0:s1][sub_valid] if bool(np.any(sub_valid)) else []
                         )
                     else:
                         mids_for_path = (
-                            all_midpoints_display[valid_span_mask]
-                            if bool(np.any(valid_span_mask))
-                            else []
+                            all_midpoints_display[valid_span_mask] if bool(np.any(valid_span_mask)) else []
                         )
 
-                    anchor_display = _label_anchor_away_from_arrows(
-                        display_path, mids_for_path, closed
-                    )
-                    if anchor_display is not None and bool(
-                        np.all(np.isfinite(anchor_display))
-                    ):
+                    anchor_display = _label_anchor_away_from_arrows(display_path, mids_for_path, closed)
+                    if anchor_display is not None and bool(np.all(np.isfinite(anchor_display))):
                         anchors_display.append(np.asarray(anchor_display, dtype=float))
 
                 if not anchors_display:
                     continue
 
                 anchors_data = np.asarray(
-                    inverted_transform.transform(
-                        np.asarray(anchors_display, dtype=float)
-                    ),
+                    inverted_transform.transform(np.asarray(anchors_display, dtype=float)),
                     dtype=float,
                 ).reshape(-1, 2)
                 for anchor in anchors_data:
@@ -1704,10 +1590,8 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
             )
             continue
 
-    if use_batched_anchors and batched_paths:
-        packed_paths = np.ascontiguousarray(
-            np.concatenate(batched_paths, axis=0), dtype=np.float64
-        )
+    if use_batched_anchors and batched_paths and _native_select_contour_label_anchors_batch is not None:
+        packed_paths = np.ascontiguousarray(np.concatenate(batched_paths, axis=0), dtype=np.float64)
         path_offsets = np.empty(len(batched_paths) + 1, dtype=np.intp)
         path_offsets[0] = 0
         np.cumsum([p.shape[0] for p in batched_paths], out=path_offsets[1:])
@@ -1740,9 +1624,7 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                 continue
             try:
                 anchors_data = np.asarray(
-                    inverted_transform.transform(
-                        anchors_all[group_start:group_end][sub_mask]
-                    ),
+                    inverted_transform.transform(anchors_all[group_start:group_end][sub_mask]),
                     dtype=float,
                 ).reshape(-1, 2)
                 for anchor in anchors_data:

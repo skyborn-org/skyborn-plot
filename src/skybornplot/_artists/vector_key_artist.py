@@ -13,7 +13,7 @@ import numpy as np
 from matplotlib.artist import Artist, allow_rasterization
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
-from matplotlib.figure import Figure
+from matplotlib.figure import Figure, SubFigure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.text import Text
@@ -43,9 +43,7 @@ class CurlyVectorKey(Artist):
         description: str | None = None,
         width: float = 0.15,
         height: float = 0.10,
-        loc: Literal[
-            "lower left", "lower right", "upper left", "upper right"
-        ] = "lower right",
+        loc: Literal["lower left", "lower right", "upper left", "upper right"] = "lower right",
         x: float | None = None,
         y: float | None = None,
         labelpos: Literal["N", "S", "E", "W"] = "N",
@@ -64,8 +62,7 @@ class CurlyVectorKey(Artist):
 
         if loc not in ["lower left", "lower right", "upper left", "upper right"]:
             raise ValueError(
-                "loc must be one of ['lower left', 'lower right', "
-                f"'upper left', 'upper right'], got {loc}"
+                f"loc must be one of ['lower left', 'lower right', 'upper left', 'upper right'], got {loc}"
             )
         if labelpos not in ["N", "S", "E", "W"]:
             raise ValueError("labelpos must be one of ['N', 'S', 'E', 'W']")
@@ -93,11 +90,7 @@ class CurlyVectorKey(Artist):
         self.frameon = bool(frameon)
         self.show_description = bool(show_description)
         self.show_units = units != ""
-        if (
-            self.x is not None
-            and self.y is not None
-            and (not np.isfinite(self.x) or not np.isfinite(self.y))
-        ):
+        if self.x is not None and self.y is not None and (not np.isfinite(self.x) or not np.isfinite(self.y)):
             raise ValueError("x and y must be finite axes coordinates")
 
         if center_label is None:
@@ -108,9 +101,7 @@ class CurlyVectorKey(Artist):
         self.arrow_props = self._setup_arrow_props(arrow_props)
         self.patch_props = self._setup_patch_props(patch_props)
         self.text_props = self._setup_text_props(text_props)
-        self.arrowstyle = _normalize_supported_arrowstyle(
-            self.arrow_props.get("arrowstyle", "->")
-        )
+        self.arrowstyle = _normalize_supported_arrowstyle(self.arrow_props.get("arrowstyle", "->"))
         self.arrow_props["arrowstyle"] = self.arrowstyle
 
         self.arrow_length = self._calculate_arrow_length()
@@ -125,12 +116,8 @@ class CurlyVectorKey(Artist):
         self.patch.set_visible(self.frameon)
         line_props = self._setup_line_props()
         self.arrow = Line2D([], [], transform=ax.transAxes, clip_on=False, **line_props)
-        self.head_left = Line2D(
-            [], [], transform=ax.transAxes, clip_on=False, **line_props
-        )
-        self.head_right = Line2D(
-            [], [], transform=ax.transAxes, clip_on=False, **line_props
-        )
+        self.head_left = Line2D([], [], transform=ax.transAxes, clip_on=False, **line_props)
+        self.head_right = Line2D([], [], transform=ax.transAxes, clip_on=False, **line_props)
         self.head_fill = Polygon(
             np.zeros((3, 2), dtype=float),
             closed=True,
@@ -165,11 +152,7 @@ class CurlyVectorKey(Artist):
         else:
             main_text = self._format_reference_value()
             description_text = None if self.center_label else self.description
-            if (
-                description_text is None
-                and not self.center_label
-                and self.show_description
-            ):
+            if description_text is None and not self.center_label and self.show_description:
                 description_text = "Reference Vector"
 
         if not self.show_description:
@@ -203,9 +186,7 @@ class CurlyVectorKey(Artist):
             dpi = getattr(fig, "dpi", 100.0) if fig is not None else 100.0
         return float(dpi)
 
-    def _measure_text(
-        self, text: str | None, renderer: RendererBase
-    ) -> tuple[float, float]:
+    def _measure_text(self, text: str | None, renderer: RendererBase) -> tuple[float, float]:
         if not text:
             return 0.0, 0.0
 
@@ -257,9 +238,7 @@ class CurlyVectorKey(Artist):
                     head_length = max_head_length
                 return head_length, head_width
 
-        fallback_length = min(
-            max(self.arrow_length * 0.18, 0.010), self.arrow_length * 0.5
-        )
+        fallback_length = min(max(self.arrow_length * 0.18, 0.010), self.arrow_length * 0.5)
         fallback_width = max(fallback_length * 1.1, 0.018)
         return fallback_length, fallback_width
 
@@ -269,8 +248,8 @@ class CurlyVectorKey(Artist):
         text: str | None,
         x: float,
         y: float,
-        ha: str,
-        va: str,
+        ha: Literal["left", "center", "right"],
+        va: Literal["bottom", "baseline", "center", "center_baseline", "top"],
     ) -> None:
         artist.set_text("" if text is None else str(text))
         artist.update(self.text_props)
@@ -299,12 +278,8 @@ class CurlyVectorKey(Artist):
 
         if self.arrowstyle == "->":
             base_x = tip_x - head_length
-            self.head_left.set_data(
-                [base_x, tip_x], [center_y + head_width / 2.0, center_y]
-            )
-            self.head_right.set_data(
-                [base_x, tip_x], [center_y - head_width / 2.0, center_y]
-            )
+            self.head_left.set_data([base_x, tip_x], [center_y + head_width / 2.0, center_y])
+            self.head_right.set_data([base_x, tip_x], [center_y - head_width / 2.0, center_y])
             self.head_left.set_visible(True)
             self.head_right.set_visible(True)
             self.head_fill.set_visible(False)
@@ -365,9 +340,7 @@ class CurlyVectorKey(Artist):
                 "top",
             )
         else:
-            self._set_text_artist(
-                self.text, None, center_x, center_y, "center", "center"
-            )
+            self._set_text_artist(self.text, None, center_x, center_y, "center", "center")
 
         if bottom_text:
             self._set_text_artist(
@@ -379,9 +352,7 @@ class CurlyVectorKey(Artist):
                 "bottom",
             )
         else:
-            self._set_text_artist(
-                self.text2, None, center_x, center_y, "center", "center"
-            )
+            self._set_text_artist(self.text2, None, center_x, center_y, "center", "center")
 
     def _layout_horizontal(self, renderer: RendererBase, side_text: str | None) -> None:
         side_width, side_height = self._measure_text(side_text, renderer)
@@ -389,9 +360,7 @@ class CurlyVectorKey(Artist):
         arrow_height = max(head_width, 0.010)
         content_gap = max(self.padding * 0.9, 0.010)
         has_side = bool(side_text)
-        content_width = self.arrow_length + (
-            content_gap + side_width if has_side else 0.0
-        )
+        content_width = self.arrow_length + (content_gap + side_width if has_side else 0.0)
         content_height = max(arrow_height, side_height)
 
         width = max(self.width, content_width + 2.0 * self.padding)
@@ -400,6 +369,7 @@ class CurlyVectorKey(Artist):
         center_y = y + height / 2.0
 
         self.patch.set_bounds(x, y, width, height)
+        text_ha: Literal["left", "center", "right"]
         if self.labelpos == "W" and has_side:
             arrow_start = x + self.padding + side_width + content_gap
             text_x = x + self.padding + side_width
@@ -481,9 +451,7 @@ class CurlyVectorKey(Artist):
     def _calculate_arrow_length(self) -> float:
         """Calculate annotation arrow length from the active glyph scaling."""
         try:
-            glyph_length = getattr(
-                self.curly_vector_set, "glyph_length_axes_fraction", None
-            )
+            glyph_length = getattr(self.curly_vector_set, "glyph_length_axes_fraction", None)
             if callable(glyph_length):
                 try:
                     arrow_length = float(glyph_length(self.U))
@@ -493,9 +461,7 @@ class CurlyVectorKey(Artist):
                     return arrow_length
 
             max_magnitude = getattr(self.curly_vector_set, "max_magnitude", None)
-            ref_length_fraction = getattr(
-                self.curly_vector_set, "ref_length_fraction", None
-            )
+            ref_length_fraction = getattr(self.curly_vector_set, "ref_length_fraction", None)
             if max_magnitude is not None and ref_length_fraction is not None:
                 try:
                     arrow_length = np.clip(
@@ -508,9 +474,7 @@ class CurlyVectorKey(Artist):
 
             reference_speed = max(float(getattr(self, "reference_speed", 2.0)), 1e-12)
             scale_factor = float(self.U) / reference_speed
-            arrow_length = min(
-                scale_factor * self.max_arrow_length, self.max_arrow_length * 4.0
-            )
+            arrow_length = min(scale_factor * self.max_arrow_length, self.max_arrow_length * 4.0)
             return max(arrow_length, self.max_arrow_length * 0.2)
 
         except Exception:
@@ -597,7 +561,7 @@ class CurlyVectorKey(Artist):
             self.text2,
         ]
 
-    def set_figure(self, fig: Figure) -> None:
+    def set_figure(self, fig: Figure | SubFigure) -> None:
         super().set_figure(fig)
         for artist in self.get_children():
             artist.set_figure(fig)
@@ -613,9 +577,7 @@ class CurlyVectorKey(Artist):
             get_renderer = getattr(fig, "_get_renderer", None)
             if callable(get_renderer):
                 renderer = get_renderer()
-            elif getattr(fig, "canvas", None) is not None and hasattr(
-                fig.canvas, "get_renderer"
-            ):
+            elif getattr(fig, "canvas", None) is not None and hasattr(fig.canvas, "get_renderer"):
                 renderer = fig.canvas.get_renderer()
         if renderer is None:
             return Bbox.null()

@@ -146,14 +146,10 @@ def repel_labels(
             x_val, y_val, labels_val = kw_x, kw_y, kw_labels
         else:
             raise TypeError(
-                "repel_labels() expects (ax, x, y, labels), (x, y, labels), "
-                "(ax, texts), or (texts)"
+                "repel_labels() expects (ax, x, y, labels), (x, y, labels), (ax, texts), or (texts)"
             )
     else:
-        raise TypeError(
-            "repel_labels() expects (ax, x, y, labels), (x, y, labels), "
-            "(ax, texts), or (texts)"
-        )
+        raise TypeError("repel_labels() expects (ax, x, y, labels), (x, y, labels), (ax, texts), or (texts)")
 
     if axes is None:
         if texts_val is not None:

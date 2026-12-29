@@ -115,7 +115,13 @@ def test_arrow_min_spacing_dense_contours():
 
     fig, ax = plt.subplots()
     cs = arrow_contour(
-        ax, X, Y, Z, levels=20, arrow_count=4, arrow_min_spacing=50  # Many levels
+        ax,
+        X,
+        Y,
+        Z,
+        levels=20,
+        arrow_count=4,
+        arrow_min_spacing=50,  # Many levels
     )
 
     artists = getattr(cs, "_skyborn_arrow_contour_artists", [])

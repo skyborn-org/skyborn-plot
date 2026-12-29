@@ -74,9 +74,7 @@ def _extract_shaft_polylines(result: StreamlinePlotSet, ax) -> list[np.ndarray]:
     return [ax.transData.transform(seg) for seg in shafts if len(seg) >= 2]
 
 
-def _pair_polyline_dist_and_crossings(
-    ci: np.ndarray, cj: np.ndarray
-) -> tuple[float, int]:
+def _pair_polyline_dist_and_crossings(ci: np.ndarray, cj: np.ndarray) -> tuple[float, int]:
     """Vectorized exact 2D segment-segment distance and crossing count for (ci, cj)."""
     a0 = ci[:-1, None, :]  # (M, 1, 2)
     a1 = ci[1:, None, :]
@@ -87,26 +85,22 @@ def _pair_polyline_dist_and_crossings(
     db = b1 - b0
 
     def _orient(p, q, r):
-        return (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (
-            q[..., 1] - p[..., 1]
-        ) * (r[..., 0] - p[..., 0])
+        return (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (
+            r[..., 0] - p[..., 0]
+        )
 
     o1 = _orient(a0, a1, b0)
     o2 = _orient(a0, a1, b1)
     o3 = _orient(b0, b1, a0)
     o4 = _orient(b0, b1, a1)
-    crossed = ((o1 > 0) & (o2 < 0) | (o1 < 0) & (o2 > 0)) & (
-        (o3 > 0) & (o4 < 0) | (o3 < 0) & (o4 > 0)
-    )
+    crossed = ((o1 > 0) & (o2 < 0) | (o1 < 0) & (o2 > 0)) & ((o3 > 0) & (o4 < 0) | (o3 < 0) & (o4 > 0))
     crossings = int(np.count_nonzero(crossed))
     if crossings > 0:
         return 0.0, crossings
 
     def _pt_seg_sq(p, s0, ds):
         len_sq = np.maximum(ds[..., 0] ** 2 + ds[..., 1] ** 2, 1e-24)
-        dot = (p[..., 0] - s0[..., 0]) * ds[..., 0] + (
-            p[..., 1] - s0[..., 1]
-        ) * ds[..., 1]
+        dot = (p[..., 0] - s0[..., 0]) * ds[..., 0] + (p[..., 1] - s0[..., 1]) * ds[..., 1]
         t = np.clip(dot / len_sq, 0.0, 1.0)
         dx = p[..., 0] - (s0[..., 0] + t * ds[..., 0])
         dy = p[..., 1] - (s0[..., 1] + t * ds[..., 1])
@@ -140,10 +134,7 @@ def _min_pairwise_polyline_distance(curves: list[np.ndarray]) -> tuple[float, in
         for j in range(i + 1, len(curves)):
             bx0, bx1, by0, by1 = bounds[j]
             if min_dist < float("inf") and (
-                ax1 + min_dist < bx0
-                or bx1 + min_dist < ax0
-                or ay1 + min_dist < by0
-                or by1 + min_dist < ay0
+                ax1 + min_dist < bx0 or bx1 + min_dist < ax0 or ay1 + min_dist < by0 or by1 + min_dist < ay0
             ):
                 continue
             cj = curves[j]
@@ -269,9 +260,7 @@ class TestPublicExportsAndCallStyles:
             assert float(np.max(arr)) <= float(np.max(temp)) + 1.0
 
             st1.remove()
-            st_ref = streamline(
-                ax1, x, y, u, v, c=temp, cmap="viridis", density=1.0
-            )
+            st_ref = streamline(ax1, x, y, u, v, c=temp, cmap="viridis", density=1.0)
             assert len(st_ds.lines.get_segments()) == len(st_ref.lines.get_segments())
         finally:
             plt.close(fig1)
@@ -284,12 +273,8 @@ class TestIrregularLogPressureVerticalProfile:
     """Test native irregular 17-level pressure coordinates and log-p inversion."""
 
     @pytest.mark.parametrize("descending", [True, False])
-    def test_irregular_17_level_log_pressure_no_resampling_and_uniform_spacing(
-        self, descending
-    ):
-        lat, p, v_merid, omega_disp = _hadley_profile_fields(
-            descending_pressure=descending
-        )
+    def test_irregular_17_level_log_pressure_no_resampling_and_uniform_spacing(self, descending):
+        lat, p, v_merid, omega_disp = _hadley_profile_fields(descending_pressure=descending)
 
         fig, ax = plt.subplots(figsize=(6, 4.5), dpi=120)
         try:
@@ -344,12 +329,8 @@ class TestIrregularLogPressureVerticalProfile:
                 ax.set_yscale("log")
                 ax.set_ylim(1000.0, 10.0)
 
-            st_d = streamline(
-                ax1, lat_d, p_d, u_d, v_d, map_direction=False, density=1.0
-            )
-            st_a = streamline(
-                ax2, lat_a, p_a, u_a, v_a, map_direction=False, density=1.0
-            )
+            st_d = streamline(ax1, lat_d, p_d, u_d, v_d, map_direction=False, density=1.0)
+            st_a = streamline(ax2, lat_a, p_a, u_a, v_a, map_direction=False, density=1.0)
 
             segs_d = st_d.lines.get_segments()
             segs_a = st_a.lines.get_segments()
@@ -465,12 +446,8 @@ class TestNCLAlgorithmicParity:
         fig1, ax1 = plt.subplots(figsize=(5, 5))
         fig2, ax2 = plt.subplots(figsize=(5, 5))
         try:
-            st_bessel = streamline(
-                ax1, x, y, u, v, start_points=seeds, interpolation="bessel"
-            )
-            st_linear = streamline(
-                ax2, x, y, u, v, start_points=seeds, interpolation="linear"
-            )
+            st_bessel = streamline(ax1, x, y, u, v, start_points=seeds, interpolation="bessel")
+            st_linear = streamline(ax2, x, y, u, v, start_points=seeds, interpolation="linear")
             shaft_b = _extract_shaft_polylines(st_bessel, ax1)[0]
             shaft_l = _extract_shaft_polylines(st_linear, ax2)[0]
             assert len(shaft_b) > 5 and len(shaft_l) > 5
@@ -511,12 +488,7 @@ class TestNCLAlgorithmicParity:
                 assert np.all(np.isfinite(sn))
                 np.testing.assert_allclose(sn, sm, rtol=1e-12, atol=1e-12)
                 # No streamline vertex may enter the masked interior [4.1, 5.9]^2
-                inside = (
-                    (sn[:, 0] > 4.1)
-                    & (sn[:, 0] < 5.9)
-                    & (sn[:, 1] > 4.1)
-                    & (sn[:, 1] < 5.9)
-                )
+                inside = (sn[:, 0] > 4.1) & (sn[:, 0] < 5.9) & (sn[:, 1] > 4.1) & (sn[:, 1] < 5.9)
                 assert not np.any(inside)
         finally:
             plt.close(fig1)
@@ -627,10 +599,7 @@ class TestNCLAlgorithmicParity:
                 assert len(paths) > 0
                 expected_nverts = 4 if arrowstyle == "-|>" else 5
                 # Matplotlib closed PolyCollection paths close back to vertex 0
-                assert all(
-                    len(p.vertices) in (expected_nverts, expected_nverts - 1)
-                    for p in paths
-                )
+                assert all(len(p.vertices) in (expected_nverts, expected_nverts - 1) for p in paths)
             elif arrowstyle == "->":
                 assert st.arrows == ()
 
@@ -684,12 +653,8 @@ class TestNCLAlgorithmicParity:
             assert _count_arrow_heads(st_dense) > _count_arrow_heads(st_sparse) >= 1
 
             st_dense.remove()
-            st_stride1 = streamline(
-                ax1, x, y, u, v, start_points=seeds, arrowstyle="-|>", arrow_stride=1
-            )
-            st_stride4 = streamline(
-                ax3, x, y, u, v, start_points=seeds, arrowstyle="-|>", arrow_stride=4
-            )
+            st_stride1 = streamline(ax1, x, y, u, v, start_points=seeds, arrowstyle="-|>", arrow_stride=1)
+            st_stride4 = streamline(ax3, x, y, u, v, start_points=seeds, arrowstyle="-|>", arrow_stride=4)
             assert _count_arrow_heads(st_stride1) >= _count_arrow_heads(st_stride4) >= 1
         finally:
             plt.close(fig1)
@@ -830,9 +795,7 @@ class TestColoringStyleAndBounds:
             plt.close(fig)
 
     @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
-    def test_streamline_plot_set_direct_colorbar_and_scalarmappable_forwarding(
-        self, arrowstyle
-    ):
+    def test_streamline_plot_set_direct_colorbar_and_scalarmappable_forwarding(self, arrowstyle):
         """fig.colorbar(st, ax=ax) and ScalarMappable methods work directly on StreamlinePlotSet."""
         from matplotlib.collections import PolyCollection
 
@@ -877,13 +840,9 @@ class TestColoringStyleAndBounds:
             np.testing.assert_array_equal(arr, st.lines.get_array())
             np.testing.assert_allclose(st.to_rgba(3.0), st.lines.to_rgba(3.0))
 
-            filled_heads = next(
-                (a for a in st.arrows if isinstance(a, PolyCollection)), None
-            )
+            filled_heads = next((a for a in st.arrows if isinstance(a, PolyCollection)), None)
             before_head_fc = (
-                np.asarray(filled_heads.get_facecolor()).copy()
-                if filled_heads is not None
-                else None
+                np.asarray(filled_heads.get_facecolor()).copy() if filled_heads is not None else None
             )
 
             st.set_clim(1.0, 5.0)
@@ -1012,9 +971,7 @@ class TestColoringStyleAndBounds:
             with pytest.raises(ValueError, match="linewidth"):
                 streamline(ax, x, y, u, v, linewidth=1.0, linewidths=2.0)
             with pytest.raises(ValueError, match="norm"):
-                streamline(
-                    ax, x, y, u, v, c=scalar, norm=mcolors.Normalize(), vmin=0.0
-                )
+                streamline(ax, x, y, u, v, c=scalar, norm=mcolors.Normalize(), vmin=0.0)
         finally:
             plt.close(fig)
 
@@ -1076,9 +1033,7 @@ class TestColoringStyleAndBounds:
             with pytest.raises(ValueError, match="min_magnitude"):
                 streamline(ax3, x, y, u_cart, v_cart, min_magnitude=-0.5)
             with pytest.raises(ValueError, match=r"min_magnitude.*max_magnitude"):
-                streamline(
-                    ax3, x, y, u_cart, v_cart, min_magnitude=5.0, max_magnitude=2.0
-                )
+                streamline(ax3, x, y, u_cart, v_cart, min_magnitude=5.0, max_magnitude=2.0)
         finally:
             plt.close(fig)
 
@@ -1091,9 +1046,7 @@ class TestColoringStyleAndBounds:
 
         fig, ax = plt.subplots(figsize=(5, 4))
         try:
-            st = streamline(
-                ax, x, y, u, v, min_magnitude=1.0, zero_field_label=True
-            )
+            st = streamline(ax, x, y, u, v, min_magnitude=1.0, zero_field_label=True)
             fig.canvas.draw()
             assert len(st.lines.get_segments()) > 0
             assert st.zero_field_text is None
@@ -1128,9 +1081,7 @@ class TestCartopyGeoAxesParity:
         v = 2.5 * np.sin(np.deg2rad(2.0 * lon2d))
 
         fig = plt.figure(figsize=(8, 4))
-        ax = fig.add_subplot(
-            1, 1, 1, projection=ccrs.PlateCarree(central_longitude=180.0)
-        )
+        ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree(central_longitude=180.0))
         ax.set_global()
         try:
             st = streamline(
@@ -1190,9 +1141,7 @@ class TestCartopyGeoAxesParity:
                 pts = np.asarray(seg, dtype=float)
                 assert np.all(np.isfinite(pts))
                 jumps = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
-                assert np.all(jumps < 0.15 * map_width), (
-                    f"Robinson seam streak detected: {jumps.max()}"
-                )
+                assert np.all(jumps < 0.15 * map_width), f"Robinson seam streak detected: {jumps.max()}"
         finally:
             plt.close(fig)
 
@@ -1242,12 +1191,8 @@ class TestCartopyGeoAxesParity:
             # With u/cos(lat) scaling at ~65N (cos ~ 0.42), eastward step is larger
             # relative to meridional step -> flatter slope (smaller dlat/dlon) than
             # unscaled map_direction=False.
-            slope_geo = (pts_geo[-1, 1] - pts_geo[0, 1]) / max(
-                pts_geo[-1, 0] - pts_geo[0, 0], 1e-6
-            )
-            slope_vp = (pts_vp[-1, 1] - pts_vp[0, 1]) / max(
-                pts_vp[-1, 0] - pts_vp[0, 0], 1e-6
-            )
+            slope_geo = (pts_geo[-1, 1] - pts_geo[0, 1]) / max(pts_geo[-1, 0] - pts_geo[0, 0], 1e-6)
+            slope_vp = (pts_vp[-1, 1] - pts_vp[0, 1]) / max(pts_vp[-1, 0] - pts_vp[0, 0], 1e-6)
             assert slope_geo < slope_vp
         finally:
             plt.close(fig_cos)
@@ -1376,9 +1321,7 @@ class TestDynamicRedrawAndLifecycle:
             segs_log_inv = [np.asarray(s).copy() for s in st.lines.get_segments()]
             assert len(segs_log_inv) > 0
             # Geometry must have changed to adapt to the log-inverted viewport
-            assert len(segs_log_inv) != len(segs_linear) or not np.allclose(
-                segs_log_inv[0], segs_linear[0]
-            )
+            assert len(segs_log_inv) != len(segs_linear) or not np.allclose(segs_log_inv[0], segs_linear[0])
 
             # Resize figure -> refresh must succeed with finite segments
             fig.set_size_inches(7.5, 5.5, forward=True)
@@ -1389,7 +1332,6 @@ class TestDynamicRedrawAndLifecycle:
                 assert np.all(np.isfinite(seg))
         finally:
             plt.close(fig)
-
 
 
 class TestSizingSelfExclusionAndPyO3Parity:
@@ -1454,9 +1396,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
             segs = st_fine.lines.get_segments()
             assert len(segs) >= 5
             max_x_span = max(float(np.ptp(np.asarray(s)[:, 0])) for s in segs)
-            assert max_x_span > 250.0, (
-                f"Fine-grid streamline aborted prematurely: span={max_x_span:.1f}"
-            )
+            assert max_x_span > 250.0, f"Fine-grid streamline aborted prematurely: span={max_x_span:.1f}"
 
             # Resolution-independent arrowhead length (must not collapse to 4px dot)
             assert len(st_fine.arrows) == 1
@@ -1480,9 +1420,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
         u = np.full_like(xx, 5.0)
         v = -0.8 * yy
 
-        fig, (ax_box, ax_off, ax_int, ax_unbroken) = plt.subplots(
-            1, 4, figsize=(16, 4), dpi=100
-        )
+        fig, (ax_box, ax_off, ax_int, ax_unbroken) = plt.subplots(1, 4, figsize=(16, 4), dpi=100)
         try:
             st_box = streamline(
                 ax_box,
@@ -1585,9 +1523,9 @@ class TestSizingSelfExclusionAndPyO3Parity:
 
             # Direct PyO3 closed-cyclic sampling & tracing near lon=357.5
             lon_grid, lat_grid = np.meshgrid(lon, lat, indexing="xy")
-            disp = ax.transData.transform(
-                np.column_stack([lon_grid.ravel(), lat_grid.ravel()])
-            ).reshape(lon_grid.shape[0], lon_grid.shape[1], 2)
+            disp = ax.transData.transform(np.column_stack([lon_grid.ravel(), lat_grid.ravel()])).reshape(
+                lon_grid.shape[0], lon_grid.shape[1], 2
+            )
             cell_valid = compute_display_cell_valid(disp, cyclic_x=False)
             pts_q = np.array([[357.5, 10.0], [2.5, -10.0]], dtype=np.float64)
             sampled = rs_nclstream.sample_rectilinear_field_array(
@@ -1662,9 +1600,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
             assert records[-1][2] > records[0][2]
 
             # min_step_factor=0.0 must be accepted (matches Rust StreamlineConfig)
-            st_zero_ms = streamline(
-                ax_ms, x, y, u, v, start_points=seeds, min_step_factor=0.0
-            )
+            st_zero_ms = streamline(ax_ms, x, y, u, v, start_points=seeds, min_step_factor=0.0)
             assert len(st_zero_ms.lines.get_segments()) >= 1
         finally:
             plt.close(fig)
@@ -1717,14 +1653,12 @@ class TestSizingSelfExclusionAndPyO3Parity:
             y_ref_l = y0 + 1.4 * np.sin(0.8 * pts_l[:, 0]) - 1.4 * np.sin(0.8 * x0)
             err_b = float(np.max(np.abs(pts_b[:, 1] - y_ref_b)))
             err_l = float(np.max(np.abs(pts_l[:, 1] - y_ref_l)))
-            assert err_b < err_l, (
-                f"Expected Bessel error ({err_b:.4f}) < linear error ({err_l:.4f})"
-            )
+            assert err_b < err_l, f"Expected Bessel error ({err_b:.4f}) < linear error ({err_l:.4f})"
 
             # 2. Direct PyO3 6-tuple verification
-            disp = ax_b.transData.transform(
-                np.column_stack([xx.ravel(), yy.ravel()])
-            ).reshape(xx.shape[0], xx.shape[1], 2)
+            disp = ax_b.transData.transform(np.column_stack([xx.ravel(), yy.ravel()])).reshape(
+                xx.shape[0], xx.shape[1], 2
+            )
             cell_valid = compute_display_cell_valid(disp, cyclic_x=False)
             b = ax_b.bbox
             (
@@ -1767,10 +1701,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
             # Unit tangent vectors in arrow_disp[:, 2:4]
             tang_norm = np.hypot(arrow_disp[:, 2], arrow_disp[:, 3])
             np.testing.assert_allclose(tang_norm, 1.0, atol=1e-12)
-            assert np.all(
-                (arrow_curve_idx >= 0)
-                & (arrow_curve_idx < len(curve_offsets) - 1)
-            )
+            assert np.all((arrow_curve_idx >= 0) & (arrow_curve_idx < len(curve_offsets) - 1))
             # arrow_data matches inverse transform of arrow_disp[:, :2]
             np.testing.assert_allclose(
                 ax_b.transData.transform(arrow_data),
@@ -1780,15 +1711,9 @@ class TestSizingSelfExclusionAndPyO3Parity:
 
             # build_streamline_arrow_geometry shapes across all 3 styles
             head_lens = np.full(len(arrow_disp), 9.0, dtype=np.float64)
-            g_open = rs_nclstream.build_streamline_arrow_geometry(
-                arrow_disp, head_lens, "->", 0.5
-            )
-            g_fill = rs_nclstream.build_streamline_arrow_geometry(
-                arrow_disp, head_lens, "-|>", 0.5
-            )
-            g_swept = rs_nclstream.build_streamline_arrow_geometry(
-                arrow_disp, head_lens, "swept", 0.5
-            )
+            g_open = rs_nclstream.build_streamline_arrow_geometry(arrow_disp, head_lens, "->", 0.5)
+            g_fill = rs_nclstream.build_streamline_arrow_geometry(arrow_disp, head_lens, "-|>", 0.5)
+            g_swept = rs_nclstream.build_streamline_arrow_geometry(arrow_disp, head_lens, "swept", 0.5)
             assert g_open.shape == (len(arrow_disp), 3, 2)
             assert g_fill.shape == (len(arrow_disp), 3, 2)
             assert g_swept.shape == (len(arrow_disp), 4, 2)
@@ -1814,14 +1739,8 @@ class TestSizingSelfExclusionAndPyO3Parity:
                 line_start_stride=1,
                 arrowstyle="-|>",
             )
-            st_md = streamline(
-                axes[0, 1], x, y, u, v, min_distance=0.25, arrowstyle="-|>"
-            )
-            assert (
-                len(st_md0.lines.get_segments())
-                > len(st_md.lines.get_segments())
-                > 0
-            )
+            st_md = streamline(axes[0, 1], x, y, u, v, min_distance=0.25, arrowstyle="-|>")
+            assert len(st_md0.lines.get_segments()) > len(st_md.lines.get_segments()) > 0
 
             # line_start_stride=1 vs 4 when min_distance=0.0
             st_s4 = streamline(
@@ -1834,11 +1753,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
                 line_start_stride=4,
                 arrowstyle="-|>",
             )
-            assert (
-                len(st_md0.lines.get_segments())
-                >= len(st_s4.lines.get_segments())
-                > 0
-            )
+            assert len(st_md0.lines.get_segments()) >= len(st_s4.lines.get_segments()) > 0
 
             # arrow_length, arrowsize, arrow_half_angle_rad
             st_small = streamline(
@@ -1866,12 +1781,8 @@ class TestSizingSelfExclusionAndPyO3Parity:
                 arrow_half_angle_rad=0.75,
             )
             axes[0, 3].figure.canvas.draw()
-            v_sm = axes[0, 3].transData.transform(
-                st_small.arrows[0].get_paths()[0].vertices[:3]
-            )
-            v_bg = axes[1, 0].transData.transform(
-                st_big.arrows[0].get_paths()[0].vertices[:3]
-            )
+            v_sm = axes[0, 3].transData.transform(st_small.arrows[0].get_paths()[0].vertices[:3])
+            v_bg = axes[1, 0].transData.transform(st_big.arrows[0].get_paths()[0].vertices[:3])
             len_sm = float(np.hypot(*(v_sm[0] - 0.5 * (v_sm[1] + v_sm[2]))))
             len_bg = float(np.hypot(*(v_bg[0] - 0.5 * (v_bg[1] + v_bg[2]))))
             wid_sm = float(np.hypot(*(v_sm[1] - v_sm[2])))
@@ -1950,14 +1861,8 @@ class TestSizingSelfExclusionAndPyO3Parity:
         lat = np.linspace(-60.0, 60.0, 49)
         lat2d, pres2d = np.meshgrid(lat, PRESSURE_17, indexing="xy")
         ln_p = np.log(pres2d / 100.0) / np.log(10.0)
-        v_lat = (
-            6.0
-            * np.sin(np.deg2rad(3.0 * lat2d))
-            * np.sin(0.5 * np.pi * np.clip(ln_p, -1.0, 1.0))
-        )
-        omega = np.cos(np.deg2rad(3.0 * lat2d)) * np.cos(
-            0.5 * np.pi * np.clip(ln_p, -1.0, 1.0)
-        )
+        v_lat = 6.0 * np.sin(np.deg2rad(3.0 * lat2d)) * np.sin(0.5 * np.pi * np.clip(ln_p, -1.0, 1.0))
+        omega = np.cos(np.deg2rad(3.0 * lat2d)) * np.cos(0.5 * np.pi * np.clip(ln_p, -1.0, 1.0))
 
         def _max_tip_to_shaft_distance_px(ax, st, arrowstyle):
             segs_data = st.lines.get_segments()
@@ -1965,23 +1870,14 @@ class TestSizingSelfExclusionAndPyO3Parity:
                 # Open-V heads are appended as 3-vertex polylines; shafts have 2 or != 3 pts
                 # when unsegmented, or check against all non-head segments using full line paths
                 shaft_segs = [
-                    ax.transData.transform(np.asarray(s, dtype=float))
-                    for s in segs_data
-                    if len(s) != 3
+                    ax.transData.transform(np.asarray(s, dtype=float)) for s in segs_data if len(s) != 3
                 ]
                 tip_pts = np.asarray(
-                    [
-                        ax.transData.transform(np.asarray(s, dtype=float))[1]
-                        for s in segs_data
-                        if len(s) == 3
-                    ],
+                    [ax.transData.transform(np.asarray(s, dtype=float))[1] for s in segs_data if len(s) == 3],
                     dtype=float,
                 )
             else:
-                shaft_segs = [
-                    ax.transData.transform(np.asarray(s, dtype=float))
-                    for s in segs_data
-                ]
+                shaft_segs = [ax.transData.transform(np.asarray(s, dtype=float)) for s in segs_data]
                 tip_pts = np.asarray(
                     [
                         ax.transData.transform(np.asarray(p.vertices[:1], dtype=float))[0]
@@ -2009,9 +1905,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
                     proj = a + t[:, None] * ab
                     best = min(
                         best,
-                        float(
-                            np.min(np.hypot(tip[0] - proj[:, 0], tip[1] - proj[:, 1]))
-                        ),
+                        float(np.min(np.hypot(tip[0] - proj[:, 0], tip[1] - proj[:, 1]))),
                     )
                 max_dist = max(max_dist, best)
             return max_dist
@@ -2071,9 +1965,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
         lon = np.linspace(0.0, 357.5, 128)
         lat = np.linspace(-88.0, 88.0, 64)
         lon2d, lat2d = np.meshgrid(np.deg2rad(lon), np.deg2rad(lat), indexing="xy")
-        psi = np.sin(3.0 * lon2d) * np.cos(2.0 * lat2d) + 0.5 * np.cos(
-            lon2d - 0.7
-        ) * np.sin(4.0 * lat2d)
+        psi = np.sin(3.0 * lon2d) * np.cos(2.0 * lat2d) + 0.5 * np.cos(lon2d - 0.7) * np.sin(4.0 * lat2d)
         u_vortex = 10.0 * np.cos(lat2d) - 12.0 * np.gradient(psi, axis=0) * 15.0
         v_vortex = 12.0 * np.gradient(psi, axis=1) * 15.0
 
@@ -2092,11 +1984,7 @@ class TestSizingSelfExclusionAndPyO3Parity:
             )
             fig1.canvas.draw()
             segs1 = st1.lines.get_segments()
-            shafts1 = [
-                ax1.transData.transform(np.asarray(s, dtype=float))
-                for s in segs1
-                if len(s) != 3
-            ]
+            shafts1 = [ax1.transData.transform(np.asarray(s, dtype=float)) for s in segs1 if len(s) != 3]
             heads1 = [s for s in segs1 if len(s) == 3]
             assert len(shafts1) >= 30, f"Expected >= 30 streamlines, got {len(shafts1)}"
             assert len(heads1) >= 60, f"Expected >= 60 arrowheads, got {len(heads1)}"
@@ -2198,9 +2086,7 @@ class TestIssue46To55Regressions:
             assert angle_deg == pytest.approx(45.0, abs=3.0)
             finite_mags = st_m.magnitude[np.isfinite(st_m.magnitude)]
             assert finite_mags.size > 0
-            np.testing.assert_allclose(
-                finite_mags, np.hypot(10.0, 10.0), rtol=1e-2, atol=1e-2
-            )
+            np.testing.assert_allclose(finite_mags, np.hypot(10.0, 10.0), rtol=1e-2, atol=1e-2)
         finally:
             plt.close(fig_m)
 
@@ -2237,16 +2123,8 @@ class TestIssue46To55Regressions:
             fig_p.canvas.draw()
             seg_d = np.asarray(st_d.lines.get_segments()[0], dtype=float)
             seg_r = np.asarray(st_r.lines.get_segments()[0], dtype=float)
-            ang_d = float(
-                np.degrees(
-                    np.arctan2(seg_d[-1, 1] - seg_d[0, 1], seg_d[-1, 0] - seg_d[0, 0])
-                )
-            )
-            ang_r = float(
-                np.degrees(
-                    np.arctan2(seg_r[-1, 1] - seg_r[0, 1], seg_r[-1, 0] - seg_r[0, 0])
-                )
-            )
+            ang_d = float(np.degrees(np.arctan2(seg_d[-1, 1] - seg_d[0, 1], seg_d[-1, 0] - seg_d[0, 0])))
+            ang_r = float(np.degrees(np.arctan2(seg_r[-1, 1] - seg_r[0, 1], seg_r[-1, 0] - seg_r[0, 0])))
             assert abs(ang_d - ang_r) < 1.5
             # At 60N, dlat/dlon = cos(60) = 0.5 -> ~26.6 deg, not 45 deg
             assert ang_r < 32.0
@@ -2346,9 +2224,7 @@ class TestIssue46To55Regressions:
         u = np.full((len(r), len(theta)), 1.0, dtype=float)
         v = np.zeros_like(u)
 
-        fig, ax = plt.subplots(
-            figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"}
-        )
+        fig, ax = plt.subplots(figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"})
         try:
             st = streamline(
                 ax,
@@ -2446,9 +2322,7 @@ class TestIssue46To55Regressions:
 
         pts = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=float)
         assert _display_points_to_data(_PartialInvTransform(), pts) is None
-        partial_out = _display_points_to_data(
-            _PartialInvTransform(), pts, allow_partial=True
-        )
+        partial_out = _display_points_to_data(_PartialInvTransform(), pts, allow_partial=True)
         assert partial_out is not None
         assert np.all(np.isfinite(partial_out[0]))
         assert np.all(np.isnan(partial_out[1]))
@@ -2459,12 +2333,8 @@ class TestIssue46To55Regressions:
         lat = xr.DataArray(np.linspace(-5.0, 5.0, 9), dims=("lat",))
         u_lon_lat = xr.DataArray(np.full((11, 9), 3.0), dims=("lon", "lat"))
         v_lon_lat = xr.DataArray(np.full((11, 9), 1.0), dims=("lon", "lat"))
-        c_lon_lat = xr.DataArray(
-            np.arange(99, dtype=float).reshape(11, 9), dims=("lon", "lat")
-        )
-        ds = xr.Dataset(
-            {"u": u_lon_lat, "v": v_lon_lat}, coords={"lon": lon, "lat": lat}
-        )
+        c_lon_lat = xr.DataArray(np.arange(99, dtype=float).reshape(11, 9), dims=("lon", "lat"))
+        ds = xr.Dataset({"u": u_lon_lat, "v": v_lon_lat}, coords={"lon": lon, "lat": lat})
 
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 4), dpi=100)
         try:
@@ -2476,9 +2346,7 @@ class TestIssue46To55Regressions:
                 v=v_lon_lat,
                 color=c_lon_lat,
             )
-            st_ds = streamline(
-                ds=ds, x="lon", y="lat", u="u", v="v", ax=ax2
-            )
+            st_ds = streamline(ds=ds, x="lon", y="lat", u="u", v="v", ax=ax2)
             assert len(st_arr.lines.get_segments()) > 0
             assert len(st_ds.lines.get_segments()) > 0
         finally:
@@ -2543,15 +2411,13 @@ class TestIssue46To55Regressions:
         theta_closed = np.linspace(0.0, 2.0 * np.pi, 37)
         r = np.linspace(0.5, 4.0, 11)
         assert _resolve_period_x(theta_closed, True) == pytest.approx(2.0 * np.pi)
-        assert _resolve_period_x(
-            np.linspace(0.0, 2.0 * np.pi, 36, endpoint=False), True
-        ) == pytest.approx(2.0 * np.pi)
+        assert _resolve_period_x(np.linspace(0.0, 2.0 * np.pi, 36, endpoint=False), True) == pytest.approx(
+            2.0 * np.pi
+        )
         # Non-polar 6-unit periodic axis must NOT be snapped to 2*pi
         assert _resolve_period_x(np.arange(0.0, 6.0, 1.0), True) == pytest.approx(6.0)
 
-        fig, ax = plt.subplots(
-            figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"}
-        )
+        fig, ax = plt.subplots(figsize=(5, 5), dpi=100, subplot_kw={"projection": "polar"})
         try:
             u = np.full((len(r), len(theta_closed)), 1.0, dtype=float)
             v = np.zeros_like(u)

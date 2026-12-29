@@ -15,9 +15,7 @@ from skybornplot.nclcurly_core import filter_non_overlapping_curves
 from skybornplot.vector import curly_vector, curly_vector_key
 
 
-def _segments_intersect_or_close(
-    seg_a: np.ndarray, seg_b: np.ndarray, min_dist: float
-) -> bool:
+def _segments_intersect_or_close(seg_a: np.ndarray, seg_b: np.ndarray, min_dist: float) -> bool:
     """Exact 2D polyline pair check for test verification."""
     tol_sq = min_dist * min_dist
 
@@ -54,9 +52,7 @@ def _segments_intersect_or_close(
             o2 = _orient(ax0, ay0, ax1, ay1, bx1, by1)
             o3 = _orient(bx0, by0, bx1, by1, ax0, ay0)
             o4 = _orient(bx0, by0, bx1, by1, ax1, ay1)
-            if ((o1 > 0 and o2 < 0) or (o1 < 0 and o2 > 0)) and (
-                (o3 > 0 and o4 < 0) or (o3 < 0 and o4 > 0)
-            ):
+            if ((o1 > 0 and o2 < 0) or (o1 < 0 and o2 > 0)) and ((o3 > 0 and o4 < 0) or (o3 < 0 and o4 > 0)):
                 return True
             d_sq = min(
                 _pt_seg_sq(ax0, ay0, bx0, by0, bx1, by1),
@@ -69,9 +65,7 @@ def _segments_intersect_or_close(
     return False
 
 
-def _count_colliding_pairs(
-    curves: list[np.ndarray], min_dist: float, *, limit: int | None = None
-) -> int:
+def _count_colliding_pairs(curves: list[np.ndarray], min_dist: float, *, limit: int | None = None) -> int:
     bounds = [
         (
             float(np.min(c[:, 0])) - min_dist,
@@ -157,9 +151,7 @@ class TestCurlyVectorCollisionAvoidance:
         fig2, ax2 = plt.subplots(figsize=(6, 4))
         try:
             res_default = curly_vector(ax1, x, y, u, v, density=1.2)
-            res_zero = curly_vector(
-                ax2, x, y, u, v, density=1.2, avoid_overlap=True, min_path_distance=0.0
-            )
+            res_zero = curly_vector(ax2, x, y, u, v, density=1.2, avoid_overlap=True, min_path_distance=0.0)
             assert calls == []
             segs_default = res_default.lines.get_segments()
             segs_zero = res_zero.lines.get_segments()
@@ -185,9 +177,7 @@ class TestCurlyVectorCollisionAvoidance:
         fig1, ax1 = plt.subplots(figsize=(6, 4))
         fig2, ax2 = plt.subplots(figsize=(6, 4))
         try:
-            res_off = curly_vector(
-                ax1, x, y, u, v, density=2.2, ref_length=0.14, arrowstyle="->"
-            )
+            res_off = curly_vector(ax1, x, y, u, v, density=2.2, ref_length=0.14, arrowstyle="->")
             res_on = curly_vector(
                 ax2,
                 x,
@@ -221,9 +211,7 @@ class TestCurlyVectorCollisionAvoidance:
         fig1, ax1 = plt.subplots(figsize=(6, 4))
         fig2, ax2 = plt.subplots(figsize=(6, 4))
         try:
-            res_off = curly_vector(
-                ax1, x, y, u, v, density=1.5, ref_length=0.12, ref_magnitude=4.0
-            )
+            res_off = curly_vector(ax1, x, y, u, v, density=1.5, ref_length=0.12, ref_magnitude=4.0)
             res_on = curly_vector(
                 ax2,
                 x,
@@ -250,8 +238,7 @@ class TestCurlyVectorCollisionAvoidance:
             # Surviving shafts in `res_on` must match un-shortened shafts in `res_off`.
             for s_on in shafts_on:
                 assert any(
-                    s_on.shape == s_off.shape and np.allclose(s_on, s_off, atol=1e-12)
-                    for s_off in shafts_off
+                    s_on.shape == s_off.shape and np.allclose(s_on, s_off, atol=1e-12) for s_off in shafts_off
                 )
         finally:
             plt.close(fig1)
@@ -343,9 +330,7 @@ class TestCurlyVectorCollisionAvoidance:
                 min_path_distance=0.05,
                 prepare_ncl_display_sampler_fn=lambda g, t: None,
                 prepare_ncl_native_trace_context_fn=lambda **kw: None,
-                select_ncl_centers_fn=lambda **kw: [
-                    (pt, 1.0) for pt in start_points
-                ],
+                select_ncl_centers_fn=lambda **kw: [(pt, 1.0) for pt in start_points],
                 build_ncl_curve_fn=_fake_build_curve,
                 build_open_arrow_segments_batch_fn=lambda **kw: (
                     np.empty((0, 3, 2)),

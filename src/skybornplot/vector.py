@@ -139,22 +139,16 @@ _CURLY_VECTOR_NCL_KWARG_NAMES = (
     "color_along_curve",
 )
 
-_extract_curly_vector_dataset_source = (
-    _dataset_adapter._extract_curly_vector_dataset_source
-)
+_extract_curly_vector_dataset_source = _dataset_adapter._extract_curly_vector_dataset_source
 _prepare_dataset_style_field = _dataset_adapter._prepare_dataset_style_field
 
 _default_cartopy_target_extent = _cartopy_adapter._default_cartopy_target_extent
 _normalize_regrid_shape = _grid_prepare_adapter._normalize_regrid_shape
 _is_curvilinear_grid = _grid_prepare_adapter._is_curvilinear_grid
-_default_curvilinear_regrid_shape = (
-    _grid_prepare_adapter._default_curvilinear_regrid_shape
-)
+_default_curvilinear_regrid_shape = _grid_prepare_adapter._default_curvilinear_regrid_shape
 _maybe_as_scalar_field = _grid_prepare_adapter._maybe_as_scalar_field
 _regrid_curvilinear_vectors = _grid_prepare_adapter._regrid_curvilinear_vectors
-_extract_regular_grid_from_regridded_vectors = (
-    _cartopy_adapter._extract_regular_grid_from_regridded_vectors
-)
+_extract_regular_grid_from_regridded_vectors = _cartopy_adapter._extract_regular_grid_from_regridded_vectors
 _regrid_cartopy_vectors = _cartopy_adapter._regrid_cartopy_vectors
 
 from .nclcurly_core import (
@@ -247,14 +241,11 @@ def _regrid_non_uniform_vectors_to_uniform(
     scalar_values = [_filled_float_array(field) for field in scalars]
     expected_shape = (y_axis.size, x_axis.size)
     if u_values.shape != expected_shape or v_values.shape != expected_shape:
-        raise ValueError(
-            f"u and v must match the non-uniform grid shape {expected_shape}"
-        )
+        raise ValueError(f"u and v must match the non-uniform grid shape {expected_shape}")
     for scalar_field in scalar_values:
         if scalar_field.shape != expected_shape:
             raise ValueError(
-                "Non-uniform scalar style fields must match the source vector-grid "
-                f"shape {expected_shape}"
+                f"Non-uniform scalar style fields must match the source vector-grid shape {expected_shape}"
             )
 
     x_sorted = x_axis
@@ -272,9 +263,7 @@ def _regrid_non_uniform_vectors_to_uniform(
             v_sorted = v_sorted[:, x_idx]
             scalar_sorted = [field[:, x_idx] for field in scalar_sorted]
             if not np.all(np.diff(x_sorted) > 0):
-                raise ValueError(
-                    "x coordinates must be strictly monotonic after sorting"
-                )
+                raise ValueError("x coordinates must be strictly monotonic after sorting")
     if y_sorted.size > 1:
         y_diffs = np.diff(y_sorted)
         if not np.all(y_diffs > 0):
@@ -284,9 +273,7 @@ def _regrid_non_uniform_vectors_to_uniform(
             v_sorted = v_sorted[y_idx, :]
             scalar_sorted = [field[y_idx, :] for field in scalar_sorted]
             if not np.all(np.diff(y_sorted) > 0):
-                raise ValueError(
-                    "y coordinates must be strictly monotonic after sorting"
-                )
+                raise ValueError("y coordinates must be strictly monotonic after sorting")
 
     x_uniform = np.linspace(float(x_sorted[0]), float(x_sorted[-1]), x_sorted.size)
     y_uniform = np.linspace(float(y_sorted[0]), float(y_sorted[-1]), y_sorted.size)
@@ -305,10 +292,7 @@ def _regrid_non_uniform_vectors_to_uniform(
     interpolated = interp(points).reshape(Y_uniform.shape + (len(fields),))
     u_uniform = np.ascontiguousarray(interpolated[..., 0])
     v_uniform = np.ascontiguousarray(interpolated[..., 1])
-    scalar_uniform = [
-        np.ascontiguousarray(interpolated[..., 2 + idx])
-        for idx in range(len(scalar_sorted))
-    ]
+    scalar_uniform = [np.ascontiguousarray(interpolated[..., 2 + idx]) for idx in range(len(scalar_sorted))]
     return (x_uniform, y_uniform, u_uniform, v_uniform, *scalar_uniform)
 
 
@@ -535,16 +519,14 @@ def _array_curly_vector(
         ncl_preset=ncl_preset,
     )
 
-    allow_non_uniform_grid, ref_magnitude, ref_length, min_distance, ncl_preset = (
-        _apply_ncl_preset_defaults(
-            ncl_preset=ncl_preset,
-            allow_non_uniform_grid=allow_non_uniform_grid,
-            ref_magnitude=ref_magnitude,
-            ref_length=ref_length,
-            min_distance=min_distance,
-            u=u,
-            v=v,
-        )
+    allow_non_uniform_grid, ref_magnitude, ref_length, min_distance, ncl_preset = _apply_ncl_preset_defaults(
+        ncl_preset=ncl_preset,
+        allow_non_uniform_grid=allow_non_uniform_grid,
+        ref_magnitude=ref_magnitude,
+        ref_length=ref_length,
+        min_distance=min_distance,
+        u=u,
+        v=v,
     )
     arrowstyle = _normalize_supported_arrowstyle(arrowstyle)
     alpha = _normalize_artist_alpha(alpha)
@@ -564,17 +546,11 @@ def _array_curly_vector(
     if allow_non_uniform_grid:
         expected_shape = np.shape(u)
         color_field, color_is_field = _coerce_matching_plot_field(color, expected_shape)
-        linewidth_field, linewidth_is_field = _coerce_matching_plot_field(
-            linewidth, expected_shape
-        )
+        linewidth_field, linewidth_is_field = _coerce_matching_plot_field(linewidth, expected_shape)
         if color_field is None and color_is_field:
-            raise ValueError(
-                "If 'color' is given, it must match the shape of the (x, y) grid"
-            )
+            raise ValueError("If 'color' is given, it must match the shape of the (x, y) grid")
         if linewidth_field is None and linewidth_is_field:
-            raise ValueError(
-                "If 'linewidth' is given, it must match the shape of the (x, y) grid"
-            )
+            raise ValueError("If 'linewidth' is given, it must match the shape of the (x, y) grid")
 
         uniform_regridded = _regrid_non_uniform_vectors_to_uniform(
             x,
@@ -651,10 +627,8 @@ def _curly_vector_ncl(
             u, v = _vector_engine._convert_polar_to_cartesian(u, v)
             polar = False
         if cyclic:
-            x, y, u, v, color, linewidth, cyclic = (
-                _vector_engine._strip_closed_cyclic_column(
-                    x, y, u, v, color=color, linewidth=linewidth
-                )
+            x, y, u, v, color, linewidth, cyclic = _vector_engine._strip_closed_cyclic_column(
+                x, y, u, v, color=color, linewidth=linewidth
             )
     sample_grid_field_fn = partial(
         _native_helpers._call_native_sample_grid_field,
@@ -1431,8 +1405,7 @@ def curly_vector_key(
     """
     if not args and "curly_vector_set" not in kwargs:
         raise TypeError(
-            "curly_vector_key() expects either (ax, curly_vector_set, ...) or "
-            "(curly_vector_set, ...)"
+            "curly_vector_key() expects either (ax, curly_vector_set, ...) or (curly_vector_set, ...)"
         )
 
     ax_kwarg = kwargs.pop("ax", None)

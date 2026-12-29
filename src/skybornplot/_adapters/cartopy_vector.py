@@ -103,12 +103,8 @@ def _regrid_cartopy_vectors(
 
     _validate_cartopy_source_crs(src_crs)
 
-    x_1d, y_1d, u, v, scalar_list = _prepare_source_vector_grid(
-        x, y, u, v, scalars=scalars
-    )
-    x_target, y_target = _build_projection_target_grid(
-        target_proj, regrid_shape, target_extent
-    )
+    x_1d, y_1d, u, v, scalar_list = _prepare_source_vector_grid(x, y, u, v, scalars=scalars)
+    x_target, y_target = _build_projection_target_grid(target_proj, regrid_shape, target_extent)
     source_points = src_crs.transform_points(target_proj, x_target, y_target)
     x_source = source_points[..., 0]
     y_source = source_points[..., 1]
@@ -119,13 +115,9 @@ def _regrid_cartopy_vectors(
 
     u_sampled = np.full(x_target.shape, np.nan, dtype=float)
     v_sampled = np.full(y_target.shape, np.nan, dtype=float)
-    scalar_targets = [
-        np.full(x_target.shape, np.nan, dtype=float) for _ in scalar_list
-    ]
+    scalar_targets = [np.full(x_target.shape, np.nan, dtype=float) for _ in scalar_list]
     if np.any(valid):
-        x_query = _wrap_periodic_grid_queries(
-            x_source, x_1d, is_geographic=src_is_geographic
-        )
+        x_query = _wrap_periodic_grid_queries(x_source, x_1d, is_geographic=src_is_geographic)
         sample_points = np.column_stack([y_source[valid], x_query[valid]])
         fields = (u, v, *scalar_list)
         n_fields = len(fields)

@@ -30,9 +30,7 @@ def test_shadow_contourf_edge_width_adapts_to_dpi():
         # At 300 DPI: edge_width = 72/300 = 0.24 (clamped to 0.25)
         expected_width = np.clip(72.0 / dpi, 0.25, 1.0)
         fill_collections = [
-            artist
-            for artist in cs._skyborn_shadow_artists
-            if not artist.get_antialiaseds()[0]
+            artist for artist in cs._skyborn_shadow_artists if not artist.get_antialiaseds()[0]
         ]
         assert len(fill_collections) > 0
         for col in fill_collections:
@@ -60,11 +58,7 @@ def test_shadow_contourf_hatch_has_zero_edge_width():
 
     # Function should run successfully with zero edge width on hatched fills
     assert cs is not None
-    fill_collections = [
-        artist
-        for artist in cs._skyborn_shadow_artists
-        if not artist.get_antialiaseds()[0]
-    ]
+    fill_collections = [artist for artist in cs._skyborn_shadow_artists if not artist.get_antialiaseds()[0]]
     assert len(fill_collections) > 0
     for col in fill_collections:
         assert col.get_linewidths()[0] == pytest.approx(0.0)
@@ -97,9 +91,7 @@ def test_shadow_contourf_edge_width_clamp_limits():
         calculated_width = np.clip(72.0 / dpi, 0.25, 1.0)
         assert abs(calculated_width - expected_clamp) < 0.01
         fill_collections = [
-            artist
-            for artist in cs._skyborn_shadow_artists
-            if not artist.get_antialiaseds()[0]
+            artist for artist in cs._skyborn_shadow_artists if not artist.get_antialiaseds()[0]
         ]
         assert len(fill_collections) > 0
         for col in fill_collections:
