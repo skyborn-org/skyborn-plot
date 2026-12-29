@@ -87,7 +87,6 @@ rust/target/
 !/tools/fast_verify.py
 !/tools/check_ci_guardrails.py
 !/tools/check_contrast.py
-!/tools/check_wcag_contrast.py
 !/tools/generate_themed_svgs.py
 /analyze_coverage.py
 /check_lanczos_coverage.py

@@ -528,7 +528,6 @@ def build_hygiene_commands(
         guardrail_argv.extend(["--cpd-summary", str(cpd_summary)])
     specs.append(CommandSpec(argv=(py_exe, "-B", "tools/check_contrast.py")))
     specs.append(CommandSpec(argv=tuple(guardrail_argv)))
-    specs.append(CommandSpec(argv=(py_exe, "-B", "tools/check_wcag_contrast.py")))
     return specs
 
 

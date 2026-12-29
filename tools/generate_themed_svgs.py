@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generate theme-aware WCAG-compliant SVG palettes for skyborn-plot diagrams.
 
-Injects embedded CSS custom properties supporting light default (>= 4.5:1 AA),
-dark mode (``prefers-color-scheme: dark``, >= 4.5:1 AA), and high-contrast mode
+Injects a minimal, per-SVG ``<style id="skyborn-theme">`` stylesheet supporting
+dark mode (``prefers-color-scheme: dark``, >= 4.5:1 AA) and high-contrast mode
 (``prefers-contrast: more`` in light and dark, >= 7:1 AAA), while preserving
-WCAG AA light-mode fallback ``fill`` / ``stroke`` attributes for static SVG
-proxies that strip ``<style>`` blocks.
+WCAG AA light-mode fallback ``fill`` / ``stroke`` / ``stop-color`` attributes
+for static SVG proxies that strip ``<style>`` blocks.
 """
 
 from __future__ import annotations
@@ -18,14 +18,16 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "assets"
-TARGET_SVGS = (
-    "skyborn_plot_benchmark.svg",
-    "skyborn_plot_pipeline.svg",
-    "skyborn_plot_ref_length_px.svg",
-)
 
 SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", SVG_NS)
+
+INLINE_TEXT_TAGS = frozenset({"text", "tspan", "style"})
+
+NAMED_COLOR_HEX: dict[str, str] = {
+    "black": "#000000",
+    "white": "#ffffff",
+}
 
 # Accessible light-mode fallback hex replacements (used when CSS is stripped).
 FALLBACK_COLOR_MAP: dict[str, str] = {
@@ -37,185 +39,55 @@ FALLBACK_COLOR_MAP: dict[str, str] = {
     "#2e86ab": "#1F6B8C",
 }
 
-# Map canonical lowercase hex -> semantic token suffix.
-FILL_TOKEN_MAP: dict[str, str] = {
-    "#ffffff": "card",
-    "#f8fafc": "surface",
-    "#0f172a": "ink",
-    "#000000": "ink-strong",
-    "#334155": "muted",
-    "#475569": "subtle",
-    "#64748b": "subtle",
-    "#1d4e89": "primary",
-    "#1f6b8c": "info",
-    "#e0f2fe": "info-bg",
-    "#117a5c": "success",
-    "#ecfdf5": "success-bg",
-    "#b34d00": "warn",
-    "#fff7ed": "warn-bg",
+# Canonical lowercase hex -> (dark, hc_light, hc_dark) override colors for fill.
+FILL_PALETTE: dict[str, tuple[str, str, str]] = {
+    "#ffffff": ("#1f2630", "#fff", "#0a0a0a"),
+    "#f8fafc": ("#161b22", "#fff", "#000"),
+    "#0f172a": ("#f0f6fc", "#000", "#fff"),
+    "#000000": ("#fff", "#000", "#fff"),
+    "#334155": ("#d0d7de", "#1a1a1a", "#f0f0f0"),
+    "#475569": ("#9fb0c4", "#333", "#d4d4d8"),
+    "#64748b": ("#9fb0c4", "#333", "#d4d4d8"),
+    "#1d4e89": ("#79c0ff", "#003366", "#93c5fd"),
+    "#1f6b8c": ("#7dd3fc", "#004466", "#7dd3fc"),
+    "#e0f2fe": ("#0c2d48", "#e6f4fa", "#062136"),
+    "#117a5c": ("#56d364", "#005a3c", "#6ee7b7"),
+    "#ecfdf5": ("#0d2b1d", "#e6f4ef", "#06281c"),
+    "#b34d00": ("#ffa657", "#7a3000", "#fdba74"),
+    "#fff7ed": ("#311b08", "#fff2e6", "#2e1500"),
 }
 
-STROKE_TOKEN_MAP: dict[str, str] = {
-    "#cbd5e1": "border",
-    "#e2e8f0": "border-subtle",
-    "#94a3b8": "axis",
-    "#64748b": "slate",
-    "#334155": "muted",
-    "#1d4e89": "primary",
-    "#1f6b8c": "info",
-    "#117a5c": "success",
-    "#b34d00": "warn",
-    "#fed7aa": "warn-border",
+ROOT_BG_PALETTE: tuple[str, str, str] = ("#0d1117", "#fff", "#000")
+ON_ACCENT_PALETTE: tuple[str, str, str] = ("#0d1117", "#fff", "#000")
+
+# Canonical lowercase hex -> (dark, hc_light, hc_dark) override colors for stroke.
+STROKE_PALETTE: dict[str, tuple[str, str, str]] = {
+    "#cbd5e1": ("#30363d", "#000", "#fff"),
+    "#e2e8f0": ("#30363d", "#000", "#fff"),
+    "#94a3b8": ("#8b949e", "#000", "#fff"),
+    "#64748b": ("#8b949e", "#1a1a1a", "#d4d4d8"),
+    "#334155": ("#d0d7de", "#1a1a1a", "#f0f0f0"),
+    "#1d4e89": ("#79c0ff", "#003366", "#93c5fd"),
+    "#1f6b8c": ("#7dd3fc", "#004466", "#7dd3fc"),
+    "#117a5c": ("#56d364", "#005a3c", "#6ee7b7"),
+    "#b34d00": ("#ffa657", "#7a3000", "#fdba74"),
+    "#fed7aa": ("#7a3e0d", "#7a3000", "#fdba74"),
 }
 
-STOP_CLASS_MAP: dict[tuple[str, str], str] = {
-    ("rust-plot-grad", "0%"): "s-grad-rust-0",
-    ("rust-plot-grad", "100%"): "s-grad-rust-1",
-    ("legacy-plot-grad", "0%"): "s-grad-legacy-0",
-    ("legacy-plot-grad", "100%"): "s-grad-legacy-1",
+STOP_PALETTE: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("rust-plot-grad", "0%"): ("#7dd3fc", "#004466", "#7dd3fc"),
+    ("rust-plot-grad", "100%"): ("#58a6ff", "#003366", "#93c5fd"),
+    ("legacy-plot-grad", "0%"): ("#6e7681", "#595959", "#a1a1aa"),
+    ("legacy-plot-grad", "100%"): ("#484f58", "#333", "#71717a"),
 }
 
-EMBEDDED_CSS = """
-:root {
-  --svg-bg: #ffffff;
-  --svg-surface: #f8fafc;
-  --svg-card: #ffffff;
-  --svg-ink: #0f172a;
-  --svg-ink-strong: #000000;
-  --svg-muted: #334155;
-  --svg-subtle: #475569;
-  --svg-border: #cbd5e1;
-  --svg-border-subtle: #e2e8f0;
-  --svg-axis: #94a3b8;
-  --svg-slate: #64748b;
-  --svg-primary: #1D4E89;
-  --svg-info: #1F6B8C;
-  --svg-info-bg: #e0f2fe;
-  --svg-success: #117A5C;
-  --svg-success-bg: #ecfdf5;
-  --svg-warn: #B34D00;
-  --svg-warn-bg: #fff7ed;
-  --svg-warn-border: #fed7aa;
-  --svg-on-accent: #ffffff;
-  --svg-grad-rust-0: #1F6B8C;
-  --svg-grad-rust-1: #1D4E89;
-  --svg-grad-legacy-0: #cbd5e1;
-  --svg-grad-legacy-1: #94a3b8;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --svg-bg: #0d1117;
-    --svg-surface: #161b22;
-    --svg-card: #1f2630;
-    --svg-ink: #f0f6fc;
-    --svg-ink-strong: #ffffff;
-    --svg-muted: #d0d7de;
-    --svg-subtle: #9fb0c4;
-    --svg-border: #30363d;
-    --svg-border-subtle: #30363d;
-    --svg-axis: #8b949e;
-    --svg-slate: #8b949e;
-    --svg-primary: #79c0ff;
-    --svg-info: #7dd3fc;
-    --svg-info-bg: #0c2d48;
-    --svg-success: #56d364;
-    --svg-success-bg: #0d2b1d;
-    --svg-warn: #ffa657;
-    --svg-warn-bg: #311b08;
-    --svg-warn-border: #7a3e0d;
-    --svg-on-accent: #0d1117;
-    --svg-grad-rust-0: #7dd3fc;
-    --svg-grad-rust-1: #58a6ff;
-    --svg-grad-legacy-0: #6e7681;
-    --svg-grad-legacy-1: #484f58;
-  }
-}
-@media (prefers-contrast: more) {
-  :root {
-    --svg-bg: #ffffff;
-    --svg-surface: #ffffff;
-    --svg-card: #ffffff;
-    --svg-ink: #000000;
-    --svg-ink-strong: #000000;
-    --svg-muted: #1a1a1a;
-    --svg-subtle: #333333;
-    --svg-border: #000000;
-    --svg-border-subtle: #000000;
-    --svg-axis: #000000;
-    --svg-slate: #1a1a1a;
-    --svg-primary: #003366;
-    --svg-info: #004466;
-    --svg-info-bg: #e6f4fa;
-    --svg-success: #005a3c;
-    --svg-success-bg: #e6f4ef;
-    --svg-warn: #7a3000;
-    --svg-warn-bg: #fff2e6;
-    --svg-warn-border: #7a3000;
-    --svg-on-accent: #ffffff;
-    --svg-grad-rust-0: #004466;
-    --svg-grad-rust-1: #003366;
-    --svg-grad-legacy-0: #595959;
-    --svg-grad-legacy-1: #333333;
-  }
-}
-@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
-  :root {
-    --svg-bg: #000000;
-    --svg-surface: #000000;
-    --svg-card: #0a0a0a;
-    --svg-ink: #ffffff;
-    --svg-ink-strong: #ffffff;
-    --svg-muted: #f0f0f0;
-    --svg-subtle: #d4d4d8;
-    --svg-border: #ffffff;
-    --svg-border-subtle: #ffffff;
-    --svg-axis: #ffffff;
-    --svg-slate: #d4d4d8;
-    --svg-primary: #93c5fd;
-    --svg-info: #7dd3fc;
-    --svg-info-bg: #062136;
-    --svg-success: #6ee7b7;
-    --svg-success-bg: #06281c;
-    --svg-warn: #fdba74;
-    --svg-warn-bg: #2e1500;
-    --svg-warn-border: #fdba74;
-    --svg-on-accent: #000000;
-    --svg-grad-rust-0: #7dd3fc;
-    --svg-grad-rust-1: #93c5fd;
-    --svg-grad-legacy-0: #a1a1aa;
-    --svg-grad-legacy-1: #71717a;
-  }
-}
-.f-bg { fill: var(--svg-bg); }
-.f-surface { fill: var(--svg-surface); }
-.f-card { fill: var(--svg-card); }
-.f-ink { fill: var(--svg-ink); }
-.f-ink-strong { fill: var(--svg-ink-strong); }
-.f-muted { fill: var(--svg-muted); }
-.f-subtle { fill: var(--svg-subtle); }
-.f-primary { fill: var(--svg-primary); }
-.f-info { fill: var(--svg-info); }
-.f-info-bg { fill: var(--svg-info-bg); }
-.f-success { fill: var(--svg-success); }
-.f-success-bg { fill: var(--svg-success-bg); }
-.f-warn { fill: var(--svg-warn); }
-.f-warn-bg { fill: var(--svg-warn-bg); }
-.f-on-accent { fill: var(--svg-on-accent); }
-.k-border { stroke: var(--svg-border); }
-.k-border-subtle { stroke: var(--svg-border-subtle); }
-.k-axis { stroke: var(--svg-axis); }
-.k-slate { stroke: var(--svg-slate); }
-.k-muted { stroke: var(--svg-muted); }
-.k-primary { stroke: var(--svg-primary); }
-.k-info { stroke: var(--svg-info); }
-.k-success { stroke: var(--svg-success); }
-.k-warn { stroke: var(--svg-warn); }
-.k-warn-border { stroke: var(--svg-warn-border); }
-.s-grad-rust-0 { stop-color: var(--svg-grad-rust-0); }
-.s-grad-rust-1 { stop-color: var(--svg-grad-rust-1); }
-.s-grad-legacy-0 { stop-color: var(--svg-grad-legacy-0); }
-.s-grad-legacy-1 { stop-color: var(--svg-grad-legacy-1); }
-""".strip()
+
+def discover_target_svgs(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Return sorted list of tracked SVG diagram assets under ``assets/*.svg``."""
+    assets_dir = repo_root / "assets"
+    if not assets_dir.is_dir():
+        return []
+    return sorted(assets_dir.glob("*.svg"))
 
 
 def _local_tag(tag: str) -> str:
@@ -226,58 +98,198 @@ def _normalize_fallback(color: str) -> str:
     return FALLBACK_COLOR_MAP.get(color, color)
 
 
-def _apply_theme_to_element(
+def _canonical_hex(color: str) -> str | None:
+    stripped = color.strip()
+    lowered = stripped.lower()
+    if lowered in NAMED_COLOR_HEX:
+        return NAMED_COLOR_HEX[lowered]
+    if re.fullmatch(r"#[0-9a-f]{3}", lowered):
+        return "#" + "".join(ch * 2 for ch in lowered[1:])
+    if re.fullmatch(r"#[0-9a-f]{6}", lowered):
+        return lowered
+    return None
+
+
+def _group_rules(entries: list[tuple[str, str, str]]) -> str:
+    """Group (selector, property, value) tuples sharing (property, value) into compact CSS."""
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for selector, prop, val in entries:
+        key = (prop, val)
+        bucket = grouped.setdefault(key, [])
+        if selector not in bucket:
+            bucket.append(selector)
+    return "".join(f"{','.join(sels)}{{{prop}:{val}}}" for (prop, val), sels in grouped.items())
+
+
+def _build_minimal_css(
+    *,
+    has_root_bg: bool,
+    used_fills: list[tuple[str, str]],
+    used_white_text: list[tuple[str, str]],
+    used_strokes: list[tuple[str, str]],
+    used_stops: list[tuple[str, str]],
+) -> str:
+    """Build compact per-SVG CSS rules covering dark, hc_light, and hc_dark modes."""
+    dark_rules: list[tuple[str, str, str]] = []
+    hc_light_rules: list[tuple[str, str, str]] = []
+    hc_dark_rules: list[tuple[str, str, str]] = []
+
+    for raw_fill, canon in used_fills:
+        palette = FILL_PALETTE.get(canon)
+        if palette is None:
+            continue
+        dark_c, hc_l_c, hc_d_c = palette
+        sel = f'[fill="{raw_fill}"]'
+        dark_rules.append((sel, "fill", dark_c))
+        if _canonical_hex(hc_l_c) != canon:
+            hc_light_rules.append((sel, "fill", hc_l_c))
+        hc_dark_rules.append((sel, "fill", hc_d_c))
+
+    if has_root_bg:
+        dark_c, hc_l_c, hc_d_c = ROOT_BG_PALETTE
+        sel = 'rect[x="0"][y="0"]'
+        dark_rules.append((sel, "fill", dark_c))
+        if _canonical_hex(hc_l_c) != "#ffffff":
+            hc_light_rules.append((sel, "fill", hc_l_c))
+        hc_dark_rules.append((sel, "fill", hc_d_c))
+
+    for tag, raw_fill in used_white_text:
+        dark_c, hc_l_c, hc_d_c = ON_ACCENT_PALETTE
+        sel = f'{tag}[fill="{raw_fill}"]'
+        dark_rules.append((sel, "fill", dark_c))
+        if _canonical_hex(hc_l_c) != "#ffffff":
+            hc_light_rules.append((sel, "fill", hc_l_c))
+        hc_dark_rules.append((sel, "fill", hc_d_c))
+
+    for raw_stroke, canon in used_strokes:
+        palette = STROKE_PALETTE.get(canon)
+        if palette is None:
+            continue
+        dark_c, hc_l_c, hc_d_c = palette
+        sel = f'[stroke="{raw_stroke}"]'
+        dark_rules.append((sel, "stroke", dark_c))
+        if _canonical_hex(hc_l_c) != canon:
+            hc_light_rules.append((sel, "stroke", hc_l_c))
+        hc_dark_rules.append((sel, "stroke", hc_d_c))
+
+    for grad_id, offset in used_stops:
+        palette = STOP_PALETTE.get((grad_id, offset))
+        if palette is None:
+            continue
+        dark_c, hc_l_c, hc_d_c = palette
+        sel = f'#{grad_id} stop[offset="{offset}"]'
+        dark_rules.append((sel, "stop-color", dark_c))
+        hc_light_rules.append((sel, "stop-color", hc_l_c))
+        hc_dark_rules.append((sel, "stop-color", hc_d_c))
+
+    return "\n".join(
+        (
+            f"@media (prefers-color-scheme:dark){{{_group_rules(dark_rules)}}}",
+            f"@media (prefers-contrast:more){{{_group_rules(hc_light_rules)}}}",
+            f"@media (prefers-color-scheme:dark) and (prefers-contrast:more){{{_group_rules(hc_dark_rules)}}}",
+        )
+    )
+
+
+def _normalize_and_collect(
     elem: ET.Element,
     *,
     is_root_bg: bool,
     parent_grad_id: str | None,
-) -> None:
+    used_fills: list[tuple[str, str]],
+    used_white_text: list[tuple[str, str]],
+    used_strokes: list[tuple[str, str]],
+    used_stops: list[tuple[str, str]],
+) -> bool:
+    """Normalize accessible light fallback colors and record used theme selectors."""
     tag = _local_tag(elem.tag)
-    classes: list[str] = []
+    has_root_bg = False
 
     if tag == "stop":
         stop_color = elem.get("stop-color")
         if stop_color:
-            elem.set("stop-color", _normalize_fallback(stop_color))
+            updated_stop = _normalize_fallback(stop_color)
+            if updated_stop != stop_color:
+                elem.set("stop-color", updated_stop)
         offset = elem.get("offset", "")
-        if parent_grad_id and (parent_grad_id, offset) in STOP_CLASS_MAP:
-            classes.append(STOP_CLASS_MAP[(parent_grad_id, offset)])
+        if parent_grad_id and (parent_grad_id, offset) in STOP_PALETTE:
+            pair = (parent_grad_id, offset)
+            if pair not in used_stops:
+                used_stops.append(pair)
     else:
         fill = elem.get("fill")
-        if fill and fill.startswith("#"):
+        if fill:
             updated_fill = _normalize_fallback(fill)
+            canon_fill = _canonical_hex(updated_fill)
             # Upgrade borderline #64748b text labels to #475569 for strong light contrast.
-            if tag in {"text", "tspan"} and updated_fill.lower() == "#64748b":
+            if tag in {"text", "tspan"} and canon_fill == "#64748b":
                 updated_fill = "#475569"
-            elem.set("fill", updated_fill)
-            lower_fill = updated_fill.lower()
-            if is_root_bg and lower_fill == "#ffffff":
-                classes.append("f-bg")
-            elif tag in {"text", "tspan"} and lower_fill == "#ffffff":
-                classes.append("f-on-accent")
-            elif lower_fill in FILL_TOKEN_MAP:
-                classes.append(f"f-{FILL_TOKEN_MAP[lower_fill]}")
+                canon_fill = "#475569"
+            # Normalize named colors ("black"/"white") to canonical hex for consistent selectors.
+            if updated_fill.strip().lower() in NAMED_COLOR_HEX and canon_fill is not None:
+                updated_fill = canon_fill
+            if updated_fill != fill:
+                elem.set("fill", updated_fill)
+            if canon_fill is not None:
+                if is_root_bg and canon_fill == "#ffffff":
+                    has_root_bg = True
+                elif tag in {"text", "tspan"} and canon_fill == "#ffffff":
+                    pair_wt = (tag, updated_fill)
+                    if pair_wt not in used_white_text:
+                        used_white_text.append(pair_wt)
+                elif canon_fill in FILL_PALETTE:
+                    pair_f = (updated_fill, canon_fill)
+                    if pair_f not in used_fills:
+                        used_fills.append(pair_f)
 
         stroke = elem.get("stroke")
-        if stroke and stroke.startswith("#"):
+        if stroke:
             updated_stroke = _normalize_fallback(stroke)
-            elem.set("stroke", updated_stroke)
-            lower_stroke = updated_stroke.lower()
-            if lower_stroke in STROKE_TOKEN_MAP:
-                classes.append(f"k-{STROKE_TOKEN_MAP[lower_stroke]}")
-
-    if classes:
-        elem.set("class", " ".join(classes))
-    elif "class" in elem.attrib:
-        del elem.attrib["class"]
+            canon_stroke = _canonical_hex(updated_stroke)
+            if updated_stroke.strip().lower() in NAMED_COLOR_HEX and canon_stroke is not None:
+                updated_stroke = canon_stroke
+            if updated_stroke != stroke:
+                elem.set("stroke", updated_stroke)
+            if canon_stroke is not None and canon_stroke in STROKE_PALETTE:
+                pair_s = (updated_stroke, canon_stroke)
+                if pair_s not in used_strokes:
+                    used_strokes.append(pair_s)
 
     next_grad_id = elem.get("id") if tag == "linearGradient" else parent_grad_id
     for child in elem:
-        _apply_theme_to_element(child, is_root_bg=False, parent_grad_id=next_grad_id)
+        if _normalize_and_collect(
+            child,
+            is_root_bg=False,
+            parent_grad_id=next_grad_id,
+            used_fills=used_fills,
+            used_white_text=used_white_text,
+            used_strokes=used_strokes,
+            used_stops=used_stops,
+        ):
+            has_root_bg = True
+    return has_root_bg
+
+
+def _indent_svg(elem: ET.Element, level: int = 0, space: str = "  ") -> None:
+    """Indent container elements while preserving inline <text>/<tspan>/<style> verbatim."""
+    if _local_tag(elem.tag) in INLINE_TEXT_TAGS:
+        return
+    children = list(elem)
+    if not children:
+        return
+
+    indent = "\n" + space * level
+    child_indent = "\n" + space * (level + 1)
+    if not elem.text or not elem.text.strip():
+        elem.text = child_indent
+    for idx, child in enumerate(children):
+        _indent_svg(child, level + 1, space)
+        if not child.tail or not child.tail.strip():
+            child.tail = child_indent if idx < len(children) - 1 else indent
 
 
 def transform_svg_text(svg_text: str) -> str:
-    """Return themed SVG XML text (idempotent)."""
+    """Return themed SVG XML text (idempotent, minimal CSS, lossless inline text)."""
     root = ET.fromstring(svg_text)
 
     # Remove any previously injected theme <style> block so runs are idempotent.
@@ -285,18 +297,41 @@ def transform_svg_text(svg_text: str) -> str:
         if _local_tag(child.tag) == "style" and child.get("id") == "skyborn-theme":
             root.remove(child)
 
-    # Mark the full-bleed background rect as f-bg; theme all descendants.
+    used_fills: list[tuple[str, str]] = []
+    used_white_text: list[tuple[str, str]] = []
+    used_strokes: list[tuple[str, str]] = []
+    used_stops: list[tuple[str, str]] = []
+    has_root_bg = False
+
     seen_bg_rect = False
     for child in root:
         tag = _local_tag(child.tag)
         is_bg = not seen_bg_rect and tag == "rect" and child.get("x") == "0" and child.get("y") == "0"
         if is_bg:
             seen_bg_rect = True
-        _apply_theme_to_element(child, is_root_bg=is_bg, parent_grad_id=None)
+        if _normalize_and_collect(
+            child,
+            is_root_bg=is_bg,
+            parent_grad_id=None,
+            used_fills=used_fills,
+            used_white_text=used_white_text,
+            used_strokes=used_strokes,
+            used_stops=used_stops,
+        ):
+            has_root_bg = True
 
-    # Insert <style id="skyborn-theme"> right after <title> (or at index 0).
     style_elem = ET.Element(f"{{{SVG_NS}}}style", {"id": "skyborn-theme"})
-    style_elem.text = "\n" + EMBEDDED_CSS + "\n  "
+    style_elem.text = (
+        "\n"
+        + _build_minimal_css(
+            has_root_bg=has_root_bg,
+            used_fills=used_fills,
+            used_white_text=used_white_text,
+            used_strokes=used_strokes,
+            used_stops=used_stops,
+        )
+        + "\n"
+    )
     insert_idx = 0
     for idx, child in enumerate(root):
         if _local_tag(child.tag) == "title":
@@ -304,9 +339,8 @@ def transform_svg_text(svg_text: str) -> str:
             break
     root.insert(insert_idx, style_elem)
 
-    ET.indent(root, space="  ")
+    _indent_svg(root, level=0, space="  ")
     serialized = ET.tostring(root, encoding="unicode")
-    # Preserve clean CSS indentation inside <style> and XML declaration.
     serialized = re.sub(r" +(?=\n)", "", serialized)
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + serialized + "\n"
 
@@ -318,21 +352,27 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Verify SVGs match generated output without modifying files.",
     )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=REPO_ROOT,
+        help="Repository root directory (default: parent of tools/).",
+    )
     args = parser.parse_args(argv)
 
+    repo_root = args.root.resolve()
     drifted: list[str] = []
-    for name in TARGET_SVGS:
-        svg_path = ASSETS_DIR / name
+    for svg_path in discover_target_svgs(repo_root):
         original = svg_path.read_text(encoding="utf-8")
         updated = transform_svg_text(original)
         if original != updated:
             if args.check:
-                drifted.append(name)
+                drifted.append(svg_path.name)
             else:
                 svg_path.write_text(updated, encoding="utf-8")
-                print(f"updated {svg_path.relative_to(REPO_ROOT)}")
+                print(f"updated {svg_path.relative_to(repo_root)}")
         else:
-            print(f"ok      {svg_path.relative_to(REPO_ROOT)}")
+            print(f"ok      {svg_path.relative_to(repo_root)}")
 
     if drifted:
         print(

@@ -2,257 +2,121 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="528" viewBox="0 0 880 528">
   <title>Pure-Rust Curly-Vector &amp; Contour Architecture (skybornplot._plot_rs)</title>
   <style id="skyborn-theme">
-:root {
-  --svg-bg: #ffffff;
-  --svg-surface: #f8fafc;
-  --svg-card: #ffffff;
-  --svg-ink: #0f172a;
-  --svg-ink-strong: #000000;
-  --svg-muted: #334155;
-  --svg-subtle: #475569;
-  --svg-border: #cbd5e1;
-  --svg-border-subtle: #e2e8f0;
-  --svg-axis: #94a3b8;
-  --svg-slate: #64748b;
-  --svg-primary: #1D4E89;
-  --svg-info: #1F6B8C;
-  --svg-info-bg: #e0f2fe;
-  --svg-success: #117A5C;
-  --svg-success-bg: #ecfdf5;
-  --svg-warn: #B34D00;
-  --svg-warn-bg: #fff7ed;
-  --svg-warn-border: #fed7aa;
-  --svg-on-accent: #ffffff;
-  --svg-grad-rust-0: #1F6B8C;
-  --svg-grad-rust-1: #1D4E89;
-  --svg-grad-legacy-0: #cbd5e1;
-  --svg-grad-legacy-1: #94a3b8;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --svg-bg: #0d1117;
-    --svg-surface: #161b22;
-    --svg-card: #1f2630;
-    --svg-ink: #f0f6fc;
-    --svg-ink-strong: #ffffff;
-    --svg-muted: #d0d7de;
-    --svg-subtle: #9fb0c4;
-    --svg-border: #30363d;
-    --svg-border-subtle: #30363d;
-    --svg-axis: #8b949e;
-    --svg-slate: #8b949e;
-    --svg-primary: #79c0ff;
-    --svg-info: #7dd3fc;
-    --svg-info-bg: #0c2d48;
-    --svg-success: #56d364;
-    --svg-success-bg: #0d2b1d;
-    --svg-warn: #ffa657;
-    --svg-warn-bg: #311b08;
-    --svg-warn-border: #7a3e0d;
-    --svg-on-accent: #0d1117;
-    --svg-grad-rust-0: #7dd3fc;
-    --svg-grad-rust-1: #58a6ff;
-    --svg-grad-legacy-0: #6e7681;
-    --svg-grad-legacy-1: #484f58;
-  }
-}
-@media (prefers-contrast: more) {
-  :root {
-    --svg-bg: #ffffff;
-    --svg-surface: #ffffff;
-    --svg-card: #ffffff;
-    --svg-ink: #000000;
-    --svg-ink-strong: #000000;
-    --svg-muted: #1a1a1a;
-    --svg-subtle: #333333;
-    --svg-border: #000000;
-    --svg-border-subtle: #000000;
-    --svg-axis: #000000;
-    --svg-slate: #1a1a1a;
-    --svg-primary: #003366;
-    --svg-info: #004466;
-    --svg-info-bg: #e6f4fa;
-    --svg-success: #005a3c;
-    --svg-success-bg: #e6f4ef;
-    --svg-warn: #7a3000;
-    --svg-warn-bg: #fff2e6;
-    --svg-warn-border: #7a3000;
-    --svg-on-accent: #ffffff;
-    --svg-grad-rust-0: #004466;
-    --svg-grad-rust-1: #003366;
-    --svg-grad-legacy-0: #595959;
-    --svg-grad-legacy-1: #333333;
-  }
-}
-@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
-  :root {
-    --svg-bg: #000000;
-    --svg-surface: #000000;
-    --svg-card: #0a0a0a;
-    --svg-ink: #ffffff;
-    --svg-ink-strong: #ffffff;
-    --svg-muted: #f0f0f0;
-    --svg-subtle: #d4d4d8;
-    --svg-border: #ffffff;
-    --svg-border-subtle: #ffffff;
-    --svg-axis: #ffffff;
-    --svg-slate: #d4d4d8;
-    --svg-primary: #93c5fd;
-    --svg-info: #7dd3fc;
-    --svg-info-bg: #062136;
-    --svg-success: #6ee7b7;
-    --svg-success-bg: #06281c;
-    --svg-warn: #fdba74;
-    --svg-warn-bg: #2e1500;
-    --svg-warn-border: #fdba74;
-    --svg-on-accent: #000000;
-    --svg-grad-rust-0: #7dd3fc;
-    --svg-grad-rust-1: #93c5fd;
-    --svg-grad-legacy-0: #a1a1aa;
-    --svg-grad-legacy-1: #71717a;
-  }
-}
-.f-bg { fill: var(--svg-bg); }
-.f-surface { fill: var(--svg-surface); }
-.f-card { fill: var(--svg-card); }
-.f-ink { fill: var(--svg-ink); }
-.f-ink-strong { fill: var(--svg-ink-strong); }
-.f-muted { fill: var(--svg-muted); }
-.f-subtle { fill: var(--svg-subtle); }
-.f-primary { fill: var(--svg-primary); }
-.f-info { fill: var(--svg-info); }
-.f-info-bg { fill: var(--svg-info-bg); }
-.f-success { fill: var(--svg-success); }
-.f-success-bg { fill: var(--svg-success-bg); }
-.f-warn { fill: var(--svg-warn); }
-.f-warn-bg { fill: var(--svg-warn-bg); }
-.f-on-accent { fill: var(--svg-on-accent); }
-.k-border { stroke: var(--svg-border); }
-.k-border-subtle { stroke: var(--svg-border-subtle); }
-.k-axis { stroke: var(--svg-axis); }
-.k-slate { stroke: var(--svg-slate); }
-.k-muted { stroke: var(--svg-muted); }
-.k-primary { stroke: var(--svg-primary); }
-.k-info { stroke: var(--svg-info); }
-.k-success { stroke: var(--svg-success); }
-.k-warn { stroke: var(--svg-warn); }
-.k-warn-border { stroke: var(--svg-warn-border); }
-.s-grad-rust-0 { stop-color: var(--svg-grad-rust-0); }
-.s-grad-rust-1 { stop-color: var(--svg-grad-rust-1); }
-.s-grad-legacy-0 { stop-color: var(--svg-grad-legacy-0); }
-.s-grad-legacy-1 { stop-color: var(--svg-grad-legacy-1); }
-  </style>
-  <rect x="0" y="0" width="880" height="528" fill="#ffffff" class="f-bg" />
-  <rect x="16" y="10" width="848" height="48" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" class="f-surface k-border" />
-  <text x="30" y="31" font-family="Arial, Helvetica, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a" class="f-ink">Pure-Rust Curly-Vector &amp; Contour Kernel Architecture</text>
-  <text x="30" y="48" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#475569" class="f-subtle">skybornplot · Zero-copy PyO3 bridge (_plot_rs) + Rayon-parallel display-space kernels (skybornplot-core)</text>
-  <rect x="16" y="68" width="416" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" class="f-surface k-border" />
-  <rect x="16" y="68" width="6" height="86" rx="3" fill="#1D4E89" class="f-primary" />
-  <rect x="32.0" y="78.0" width="124.0" height="20.0" rx="10.0" fill="#e0f2fe" stroke="#1F6B8C" stroke-width="0.9" class="f-info-bg k-info" />
-  <text x="94.0" y="91.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1D4E89" class="f-primary">PYTHON PUBLIC API</text>
-  <text x="166" y="92" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a" class="f-ink">PEP 562 Lazy Exports &amp; plt.quiver Aliases</text>
-  <rect x="32.0" y="106.0" width="98.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" class="f-card k-border" />
-  <text x="81.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89" class="f-primary">curly_vector</text>
-  <rect x="136.0" y="106.0" width="122.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" class="f-card k-border" />
-  <text x="197.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89" class="f-primary">curly_vector_key</text>
-  <rect x="264.0" y="106.0" width="102.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" class="f-card k-border" />
-  <text x="315.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#B34D00" class="f-warn">arrow_contour</text>
-  <rect x="372.0" y="106.0" width="52.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" class="f-card k-border" />
-  <text x="398.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#117A5C" class="f-success">scatter</text>
-  <text x="32" y="143" font-family="Arial, Helvetica, sans-serif" font-size="10.2" fill="#475569" class="f-subtle">Accepts arrays or xarray.Dataset; supports ax=, c=, pivot=, ref_length_px</text>
-  <rect x="448" y="68" width="416" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" class="f-surface k-border" />
-  <rect x="448" y="68" width="6" height="86" rx="3" fill="#1F6B8C" class="f-info" />
-  <rect x="464.0" y="78.0" width="132.0" height="20.0" rx="10.0" fill="#e0f2fe" stroke="#1F6B8C" stroke-width="0.9" class="f-info-bg k-info" />
-  <text x="530.0" y="91.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1D4E89" class="f-primary">PROJECTION &amp; GRID</text>
-  <text x="606" y="92" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a" class="f-ink">Coordinate &amp; Display-Grid Normalization</text>
-  <text x="464" y="116" font-family="Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155" class="f-muted">1. Regular, non-uniform profile, curvilinear, or Cartopy CRS regridding</text>
-  <text x="464" y="136" font-family="Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155" class="f-muted">2. Evaluates axes.transData display grid + pixel length scale (length_scale)</text>
-  <line x1="224.0" y1="154.0" x2="224.0" y2="169.0" stroke="#1D4E89" stroke-width="1.8" class="k-primary" />
-  <polygon points="224.0,174.0 220.0,167.0 228.0,167.0" fill="#1D4E89" class="f-primary" />
-  <line x1="656.0" y1="154.0" x2="656.0" y2="169.0" stroke="#1F6B8C" stroke-width="1.8" class="k-info" />
-  <polygon points="656.0,174.0 652.0,167.0 660.0,167.0" fill="#1F6B8C" class="f-info" />
-  <rect x="16" y="174" width="848" height="48" rx="9" fill="#ecfdf5" stroke="#117A5C" stroke-width="1.1" class="f-success-bg k-success" />
-  <rect x="28.0" y="188.0" width="122.0" height="20.0" rx="10.0" fill="#ffffff" stroke="#117A5C" stroke-width="0.9" class="f-card k-success" />
-  <text x="89.0" y="201.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#117A5C" class="f-success">PyO3 BRIDGE</text>
-  <text x="162" y="196" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a" class="f-ink">skybornplot._plot_rs (rust/skybornplot-py)</text>
-  <text x="162" y="212" font-family="Arial, Helvetica, sans-serif" font-size="10.4" fill="#334155" class="f-muted">Zero-copy F64Buffer / BoolBuffer C-contiguous slices · GIL release (py.detach ≥ 2,048 elems)</text>
-  <rect x="664.0" y="187.0" width="76.0" height="22.0" rx="5" fill="#ffffff" stroke="#117A5C" stroke-width="0.9" class="f-card k-success" />
-  <text x="702.0" y="201.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#1D4E89" class="f-primary">nclcurly</text>
-  <rect x="746.0" y="187.0" width="104.0" height="22.0" rx="5" fill="#ffffff" stroke="#B34D00" stroke-width="0.9" class="f-card k-warn" />
-  <text x="798.0" y="201.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#B34D00" class="f-warn">contour*</text>
-  <line x1="310.0" y1="222.0" x2="310.0" y2="237.0" stroke="#117A5C" stroke-width="1.8" class="k-success" />
-  <polygon points="310.0,242.0 306.0,235.0 314.0,235.0" fill="#117A5C" class="f-success" />
-  <line x1="745.0" y1="222.0" x2="745.0" y2="237.0" stroke="#B34D00" stroke-width="1.8" class="k-warn" />
-  <polygon points="745.0,242.0 741.0,235.0 749.0,235.0" fill="#B34D00" class="f-warn" />
-  <rect x="16" y="242" width="620" height="164" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" class="f-surface k-border" />
-  <text x="30" y="263" font-family="Arial, Helvetica, sans-serif" font-size="12.6" font-weight="700" fill="#0f172a" class="f-ink">Curly-Vector &amp; Stippling Kernels (skybornplot-core::ncl_curly)</text>
-  <text x="624" y="263" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#1D4E89" class="f-primary">Rayon multithreaded</text>
-  <rect x="28.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#1D4E89" stroke-width="1.15" class="f-card k-primary" />
-  <circle cx="43.0" cy="292.0" r="8.5" fill="#1D4E89" class="f-primary" />
-  <text x="43.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff" class="f-on-accent">1</text>
-  <text x="56.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a" class="f-ink">Grid &amp; Jacobian</text>
-  <text x="38.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#1D4E89" class="f-primary">grid.rs</text>
-  <line x1="37.0" y1="318.0" x2="157.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" class="k-border-subtle" />
-  <text x="38.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Display cell validity</text>
-  <text x="38.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Bilinear (u, v) sample</text>
-  <text x="38.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Local display Jacobian</text>
-  <text x="38.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• NaN / boundary mask</text>
-  <line x1="167.5" y1="334.0" x2="172.5" y2="334.0" stroke="#1D4E89" stroke-width="1.8" class="k-primary" />
-  <polygon points="177.5,334.0 170.5,330.0 170.5,338.0" fill="#1D4E89" class="f-primary" />
-  <rect x="179.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#1F6B8C" stroke-width="1.15" class="f-card k-info" />
-  <circle cx="194.0" cy="292.0" r="8.5" fill="#1F6B8C" class="f-info" />
-  <text x="194.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff" class="f-on-accent">2</text>
-  <text x="207.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a" class="f-ink">Spatial Thinning</text>
-  <text x="189.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#1F6B8C" class="f-info">thinning / stipple</text>
-  <line x1="188.0" y1="318.0" x2="308.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" class="k-border-subtle" />
-  <text x="189.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• O(1) viewport buckets</text>
-  <text x="189.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• min_distance spacing</text>
-  <text x="189.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Cell-lattice candidates</text>
-  <text x="189.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• scatter stipple filter</text>
-  <line x1="318.5" y1="334.0" x2="323.5" y2="334.0" stroke="#1F6B8C" stroke-width="1.8" class="k-info" />
-  <polygon points="328.5,334.0 321.5,330.0 321.5,338.0" fill="#1F6B8C" class="f-info" />
-  <rect x="330.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#117A5C" stroke-width="1.15" class="f-card k-success" />
-  <circle cx="345.0" cy="292.0" r="8.5" fill="#117A5C" class="f-success" />
-  <text x="345.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff" class="f-on-accent">3</text>
-  <text x="358.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a" class="f-ink">Parallel Trace</text>
-  <text x="340.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#117A5C" class="f-success">trace.rs</text>
-  <line x1="339.0" y1="318.0" x2="459.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" class="k-border-subtle" />
-  <text x="340.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• trace_ncl_glyphs_batch</text>
-  <text x="340.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Rayon (≥ 8 seeds)</text>
-  <text x="340.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Center / Tail / Head</text>
-  <text x="340.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Clip + 0.78× retry</text>
-  <line x1="469.5" y1="334.0" x2="474.5" y2="334.0" stroke="#117A5C" stroke-width="1.8" class="k-success" />
-  <polygon points="479.5,334.0 472.5,330.0 472.5,338.0" fill="#117A5C" class="f-success" />
-  <rect x="481.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#B34D00" stroke-width="1.15" class="f-card k-warn" />
-  <circle cx="496.0" cy="292.0" r="8.5" fill="#B34D00" class="f-warn" />
-  <text x="496.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff" class="f-on-accent">4</text>
-  <text x="509.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a" class="f-ink">Arrowheads</text>
-  <text x="491.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#B34D00" class="f-warn">arrows.rs</text>
-  <line x1="490.0" y1="318.0" x2="610.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" class="k-border-subtle" />
-  <text x="491.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Tip tangent backoff</text>
-  <text x="491.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Open V-polylines (-&gt;)</text>
-  <text x="491.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Filled triangles (-|&gt;)</text>
-  <text x="491.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155" class="f-muted">• Display-space bake</text>
-  <rect x="648" y="242" width="216" height="164" rx="10" fill="#f8fafc" stroke="#B34D00" stroke-width="1.1" class="f-surface k-warn" />
-  <rect x="660.0" y="253.0" width="122.0" height="20.0" rx="10.0" fill="#fff7ed" stroke="#B34D00" stroke-width="0.9" class="f-warn-bg k-warn" />
-  <text x="721.0" y="266.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#B34D00" class="f-warn">CONTOUR KERNELS</text>
-  <text x="660" y="287" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#B34D00" class="f-warn">contour.rs</text>
-  <text x="660" y="303" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155" class="f-muted">• Swept &amp; standard head segments</text>
-  <text x="660" y="318" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155" class="f-muted">• Cumulative arc-length profile</text>
-  <line x1="660" y1="329" x2="852" y2="329" stroke="#fed7aa" stroke-width="0.9" class="k-warn-border" />
-  <text x="660" y="345" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#B34D00" class="f-warn">contour_arrows.rs</text>
-  <text x="660" y="361" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155" class="f-muted">• PathProfile O(log N) queries</text>
-  <text x="660" y="376" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155" class="f-muted">• Local straightness scoring</text>
-  <text x="660" y="391" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155" class="f-muted">• Label-avoiding end distances</text>
-  <line x1="310.0" y1="406.0" x2="310.0" y2="421.0" stroke="#1D4E89" stroke-width="1.8" class="k-primary" />
-  <polygon points="310.0,426.0 306.0,419.0 314.0,419.0" fill="#1D4E89" class="f-primary" />
-  <line x1="745.0" y1="406.0" x2="745.0" y2="421.0" stroke="#B34D00" stroke-width="1.8" class="k-warn" />
-  <polygon points="745.0,426.0 741.0,419.0 749.0,419.0" fill="#B34D00" class="f-warn" />
-  <rect x="16" y="426" width="848" height="88" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" class="f-surface k-border" />
-  <rect x="16" y="426" width="6" height="88" rx="3" fill="#1D4E89" class="f-primary" />
-  <rect x="32.0" y="437.0" width="132.0" height="20.0" rx="10.0" fill="#e0f2fe" stroke="#1F6B8C" stroke-width="0.9" class="f-info-bg k-info" />
-  <text x="98.0" y="450.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1D4E89" class="f-primary">MATPLOTLIB OUTPUT</text>
-  <text x="174" y="451" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a" class="f-ink">Batched Matplotlib Collections &amp; Annotated Artists (Zero C / Fortran Runtime Deps)</text>
-  <text x="32" y="474" font-family="Arial, Helvetica, sans-serif" font-size="10.6" fill="#334155" class="f-muted">• <tspan font-weight="700" fill="#1D4E89" class="f-primary">CurlyVectorPlotSet</tspan>: LineCollection (shafts + closed-apex open "-&gt;" heads), PolyCollection ("-|&gt;" heads), CurlyVectorKey</text>
-  <text x="32" y="495" font-family="Arial, Helvetica, sans-serif" font-size="10.6" fill="#334155" class="f-muted">• <tspan font-weight="700" fill="#B34D00" class="f-warn">Arrowed Contours &amp; Stipples</tspan>: arrow_contour / arrow_contour_clabel directional heads, display-thinned scatter markers</text>
+@media (prefers-color-scheme:dark){[fill="#f8fafc"]{fill:#161b22}[fill="#0f172a"]{fill:#f0f6fc}[fill="#475569"]{fill:#9fb0c4}[fill="#1D4E89"]{fill:#79c0ff}[fill="#e0f2fe"]{fill:#0c2d48}[fill="#ffffff"]{fill:#1f2630}[fill="#B34D00"]{fill:#ffa657}[fill="#117A5C"]{fill:#56d364}[fill="#1F6B8C"]{fill:#7dd3fc}[fill="#334155"]{fill:#d0d7de}[fill="#ecfdf5"]{fill:#0d2b1d}[fill="#fff7ed"]{fill:#311b08}rect[x="0"][y="0"],text[fill="#ffffff"]{fill:#0d1117}[stroke="#cbd5e1"],[stroke="#e2e8f0"]{stroke:#30363d}[stroke="#1F6B8C"]{stroke:#7dd3fc}[stroke="#1D4E89"]{stroke:#79c0ff}[stroke="#117A5C"]{stroke:#56d364}[stroke="#B34D00"]{stroke:#ffa657}[stroke="#fed7aa"]{stroke:#7a3e0d}}
+@media (prefers-contrast:more){[fill="#f8fafc"]{fill:#fff}[fill="#0f172a"]{fill:#000}[fill="#475569"]{fill:#333}[fill="#1D4E89"]{fill:#003366}[fill="#e0f2fe"]{fill:#e6f4fa}[fill="#B34D00"]{fill:#7a3000}[fill="#117A5C"]{fill:#005a3c}[fill="#1F6B8C"]{fill:#004466}[fill="#334155"]{fill:#1a1a1a}[fill="#ecfdf5"]{fill:#e6f4ef}[fill="#fff7ed"]{fill:#fff2e6}[stroke="#cbd5e1"],[stroke="#e2e8f0"]{stroke:#000}[stroke="#1F6B8C"]{stroke:#004466}[stroke="#1D4E89"]{stroke:#003366}[stroke="#117A5C"]{stroke:#005a3c}[stroke="#B34D00"],[stroke="#fed7aa"]{stroke:#7a3000}}
+@media (prefers-color-scheme:dark) and (prefers-contrast:more){[fill="#f8fafc"],rect[x="0"][y="0"],text[fill="#ffffff"]{fill:#000}[fill="#0f172a"]{fill:#fff}[fill="#475569"]{fill:#d4d4d8}[fill="#1D4E89"]{fill:#93c5fd}[fill="#e0f2fe"]{fill:#062136}[fill="#ffffff"]{fill:#0a0a0a}[fill="#B34D00"]{fill:#fdba74}[fill="#117A5C"]{fill:#6ee7b7}[fill="#1F6B8C"]{fill:#7dd3fc}[fill="#334155"]{fill:#f0f0f0}[fill="#ecfdf5"]{fill:#06281c}[fill="#fff7ed"]{fill:#2e1500}[stroke="#cbd5e1"],[stroke="#e2e8f0"]{stroke:#fff}[stroke="#1F6B8C"]{stroke:#7dd3fc}[stroke="#1D4E89"]{stroke:#93c5fd}[stroke="#117A5C"]{stroke:#6ee7b7}[stroke="#B34D00"],[stroke="#fed7aa"]{stroke:#fdba74}}
+</style>
+  <rect x="0" y="0" width="880" height="528" fill="#ffffff" />
+  <rect x="16" y="10" width="848" height="48" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" />
+  <text x="30" y="31" font-family="Arial, Helvetica, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a">Pure-Rust Curly-Vector &amp; Contour Kernel Architecture</text>
+  <text x="30" y="48" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#475569">skybornplot · Zero-copy PyO3 bridge (_plot_rs) + Rayon-parallel display-space kernels (skybornplot-core)</text>
+  <rect x="16" y="68" width="416" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" />
+  <rect x="16" y="68" width="6" height="86" rx="3" fill="#1D4E89" />
+  <rect x="32.0" y="78.0" width="124.0" height="20.0" rx="10.0" fill="#e0f2fe" stroke="#1F6B8C" stroke-width="0.9" />
+  <text x="94.0" y="91.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1D4E89">PYTHON PUBLIC API</text>
+  <text x="166" y="92" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">PEP 562 Lazy Exports &amp; plt.quiver Aliases</text>
+  <rect x="32.0" y="106.0" width="98.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" />
+  <text x="81.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89">curly_vector</text>
+  <rect x="136.0" y="106.0" width="122.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" />
+  <text x="197.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#1D4E89">curly_vector_key</text>
+  <rect x="264.0" y="106.0" width="102.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" />
+  <text x="315.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#B34D00">arrow_contour</text>
+  <rect x="372.0" y="106.0" width="52.0" height="22.0" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9" />
+  <text x="398.0" y="120.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="10.0" font-weight="700" fill="#117A5C">scatter</text>
+  <text x="32" y="143" font-family="Arial, Helvetica, sans-serif" font-size="10.2" fill="#475569">Accepts arrays or xarray.Dataset; supports ax=, c=, pivot=, ref_length_px</text>
+  <rect x="448" y="68" width="416" height="86" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" />
+  <rect x="448" y="68" width="6" height="86" rx="3" fill="#1F6B8C" />
+  <rect x="464.0" y="78.0" width="132.0" height="20.0" rx="10.0" fill="#e0f2fe" stroke="#1F6B8C" stroke-width="0.9" />
+  <text x="530.0" y="91.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1D4E89">PROJECTION &amp; GRID</text>
+  <text x="606" y="92" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">Coordinate &amp; Display-Grid Normalization</text>
+  <text x="464" y="116" font-family="Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">1. Regular, non-uniform profile, curvilinear, or Cartopy CRS regridding</text>
+  <text x="464" y="136" font-family="Arial, Helvetica, sans-serif" font-size="10.8" fill="#334155">2. Evaluates axes.transData display grid + pixel length scale (length_scale)</text>
+  <line x1="224.0" y1="154.0" x2="224.0" y2="169.0" stroke="#1D4E89" stroke-width="1.8" />
+  <polygon points="224.0,174.0 220.0,167.0 228.0,167.0" fill="#1D4E89" />
+  <line x1="656.0" y1="154.0" x2="656.0" y2="169.0" stroke="#1F6B8C" stroke-width="1.8" />
+  <polygon points="656.0,174.0 652.0,167.0 660.0,167.0" fill="#1F6B8C" />
+  <rect x="16" y="174" width="848" height="48" rx="9" fill="#ecfdf5" stroke="#117A5C" stroke-width="1.1" />
+  <rect x="28.0" y="188.0" width="122.0" height="20.0" rx="10.0" fill="#ffffff" stroke="#117A5C" stroke-width="0.9" />
+  <text x="89.0" y="201.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#117A5C">PyO3 BRIDGE</text>
+  <text x="162" y="196" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">skybornplot._plot_rs (rust/skybornplot-py)</text>
+  <text x="162" y="212" font-family="Arial, Helvetica, sans-serif" font-size="10.4" fill="#334155">Zero-copy F64Buffer / BoolBuffer C-contiguous slices · GIL release (py.detach ≥ 2,048 elems)</text>
+  <rect x="664.0" y="187.0" width="76.0" height="22.0" rx="5" fill="#ffffff" stroke="#117A5C" stroke-width="0.9" />
+  <text x="702.0" y="201.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#1D4E89">nclcurly</text>
+  <rect x="746.0" y="187.0" width="104.0" height="22.0" rx="5" fill="#ffffff" stroke="#B34D00" stroke-width="0.9" />
+  <text x="798.0" y="201.5" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#B34D00">contour*</text>
+  <line x1="310.0" y1="222.0" x2="310.0" y2="237.0" stroke="#117A5C" stroke-width="1.8" />
+  <polygon points="310.0,242.0 306.0,235.0 314.0,235.0" fill="#117A5C" />
+  <line x1="745.0" y1="222.0" x2="745.0" y2="237.0" stroke="#B34D00" stroke-width="1.8" />
+  <polygon points="745.0,242.0 741.0,235.0 749.0,235.0" fill="#B34D00" />
+  <rect x="16" y="242" width="620" height="164" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" />
+  <text x="30" y="263" font-family="Arial, Helvetica, sans-serif" font-size="12.6" font-weight="700" fill="#0f172a">Curly-Vector &amp; Stippling Kernels (skybornplot-core::ncl_curly)</text>
+  <text x="624" y="263" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="10.2" font-weight="700" fill="#1D4E89">Rayon multithreaded</text>
+  <rect x="28.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#1D4E89" stroke-width="1.15" />
+  <circle cx="43.0" cy="292.0" r="8.5" fill="#1D4E89" />
+  <text x="43.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff">1</text>
+  <text x="56.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a">Grid &amp; Jacobian</text>
+  <text x="38.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#1D4E89">grid.rs</text>
+  <line x1="37.0" y1="318.0" x2="157.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" />
+  <text x="38.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Display cell validity</text>
+  <text x="38.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Bilinear (u, v) sample</text>
+  <text x="38.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Local display Jacobian</text>
+  <text x="38.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• NaN / boundary mask</text>
+  <line x1="167.5" y1="334.0" x2="172.5" y2="334.0" stroke="#1D4E89" stroke-width="1.8" />
+  <polygon points="177.5,334.0 170.5,330.0 170.5,338.0" fill="#1D4E89" />
+  <rect x="179.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#1F6B8C" stroke-width="1.15" />
+  <circle cx="194.0" cy="292.0" r="8.5" fill="#1F6B8C" />
+  <text x="194.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff">2</text>
+  <text x="207.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a">Spatial Thinning</text>
+  <text x="189.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#1F6B8C">thinning / stipple</text>
+  <line x1="188.0" y1="318.0" x2="308.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" />
+  <text x="189.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• O(1) viewport buckets</text>
+  <text x="189.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• min_distance spacing</text>
+  <text x="189.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Cell-lattice candidates</text>
+  <text x="189.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• scatter stipple filter</text>
+  <line x1="318.5" y1="334.0" x2="323.5" y2="334.0" stroke="#1F6B8C" stroke-width="1.8" />
+  <polygon points="328.5,334.0 321.5,330.0 321.5,338.0" fill="#1F6B8C" />
+  <rect x="330.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#117A5C" stroke-width="1.15" />
+  <circle cx="345.0" cy="292.0" r="8.5" fill="#117A5C" />
+  <text x="345.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff">3</text>
+  <text x="358.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a">Parallel Trace</text>
+  <text x="340.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#117A5C">trace.rs</text>
+  <line x1="339.0" y1="318.0" x2="459.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" />
+  <text x="340.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• trace_ncl_glyphs_batch</text>
+  <text x="340.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Rayon (≥ 8 seeds)</text>
+  <text x="340.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Center / Tail / Head</text>
+  <text x="340.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Clip + 0.78× retry</text>
+  <line x1="469.5" y1="334.0" x2="474.5" y2="334.0" stroke="#117A5C" stroke-width="1.8" />
+  <polygon points="479.5,334.0 472.5,330.0 472.5,338.0" fill="#117A5C" />
+  <rect x="481.0" y="276.0" width="138.0" height="116.0" rx="8" fill="#ffffff" stroke="#B34D00" stroke-width="1.15" />
+  <circle cx="496.0" cy="292.0" r="8.5" fill="#B34D00" />
+  <text x="496.0" y="295.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#ffffff">4</text>
+  <text x="509.0" y="295.5" font-family="Arial, Helvetica, sans-serif" font-size="10.6" font-weight="700" fill="#0f172a">Arrowheads</text>
+  <text x="491.0" y="312.0" font-family="Menlo, Monaco, Consolas, monospace" font-size="8.8" font-weight="700" fill="#B34D00">arrows.rs</text>
+  <line x1="490.0" y1="318.0" x2="610.0" y2="318.0" stroke="#e2e8f0" stroke-width="0.9" />
+  <text x="491.0" y="333.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Tip tangent backoff</text>
+  <text x="491.0" y="347.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Open V-polylines (-&gt;)</text>
+  <text x="491.0" y="362.0" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Filled triangles (-|&gt;)</text>
+  <text x="491.0" y="376.5" font-family="Arial, Helvetica, sans-serif" font-size="9.2" fill="#334155">• Display-space bake</text>
+  <rect x="648" y="242" width="216" height="164" rx="10" fill="#f8fafc" stroke="#B34D00" stroke-width="1.1" />
+  <rect x="660.0" y="253.0" width="122.0" height="20.0" rx="10.0" fill="#fff7ed" stroke="#B34D00" stroke-width="0.9" />
+  <text x="721.0" y="266.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#B34D00">CONTOUR KERNELS</text>
+  <text x="660" y="287" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#B34D00">contour.rs</text>
+  <text x="660" y="303" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155">• Swept &amp; standard head segments</text>
+  <text x="660" y="318" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155">• Cumulative arc-length profile</text>
+  <line x1="660" y1="329" x2="852" y2="329" stroke="#fed7aa" stroke-width="0.9" />
+  <text x="660" y="345" font-family="Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#B34D00">contour_arrows.rs</text>
+  <text x="660" y="361" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155">• PathProfile O(log N) queries</text>
+  <text x="660" y="376" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155">• Local straightness scoring</text>
+  <text x="660" y="391" font-family="Arial, Helvetica, sans-serif" font-size="9.5" fill="#334155">• Label-avoiding end distances</text>
+  <line x1="310.0" y1="406.0" x2="310.0" y2="421.0" stroke="#1D4E89" stroke-width="1.8" />
+  <polygon points="310.0,426.0 306.0,419.0 314.0,419.0" fill="#1D4E89" />
+  <line x1="745.0" y1="406.0" x2="745.0" y2="421.0" stroke="#B34D00" stroke-width="1.8" />
+  <polygon points="745.0,426.0 741.0,419.0 749.0,419.0" fill="#B34D00" />
+  <rect x="16" y="426" width="848" height="88" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" />
+  <rect x="16" y="426" width="6" height="88" rx="3" fill="#1D4E89" />
+  <rect x="32.0" y="437.0" width="132.0" height="20.0" rx="10.0" fill="#e0f2fe" stroke="#1F6B8C" stroke-width="0.9" />
+  <text x="98.0" y="450.6" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.0" font-weight="700" fill="#1D4E89">MATPLOTLIB OUTPUT</text>
+  <text x="174" y="451" font-family="Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">Batched Matplotlib Collections &amp; Annotated Artists (Zero C / Fortran Runtime Deps)</text>
+  <text x="32" y="474" font-family="Arial, Helvetica, sans-serif" font-size="10.6" fill="#334155">• <tspan font-weight="700" fill="#1D4E89">CurlyVectorPlotSet</tspan>: LineCollection (shafts + closed-apex open "-&gt;" heads), PolyCollection ("-|&gt;" heads), CurlyVectorKey</text>
+  <text x="32" y="495" font-family="Arial, Helvetica, sans-serif" font-size="10.6" fill="#334155">• <tspan font-weight="700" fill="#B34D00">Arrowed Contours &amp; Stipples</tspan>: arrow_contour / arrow_contour_clabel directional heads, display-thinned scatter markers</text>
 </svg>
