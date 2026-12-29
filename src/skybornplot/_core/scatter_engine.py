@@ -584,6 +584,14 @@ def _scatter_impl(
     c, kwargs = _resolve_scatter_aliases(c, kwargs)
 
     if transform is None:
+        _coord_helpers._warn_if_missing_geoaxes_transform(
+            ax,
+            x,
+            y,
+            transform,
+            func_name="scatter",
+            stacklevel=4,
+        )
         transform = ax.transData
     if distance is not None and min_distance is not None:
         raise TypeError("Use only one of 'distance' or 'min_distance'")

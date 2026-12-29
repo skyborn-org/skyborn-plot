@@ -14,7 +14,7 @@ from matplotlib.transforms import Bbox
 from .._artists.dynamic import _DynamicGeometry, _DynamicRefreshHook
 from .._plot_rs.repel import solve_repel_labels as _rs_solve_repel_labels
 from .._shared.axes import _is_cartopy_crs_like
-from .._shared.coords import _filled_float_array
+from .._shared.coords import _filled_float_array, _warn_if_missing_geoaxes_transform
 from .geometry import _display_points_to_data
 from .result import RepelLabelSet
 
@@ -670,6 +670,15 @@ def _repel_labels_impl(
             transform_override=transform,
         )
     else:
+        if transform is None:
+            _warn_if_missing_geoaxes_transform(
+                axes,
+                x,
+                y,
+                transform,
+                func_name="repel_labels",
+                stacklevel=3,
+            )
         specs = _build_text_specs_from_coordinates(
             axes,
             x,

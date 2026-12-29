@@ -828,3 +828,74 @@ class TestScatterWrapper:
                 )
         finally:
             plt.close(fig)
+
+    def test_scatter_geoaxes_missing_transform_warning_guardrail(self):
+        import warnings
+
+        ccrs = pytest.importorskip("cartopy.crs")
+
+        lon = np.linspace(-20.0, 20.0, 6)
+        lat = np.linspace(10.0, 40.0, 5)
+        mask_da = xr.DataArray(
+            np.ones((lat.size, lon.size), dtype=bool),
+            dims=("lat", "lon"),
+            coords={
+                "lon": ("lon", lon, {"units": "degrees_east"}),
+                "lat": ("lat", lat, {"units": "degrees_north"}),
+            },
+        )
+        proj_mask_da = xr.DataArray(
+            np.ones((5, 6), dtype=bool),
+            dims=("y", "x"),
+            coords={
+                "x": (
+                    "x",
+                    np.linspace(-30.0, 30.0, 6),
+                    {"standard_name": "projection_x_coordinate", "units": "m"},
+                ),
+                "y": (
+                    "y",
+                    np.linspace(-20.0, 20.0, 5),
+                    {"standard_name": "projection_y_coordinate", "units": "m"},
+                ),
+            },
+        )
+
+        fig = plt.figure(figsize=(8, 4))
+        ax_proj = fig.add_subplot(1, 2, 1, projection=ccrs.LambertConformal())
+        ax_geo = fig.add_subplot(1, 2, 2, projection=ccrs.PlateCarree())
+        try:
+            with pytest.warns(UserWarning) as rec:
+                public_scatter(ax_proj, np.array([-10.0, 0.0, 10.0]), np.array([20.0, 30.0, 40.0]))
+            msg = str(rec[0].message)
+            assert "scatter()" in msg
+            assert "LambertConformal" in msg
+            assert "transform=ccrs.PlateCarree()" in msg
+            assert "transform=ax.projection" in msg
+
+            with pytest.warns(UserWarning, match=r"scatter\(\).*LambertConformal"):
+                public_scatter(ax_proj, mask_da)
+
+            with warnings.catch_warnings(record=True) as silent_rec:
+                warnings.simplefilter("always", UserWarning)
+                public_scatter(ax_geo, np.array([-10.0, 10.0]), np.array([20.0, 40.0]))
+                public_scatter(
+                    ax_proj,
+                    np.array([-10.0, 10.0]),
+                    np.array([20.0, 40.0]),
+                    transform=ccrs.PlateCarree(),
+                )
+                public_scatter(
+                    ax_proj,
+                    np.array([-10.0, 10.0]),
+                    np.array([20.0, 40.0]),
+                    transform=ax_proj.projection,
+                )
+                public_scatter(ax_proj, np.array([-1.0e6, 1.0e6]), np.array([-5.0e5, 5.0e5]))
+                public_scatter(ax_proj, proj_mask_da)
+                public_scatter(ax_proj, np.array([]), np.array([]))
+                public_scatter(ax_proj, np.array([np.nan, np.nan]), np.array([np.nan, np.nan]))
+            user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
+            assert not user_warns, [str(w.message) for w in user_warns]
+        finally:
+            plt.close(fig)

@@ -549,3 +549,56 @@ def test_top_level_import_stays_lazy_for_repel_labels() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_repel_labels_geoaxes_missing_transform_warning_guardrail() -> None:
+    import warnings
+
+    ccrs = pytest.importorskip("cartopy.crs")
+    xr = pytest.importorskip("xarray")
+
+    lons = np.array([-10.0, 0.0, 10.0])
+    lats = np.array([25.0, 35.0, 45.0])
+    labels = ["A", "B", "C"]
+    lon_da = xr.DataArray(lons, dims=("pt",), attrs={"standard_name": "longitude", "units": "degrees_east"})
+    lat_da = xr.DataArray(lats, dims=("pt",), attrs={"standard_name": "latitude", "units": "degrees_north"})
+
+    fig = plt.figure(figsize=(8, 4), dpi=100)
+    ax_proj = fig.add_subplot(1, 2, 1, projection=ccrs.Robinson())
+    ax_geo = fig.add_subplot(1, 2, 2, projection=ccrs.PlateCarree())
+    try:
+        # 1. Degree-range coordinates on projected GeoAxes without transform -> warns
+        with pytest.warns(UserWarning) as rec:
+            splt.repel_labels(ax_proj, lons, lats, labels, max_iter=50)
+        msg = str(rec[0].message)
+        assert "repel_labels()" in msg
+        assert "Robinson" in msg
+        assert "transform=ccrs.PlateCarree()" in msg
+        assert "transform=ax.projection" in msg
+
+        # 2. CF geographic metadata coordinates without transform -> warns
+        with pytest.warns(UserWarning, match=r"repel_labels\(\).*Robinson"):
+            splt.repel_labels(ax_proj, lon_da, lat_da, labels, max_iter=50)
+
+        # 3. Silent cases: PlateCarree, explicit transform, projected meters, artist mode
+        with warnings.catch_warnings(record=True) as silent_rec:
+            warnings.simplefilter("always", UserWarning)
+            splt.repel_labels(ax_geo, lons, lats, labels, max_iter=50)
+            splt.repel_labels(ax_proj, lons, lats, labels, transform=ccrs.PlateCarree(), max_iter=50)
+            splt.repel_labels(ax_proj, lons, lats, labels, transform=ax_proj.projection, max_iter=50)
+            splt.repel_labels(
+                ax_proj,
+                np.array([-2.0e6, 0.0, 2.0e6]),
+                np.array([-1.0e6, 0.0, 1.0e6]),
+                labels,
+                max_iter=50,
+            )
+            texts = [
+                ax_proj.text(lo, la, lbl, transform=ccrs.PlateCarree())
+                for lo, la, lbl in zip(lons, lats, labels)
+            ]
+            splt.repel_labels(ax_proj, texts, max_iter=50)
+        user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
+        assert not user_warns, [str(w.message) for w in user_warns]
+    finally:
+        plt.close(fig)
