@@ -12,8 +12,8 @@ import pytest
 from matplotlib.transforms import IdentityTransform
 
 from skybornplot import curly_vector
-from skybornplot._core.geometry import _evaluate_ncl_display_curve
 from skybornplot.nclcurly_core import _ncl_curly_core as rs_nclcurly
+from tests._reference_oracles import _evaluate_ncl_display_curve
 
 
 def _curve_from_headings(headings_deg: list[float], step_len: float = 10.0) -> np.ndarray:
