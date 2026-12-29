@@ -62,7 +62,7 @@ ROADMAP_STAGE_FILENAME_RE = re.compile(
     re.IGNORECASE,
 )
 
-CPD_SKIP_DIRS = {"tests", "target", "tools", "extern", "archive", "legacy", "benchmarks"}
+CPD_SKIP_DIRS = {"tests", "target", "tools", "extern", "archive", "benchmarks"}
 PYTHON_TOKEN_RE = re.compile(
     r"#[^\n]*"
     r"|(?:[rRbBfFuU]{0,2}(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'))"

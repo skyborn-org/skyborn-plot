@@ -32,8 +32,6 @@ DOCS_ONLY_GLOBS: tuple[str, ...] = (
     "docs/**",
     "assets/*",
     "assets/**",
-    "legacy/*",
-    "legacy/**",
     "benchmarks/*",
     "benchmarks/**",
     "README.md",
