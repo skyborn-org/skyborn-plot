@@ -293,3 +293,42 @@ def test_fast_verify_ci_plan_writes_github_outputs(
     assert raw["rust_quality"] == "false"
     assert raw["python_test"] == "true"
     assert json.loads(raw["rust_os_matrix"]) == ["ubuntu-24.04"]
+
+
+def test_fast_verify_hygiene_and_rust_quality_match_ci() -> None:
+    hygiene_cmds = [
+        spec.format_display()
+        for spec in fast_verify.build_hygiene_commands(
+            base_ref="",
+            include_actionlint=True,
+            require_actionlint=True,
+        )
+    ]
+    assert any("ruff check --no-cache src tests tools" in cmd for cmd in hygiene_cmds)
+    assert any(
+        "--python-version 3.10" in cmd and cmd.endswith(" tools")
+        for cmd in hygiene_cmds
+    )
+    assert any(
+        "--python-version 3.12" in cmd and cmd.endswith(" tools")
+        for cmd in hygiene_cmds
+    )
+    assert any(cmd == "actionlint" for cmd in hygiene_cmds)
+    assert any(
+        "tools/check_ci_guardrails.py --self-test" in cmd for cmd in hygiene_cmds
+    )
+    assert any(
+        "tools/check_ci_guardrails.py" in cmd and "--cpd --cpd-threshold 1.5" in cmd
+        for cmd in hygiene_cmds
+    )
+
+    rust_cmds = [spec.format_display() for spec in fast_verify.build_rust_quality_commands()]
+    assert any(cmd == "cargo fmt --all -- --check" for cmd in rust_cmds)
+    assert any(
+        "RUSTDOCFLAGS='-D warnings'" in cmd
+        and "cargo doc --workspace --exclude skybornplot-py --all-features --no-deps" in cmd
+        for cmd in rust_cmds
+    )
+    assert any("--all-features --all-targets" in cmd for cmd in rust_cmds)
+    assert any("--no-default-features --lib --bins" in cmd for cmd in rust_cmds)
+
