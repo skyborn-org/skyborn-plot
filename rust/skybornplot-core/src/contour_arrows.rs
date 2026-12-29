@@ -1400,94 +1400,284 @@ struct StitchedSubpathItem {
     orient_mode: i8,
 }
 
-fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f64) {
-    if items.len() < 2 {
-        return;
+#[inline]
+fn spatial_cell_key(x: f64, y: f64, cell_size: f64) -> Option<(i64, i64)> {
+    if !x.is_finite() || !y.is_finite() || !cell_size.is_finite() || cell_size <= 0.0 {
+        return None;
     }
-    let mut open_indices: Vec<usize> = Vec::with_capacity(items.len());
-    let mut merged = true;
-    while merged && items.len() >= 2 {
-        merged = false;
-        open_indices.clear();
-        for (idx, item) in items.iter().enumerate() {
-            if !is_closed_display_path(&item.pts) {
-                open_indices.push(idx);
+    let fx = (x / cell_size).floor();
+    let fy = (y / cell_size).floor();
+    const CELL_COORD_LIMIT: f64 = 4_503_599_627_370_496.0; // 2^52
+    if fx.abs() > CELL_COORD_LIMIT || fy.abs() > CELL_COORD_LIMIT {
+        return None;
+    }
+    Some((fx as i64, fy as i64))
+}
+
+#[inline]
+fn remove_from_spatial_grid(
+    grid: &mut std::collections::HashMap<(i64, i64), Vec<usize>>,
+    cell: (i64, i64),
+    slot: usize,
+) {
+    if let Some(bucket) = grid.get_mut(&cell) {
+        if let Some(pos) = bucket.iter().position(|&id| id == slot) {
+            bucket.swap_remove(pos);
+        }
+        if bucket.is_empty() {
+            grid.remove(&cell);
+        }
+    }
+}
+
+#[inline]
+fn enqueue_grid_neighbors(
+    grid: &std::collections::HashMap<(i64, i64), Vec<usize>>,
+    center: (i64, i64),
+    active: &[bool],
+    is_open: &[bool],
+    in_queue: &mut [bool],
+    queue: &mut std::collections::VecDeque<usize>,
+) {
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            if let Some(bucket) = grid.get(&(center.0 + dx, center.1 + dy)) {
+                for &slot in bucket {
+                    if active[slot] && is_open[slot] && !in_queue[slot] {
+                        in_queue[slot] = true;
+                        queue.push_back(slot);
+                    }
+                }
             }
         }
-        if open_indices.len() < 2 {
-            break;
-        }
+    }
+}
 
-        for (pos_a, &idx_a) in open_indices.iter().enumerate() {
+fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f64) {
+    let n = items.len();
+    if n < 2 {
+        return;
+    }
+    let cell_size = if tol_px > 0.0 && tol_px.is_finite() {
+        tol_px * (1.0 + 1e-9)
+    } else {
+        1.0
+    };
+
+    let mut active = vec![true; n];
+    let mut is_open = vec![false; n];
+    let mut start_cells: Vec<Option<(i64, i64)>> = vec![None; n];
+    let mut end_cells: Vec<Option<(i64, i64)>> = vec![None; n];
+    let mut start_grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
+        std::collections::HashMap::with_capacity(n);
+    let mut end_grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
+        std::collections::HashMap::with_capacity(n);
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(n);
+    let mut in_queue = vec![false; n];
+
+    let mut open_count = 0usize;
+    for (idx, item) in items.iter().enumerate() {
+        if item.pts.len() < 4 || is_closed_display_path(&item.pts) {
+            continue;
+        }
+        let Some(sc) = spatial_cell_key(item.pts[0], item.pts[1], cell_size) else {
+            continue;
+        };
+        let Some(ec) = spatial_cell_key(
+            item.pts[item.pts.len() - 2],
+            item.pts[item.pts.len() - 1],
+            cell_size,
+        ) else {
+            continue;
+        };
+        is_open[idx] = true;
+        start_cells[idx] = Some(sc);
+        end_cells[idx] = Some(ec);
+        start_grid.entry(sc).or_default().push(idx);
+        end_grid.entry(ec).or_default().push(idx);
+        queue.push_back(idx);
+        in_queue[idx] = true;
+        open_count += 1;
+    }
+
+    if open_count < 2 {
+        return;
+    }
+
+    while let Some(idx_a) = queue.pop_front() {
+        in_queue[idx_a] = false;
+        while active[idx_a] && is_open[idx_a] {
+            let Some((cx, cy)) = end_cells[idx_a] else {
+                break;
+            };
             let pts_a = &items[idx_a].pts;
             let end_ax = pts_a[pts_a.len() - 2];
             let end_ay = pts_a[pts_a.len() - 1];
 
-            let mut match_pos_b: Option<usize> = None;
+            let mut match_b: Option<usize> = None;
             let mut start_matches = 0usize;
-            for (pos_b, &idx_b) in open_indices.iter().enumerate() {
-                if pos_b == pos_a {
-                    continue;
-                }
-                let pts_b = &items[idx_b].pts;
-                let dist = hypot2(pts_b[0] - end_ax, pts_b[1] - end_ay);
-                if dist <= tol_px {
-                    start_matches += 1;
-                    match_pos_b = Some(pos_b);
-                    if start_matches > 1 {
-                        break;
+            'start_search: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if let Some(bucket) = start_grid.get(&(cx + dx, cy + dy)) {
+                        for &idx_b in bucket {
+                            if idx_b == idx_a {
+                                continue;
+                            }
+                            let pts_b = &items[idx_b].pts;
+                            let dist = hypot2(pts_b[0] - end_ax, pts_b[1] - end_ay);
+                            if dist <= tol_px {
+                                start_matches += 1;
+                                match_b = Some(idx_b);
+                                if start_matches > 1 {
+                                    break 'start_search;
+                                }
+                            }
+                        }
                     }
                 }
             }
             if start_matches != 1 {
-                continue;
+                break;
             }
-            let Some(matched_pos_b) = match_pos_b else {
-                continue;
+            let Some(idx_b) = match_b else {
+                break;
             };
-            let idx_b = open_indices[matched_pos_b];
 
             let mut end_matches = 0usize;
-            for &idx_other in &open_indices {
-                let pts_o = &items[idx_other].pts;
-                let dist = hypot2(
-                    pts_o[pts_o.len() - 2] - end_ax,
-                    pts_o[pts_o.len() - 1] - end_ay,
-                );
-                if dist <= tol_px {
-                    end_matches += 1;
-                    if end_matches > 1 {
-                        break;
+            'end_search: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if let Some(bucket) = end_grid.get(&(cx + dx, cy + dy)) {
+                        for &idx_other in bucket {
+                            let pts_o = &items[idx_other].pts;
+                            let dist = hypot2(
+                                pts_o[pts_o.len() - 2] - end_ax,
+                                pts_o[pts_o.len() - 1] - end_ay,
+                            );
+                            if dist <= tol_px {
+                                end_matches += 1;
+                                if end_matches > 1 {
+                                    break 'end_search;
+                                }
+                            }
+                        }
                     }
                 }
             }
             if end_matches != 1 {
-                continue;
+                break;
             }
 
             let Some(t_end) = unit_endpoint_tangent(&items[idx_a].pts, true) else {
-                continue;
+                break;
             };
             let Some(t_start) = unit_endpoint_tangent(&items[idx_b].pts, false) else {
-                continue;
+                break;
             };
             if t_end[0] * t_start[0] + t_end[1] * t_start[1] <= 0.5 {
-                continue;
+                break;
             }
 
-            let item_b = items.remove(idx_b);
-            let target_a = if idx_b < idx_a { idx_a - 1 } else { idx_a };
-            if item_b.pts.len() > 2 {
-                items[target_a].pts.extend_from_slice(&item_b.pts[2..]);
+            let old_end_a_cell = (cx, cy);
+            let old_start_b_cell = start_cells[idx_b];
+            let old_end_b_cell = end_cells[idx_b];
+
+            if let Some(sc_b) = old_start_b_cell {
+                remove_from_spatial_grid(&mut start_grid, sc_b, idx_b);
             }
-            items[target_a].raw_closed = items[target_a].raw_closed || item_b.raw_closed;
-            if items[target_a].orient_mode == 0 {
-                items[target_a].orient_mode = item_b.orient_mode;
+            if let Some(ec_b) = old_end_b_cell {
+                remove_from_spatial_grid(&mut end_grid, ec_b, idx_b);
             }
-            merged = true;
-            break;
+            remove_from_spatial_grid(&mut end_grid, old_end_a_cell, idx_a);
+
+            let b_pts = std::mem::take(&mut items[idx_b].pts);
+            let b_raw_closed = items[idx_b].raw_closed;
+            let b_orient = items[idx_b].orient_mode;
+            if b_pts.len() > 2 {
+                items[idx_a].pts.extend_from_slice(&b_pts[2..]);
+            }
+            items[idx_a].raw_closed = items[idx_a].raw_closed || b_raw_closed;
+            if items[idx_a].orient_mode == 0 {
+                items[idx_a].orient_mode = b_orient;
+            }
+            active[idx_b] = false;
+            is_open[idx_b] = false;
+            start_cells[idx_b] = None;
+            end_cells[idx_b] = None;
+
+            if let Some(sc_b) = old_start_b_cell {
+                enqueue_grid_neighbors(
+                    &end_grid,
+                    sc_b,
+                    &active,
+                    &is_open,
+                    &mut in_queue,
+                    &mut queue,
+                );
+            }
+            enqueue_grid_neighbors(
+                &end_grid,
+                old_end_a_cell,
+                &active,
+                &is_open,
+                &mut in_queue,
+                &mut queue,
+            );
+
+            if is_closed_display_path(&items[idx_a].pts) {
+                is_open[idx_a] = false;
+                if let Some(sc_a) = start_cells[idx_a].take() {
+                    remove_from_spatial_grid(&mut start_grid, sc_a, idx_a);
+                    enqueue_grid_neighbors(
+                        &end_grid,
+                        sc_a,
+                        &active,
+                        &is_open,
+                        &mut in_queue,
+                        &mut queue,
+                    );
+                }
+                end_cells[idx_a] = None;
+                if let Some(ec_b) = old_end_b_cell {
+                    enqueue_grid_neighbors(
+                        &end_grid,
+                        ec_b,
+                        &active,
+                        &is_open,
+                        &mut in_queue,
+                        &mut queue,
+                    );
+                }
+                break;
+            }
+
+            let new_end_cell = spatial_cell_key(
+                items[idx_a].pts[items[idx_a].pts.len() - 2],
+                items[idx_a].pts[items[idx_a].pts.len() - 1],
+                cell_size,
+            );
+            end_cells[idx_a] = new_end_cell;
+            if let Some(ec) = new_end_cell {
+                end_grid.entry(ec).or_default().push(idx_a);
+            } else {
+                is_open[idx_a] = false;
+                if let Some(sc_a) = start_cells[idx_a].take() {
+                    remove_from_spatial_grid(&mut start_grid, sc_a, idx_a);
+                }
+                break;
+            }
         }
     }
+
+    let mut write = 0usize;
+    for read in 0..n {
+        if active[read] {
+            if write != read {
+                items.swap(write, read);
+            }
+            write += 1;
+        }
+    }
+    items.truncate(write);
 }
 
 /// Split non-finite display polygons, stitch per-segment contiguous sub-paths, reunite
@@ -2466,5 +2656,192 @@ mod tests {
         assert_eq!(batch.meta_offsets[2] - batch.meta_offsets[1], 0);
         assert_eq!(batch.meta_offsets[3] - batch.meta_offsets[2], 2);
         assert_eq!(batch.total_arrows, 4);
+    }
+
+    fn stitch_group_cyclic_subpaths_bruteforce_oracle(
+        items: &mut Vec<StitchedSubpathItem>,
+        tol_px: f64,
+    ) {
+        if items.len() < 2 {
+            return;
+        }
+        let mut open_indices: Vec<usize> = Vec::with_capacity(items.len());
+        let mut merged = true;
+        while merged && items.len() >= 2 {
+            merged = false;
+            open_indices.clear();
+            for (idx, item) in items.iter().enumerate() {
+                if !is_closed_display_path(&item.pts) {
+                    open_indices.push(idx);
+                }
+            }
+            if open_indices.len() < 2 {
+                break;
+            }
+            for (pos_a, &idx_a) in open_indices.iter().enumerate() {
+                let pts_a = &items[idx_a].pts;
+                let end_ax = pts_a[pts_a.len() - 2];
+                let end_ay = pts_a[pts_a.len() - 1];
+                let mut match_pos_b: Option<usize> = None;
+                let mut start_matches = 0usize;
+                for (pos_b, &idx_b) in open_indices.iter().enumerate() {
+                    if pos_b == pos_a {
+                        continue;
+                    }
+                    let pts_b = &items[idx_b].pts;
+                    if hypot2(pts_b[0] - end_ax, pts_b[1] - end_ay) <= tol_px {
+                        start_matches += 1;
+                        match_pos_b = Some(pos_b);
+                        if start_matches > 1 {
+                            break;
+                        }
+                    }
+                }
+                if start_matches != 1 {
+                    continue;
+                }
+                let Some(matched_pos_b) = match_pos_b else {
+                    continue;
+                };
+                let idx_b = open_indices[matched_pos_b];
+                let mut end_matches = 0usize;
+                for &idx_other in &open_indices {
+                    let pts_o = &items[idx_other].pts;
+                    if hypot2(
+                        pts_o[pts_o.len() - 2] - end_ax,
+                        pts_o[pts_o.len() - 1] - end_ay,
+                    ) <= tol_px
+                    {
+                        end_matches += 1;
+                        if end_matches > 1 {
+                            break;
+                        }
+                    }
+                }
+                if end_matches != 1 {
+                    continue;
+                }
+                let Some(t_end) = unit_endpoint_tangent(&items[idx_a].pts, true) else {
+                    continue;
+                };
+                let Some(t_start) = unit_endpoint_tangent(&items[idx_b].pts, false) else {
+                    continue;
+                };
+                if t_end[0] * t_start[0] + t_end[1] * t_start[1] <= 0.5 {
+                    continue;
+                }
+                let item_b = items.remove(idx_b);
+                let target_a = if idx_b < idx_a { idx_a - 1 } else { idx_a };
+                if item_b.pts.len() > 2 {
+                    items[target_a].pts.extend_from_slice(&item_b.pts[2..]);
+                }
+                items[target_a].raw_closed = items[target_a].raw_closed || item_b.raw_closed;
+                if items[target_a].orient_mode == 0 {
+                    items[target_a].orient_mode = item_b.orient_mode;
+                }
+                merged = true;
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn stitch_group_cyclic_subpaths_matches_bruteforce_on_chains_loops_pinches_and_saddles() {
+        let mut items: Vec<StitchedSubpathItem> = Vec::new();
+
+        // 1. 40 multi-piece open chains (5 pieces each = 200 segments) in interleaved order.
+        for chain in 0..40usize {
+            let y = (chain as f64) * 15.0;
+            for piece in (0..5usize).rev() {
+                let x0 = (piece as f64) * 10.0;
+                let x1 = x0 + 5.0;
+                let x2 = x0 + 10.0 + if piece < 4 { 0.002 } else { 0.0 };
+                items.push(StitchedSubpathItem {
+                    pts: vec![x0, y, x1, y, x2, y],
+                    raw_closed: piece == 2,
+                    orient_mode: if piece == 0 { -1 } else { 0 },
+                });
+            }
+        }
+
+        // 2. 20 closed polygonal loops split into 4 smooth arcs each (80 segments).
+        for loop_idx in 0..20usize {
+            let cx = 200.0 + (loop_idx as f64) * 40.0;
+            let cy = 100.0;
+            let r = 12.0;
+            let n_total = 40usize;
+            for arc in 0..4usize {
+                let start = arc * 10;
+                let end = start + 10;
+                let mut pts = Vec::with_capacity((end - start + 1) * 2);
+                for k in start..=end {
+                    let th = 2.0 * std::f64::consts::PI * ((k % n_total) as f64) / (n_total as f64);
+                    pts.push(cx + r * th.cos());
+                    pts.push(cy + r * th.sin());
+                }
+                items.push(StitchedSubpathItem {
+                    pts,
+                    raw_closed: true,
+                    orient_mode: 1,
+                });
+            }
+        }
+
+        // 3. Pinch point: 3 open segments sharing the same junction (degree > 2 -> must not merge).
+        items.push(StitchedSubpathItem {
+            pts: vec![-50.0, 0.0, -40.0, 0.0],
+            raw_closed: false,
+            orient_mode: 0,
+        });
+        items.push(StitchedSubpathItem {
+            pts: vec![-40.001, 0.0, -30.0, 1.0],
+            raw_closed: false,
+            orient_mode: 0,
+        });
+        items.push(StitchedSubpathItem {
+            pts: vec![-39.999, 0.0, -30.0, -1.0],
+            raw_closed: false,
+            orient_mode: 0,
+        });
+
+        // 4. Saddle crossing: sharp 90-degree turn (dot = 0.0 <= 0.5 -> must not merge).
+        items.push(StitchedSubpathItem {
+            pts: vec![-50.0, 50.0, -40.0, 50.0],
+            raw_closed: false,
+            orient_mode: 0,
+        });
+        items.push(StitchedSubpathItem {
+            pts: vec![-40.0, 50.002, -40.0, 60.0],
+            raw_closed: false,
+            orient_mode: 0,
+        });
+
+        // 5. Already-closed loop that should remain untouched.
+        items.push(StitchedSubpathItem {
+            pts: vec![-100.0, -100.0, -90.0, -100.0, -90.0, -90.0, -100.0, -100.0],
+            raw_closed: true,
+            orient_mode: -1,
+        });
+
+        let mut oracle: Vec<StitchedSubpathItem> = items
+            .iter()
+            .map(|it| StitchedSubpathItem {
+                pts: it.pts.clone(),
+                raw_closed: it.raw_closed,
+                orient_mode: it.orient_mode,
+            })
+            .collect();
+
+        stitch_group_cyclic_subpaths(&mut items, 1e-2);
+        stitch_group_cyclic_subpaths_bruteforce_oracle(&mut oracle, 1e-2);
+
+        assert_eq!(items.len(), oracle.len());
+        // 40 chains + 20 closed loops + 3 pinch + 2 saddle + 1 pre-closed = 66
+        assert_eq!(items.len(), 66);
+        for (got, exp) in items.iter().zip(oracle.iter()) {
+            assert_eq!(got.raw_closed, exp.raw_closed);
+            assert_eq!(got.orient_mode, exp.orient_mode);
+            assert_eq!(got.pts, exp.pts);
+        }
     }
 }
