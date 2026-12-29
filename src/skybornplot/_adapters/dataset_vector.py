@@ -2,24 +2,22 @@
 
 from __future__ import annotations
 
-import sys
 import warnings
 from collections.abc import Hashable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .._shared.coords import _filled_scalar_field_array
+from .._shared.coords import (
+    _filled_scalar_field_array,
+    _is_xarray_dataarray,
+    _resolve_dataarray_2d_coords,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     import xarray as xr  # pragma: no cover
 
 _ISSUED_PLOT_WARNINGS: set[str] = set()
-
-
-def _is_xarray_dataarray(value: Any) -> bool:
-    xr = sys.modules.get("xarray")
-    return xr is not None and isinstance(value, xr.DataArray)
 
 
 def _warn_plot_once(key: str, message: str) -> None:
@@ -78,12 +76,30 @@ def _transpose_2d_dataarray_to_dims(
 
 
 def _extract_curly_vector_dataset_source(
-    ds, x, y, u, v, *, isel=None, return_metadata: bool = False
+    ds,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
+    *,
+    isel=None,
+    return_metadata: bool = False,
 ):
-    x_da = _get_plot_dataarray(ds, x, isel=isel, role="x")
-    y_da = _get_plot_dataarray(ds, y, isel=isel, role="y")
+    if u is None or v is None:
+        raise TypeError("u and v must be provided when plotting from a Dataset")
+    if (x is None) != (y is None):
+        raise ValueError(
+            "Pass both x and y, or omit both to infer coordinates from ds[u]"
+        )
+
     u_da = _get_plot_dataarray(ds, u, isel=isel, role="u")
     v_da = _get_plot_dataarray(ds, v, isel=isel, role="v")
+
+    if x is None and y is None:
+        x_da, y_da, u_da, _, _ = _resolve_dataarray_2d_coords(u_da, role="u")
+    else:
+        x_da = _get_plot_dataarray(ds, x, isel=isel, role="x")
+        y_da = _get_plot_dataarray(ds, y, isel=isel, role="y")
 
     if u_da.ndim != 2 or v_da.ndim != 2:
         raise ValueError("u and v must each resolve to 2D arrays before plotting")

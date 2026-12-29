@@ -829,6 +829,155 @@ class TestColoringStyleAndBounds:
         finally:
             plt.close(fig)
 
+    @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
+    def test_streamline_plot_set_direct_colorbar_and_scalarmappable_forwarding(
+        self, arrowstyle
+    ):
+        """fig.colorbar(st, ax=ax) and ScalarMappable methods work directly on StreamlinePlotSet."""
+        from matplotlib.collections import PolyCollection
+
+        from skybornplot._split_axes import _extract_mappable_target
+
+        x = np.linspace(-4.0, 4.0, 21)
+        y = np.linspace(-4.0, 4.0, 21)
+        xx, yy = np.meshgrid(x, y, indexing="xy")
+        u = -yy + 1.0
+        v = xx + 0.5
+
+        fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            st = streamline(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                color="magnitude",
+                cmap="plasma",
+                vmin=0.0,
+                vmax=6.0,
+                color_along_curve=True,
+                arrowstyle=arrowstyle,
+            )
+
+            assert _extract_mappable_target(st, require_array=True) == (st, st.lines)
+            cb = fig.colorbar(st, ax=ax)
+            assert st.colorbar is cb
+            assert st.lines.colorbar is cb
+            assert st.callbacks is st.lines.callbacks
+            assert st.callbacksSM is st.lines.callbacks
+            assert cb.cmap.name == "plasma"
+            assert st.cmap.name == "plasma"
+            assert st.get_cmap().name == "plasma"
+            assert st.get_clim() == pytest.approx((0.0, 6.0))
+            assert st.norm is st.lines.norm
+            assert st.get_norm() is st.lines.norm
+            arr = st.get_array()
+            assert arr is not None
+            np.testing.assert_array_equal(arr, st.lines.get_array())
+            np.testing.assert_allclose(st.to_rgba(3.0), st.lines.to_rgba(3.0))
+
+            filled_heads = next(
+                (a for a in st.arrows if isinstance(a, PolyCollection)), None
+            )
+            before_head_fc = (
+                np.asarray(filled_heads.get_facecolor()).copy()
+                if filled_heads is not None
+                else None
+            )
+
+            st.set_clim(1.0, 5.0)
+            assert st.get_clim() == pytest.approx((1.0, 5.0))
+            assert st.lines.get_clim() == pytest.approx((1.0, 5.0))
+            assert cb.mappable.get_clim() == pytest.approx((1.0, 5.0))
+            if filled_heads is not None:
+                after_clim_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                assert not np.allclose(before_head_fc, after_clim_fc)
+                expected_clim_fc = st.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=getattr(filled_heads, "_skyborn_head_alpha", None),
+                )
+                np.testing.assert_allclose(after_clim_fc, expected_clim_fc)
+
+            st.set_cmap("viridis")
+            assert st.cmap.name == "viridis"
+            assert st.lines.get_cmap().name == "viridis"
+            if filled_heads is not None:
+                after_cmap_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                expected_cmap_fc = st.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=getattr(filled_heads, "_skyborn_head_alpha", None),
+                )
+                np.testing.assert_allclose(after_cmap_fc, expected_cmap_fc)
+
+            new_norm = mcolors.Normalize(vmin=0.5, vmax=4.5)
+            st.set_norm(new_norm)
+            assert st.norm is new_norm
+            assert st.lines.norm is new_norm
+            assert st.get_clim() == pytest.approx((0.5, 4.5))
+            if filled_heads is not None:
+                after_norm_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                expected_norm_fc = st.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=getattr(filled_heads, "_skyborn_head_alpha", None),
+                )
+                np.testing.assert_allclose(after_norm_fc, expected_norm_fc)
+        finally:
+            plt.close(fig)
+
+    def test_streamline_uniform_color_colorbar_and_none_lines_fallback(self):
+        """Uniform-color StreamlinePlotSet has no array; lines=None falls back safely."""
+        from skybornplot._core.result import StreamlinePlotSet
+        from skybornplot._split_axes import _extract_mappable_target
+
+        x = np.linspace(0.0, 6.0, 9)
+        y = np.linspace(0.0, 6.0, 9)
+        u = np.ones((9, 9), dtype=float) * 2.0
+        v = np.ones((9, 9), dtype=float) * 0.5
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 4), dpi=100)
+        try:
+            st1 = streamline(ax1, x, y, u, v, color="steelblue", arrowstyle="-|>")
+            st2 = streamline(ax2, x, y, u, v, color="steelblue", arrowstyle="-|>")
+            assert st1.get_array() is None
+            assert _extract_mappable_target(st1, require_array=True) is None
+            try:
+                cb_lines = fig.colorbar(st1.lines, ax=ax1)
+            except TypeError as exc:
+                with pytest.raises(TypeError, match="set_array"):
+                    fig.colorbar(st2, ax=ax2)
+                assert "set_array" in str(exc)
+            else:
+                cb_result = fig.colorbar(st2, ax=ax2)
+                assert cb_result.cmap.name == cb_lines.cmap.name
+                assert cb_result.mappable.get_clim() == cb_lines.mappable.get_clim()
+        finally:
+            plt.close(fig)
+
+        fallback_norm = mcolors.Normalize(vmin=0.0, vmax=10.0)
+        none_st = StreamlinePlotSet(
+            lines=None,
+            arrows=(),
+            resolution=0.0,
+            magnitude=np.ones((2, 2)),
+            zorder=1,
+            transform=None,
+            axes=None,
+            linewidth=1.0,
+            color="steelblue",
+            cmap="magma",
+            norm=fallback_norm,
+            arrowsize=1.0,
+            arrowstyle="-|>",
+            start_points=None,
+            integration_direction="both",
+        )
+        assert none_st.cmap == "magma"
+        assert none_st.get_cmap() == "magma"
+        assert none_st.norm is fallback_norm
+        assert none_st.get_norm() is fallback_norm
+        assert none_st.colorbar is None
+
     def test_matplotlib_aliases_and_conflicting_kwargs_validation(self):
         x = np.linspace(0.0, 6.0, 9)
         y = np.linspace(0.0, 6.0, 9)

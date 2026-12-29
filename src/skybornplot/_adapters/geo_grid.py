@@ -11,7 +11,9 @@ import numpy as np
 from .._shared.coords import (
     _filled_float_array,
     _maybe_squeezed_dataarray,
+    _resolve_da_axis_kind,
 )
+from .._shared.optional import GEO_INSTALL_COMMAND, import_optional_dependency
 from .._shared.style import _is_bool_like
 
 _WGS84_A = 6378137.0
@@ -214,7 +216,11 @@ def _compute_lonlat_grid_cartopy(
     target_crs: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute `(height, width)` target-CRS pixel centers using Cartopy fallback."""
-    import cartopy.crs as ccrs
+    ccrs = import_optional_dependency(
+        "cartopy.crs",
+        feature="Cartopy coordinate grid projection support",
+        install_command=GEO_INSTALL_COMMAND,
+    )
 
     dst_crs = ccrs.PlateCarree() if target_crs is None else target_crs
     x0, y0, x1, y1 = extent
@@ -238,32 +244,6 @@ def _compute_lonlat_grid_cartopy(
         lon_grid[invalid] = np.nan
         lat_grid[invalid] = np.nan
     return lon_grid, lat_grid
-
-
-def _resolve_da_axis_kind(da: Any, dim_name: Any) -> str | None:
-    text = str(dim_name).strip().lower()
-    if text in {"lon", "longitude", "lons", "longitudes", "x", "glon"} or text.startswith(("lon", "glon")):
-        return "lon"
-    if text in {"lat", "latitude", "lats", "latitudes", "y", "glat"} or text.startswith(("lat", "glat")):
-        return "lat"
-    if dim_name in da.coords:
-        attrs = getattr(da.coords[dim_name], "attrs", {})
-        axis = str(attrs.get("axis", "")).strip().upper()
-        if axis == "X":
-            return "lon"
-        if axis == "Y":
-            return "lat"
-        std = str(attrs.get("standard_name", "")).strip().lower()
-        if std == "longitude":
-            return "lon"
-        if std == "latitude":
-            return "lat"
-        units = str(attrs.get("units", "")).strip().lower()
-        if "degrees_east" in units:
-            return "lon"
-        if "degrees_north" in units:
-            return "lat"
-    return None
 
 
 def _coerce_rectilinear_inputs(

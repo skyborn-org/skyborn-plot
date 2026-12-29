@@ -274,6 +274,21 @@ Or install the full Skyborn suite:
 pip install skyborn
 ```
 
+### Verifying Release Artifacts
+
+Official release wheels and `SHA256SUMS.txt` published by [`.github/workflows/build-wheels.yml`](.github/workflows/build-wheels.yml) include SLSA build provenance attestations. You can verify any downloaded wheel or checksum file using the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify <wheel-file>.whl --repo skyborn-org/skyborn-plot
+gh attestation verify SHA256SUMS.txt --repo skyborn-org/skyborn-plot
+```
+
+To also verify local checksums against the attested `SHA256SUMS.txt`:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
 ---
 
 ## Skyborn Ecosystem
