@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import types
+import warnings
 from dataclasses import dataclass
 from numbers import Integral
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 import contourpy
 import matplotlib as mpl
@@ -29,6 +30,10 @@ from ._core.contour_arrows import (
     _validate_positive_int,
 )
 from ._shared.axes import _looks_like_axes
+
+if TYPE_CHECKING:  # pragma: no cover
+    from matplotlib.axes import Axes  # pragma: no cover
+    from matplotlib.text import Text  # pragma: no cover
 
 __all__ = ["arrow_contour", "arrow_contour_clabel", "shadow_contourf"]
 
@@ -832,7 +837,72 @@ def _infer_contour_grid_orientation_sign(
     return 0.0
 
 
-def arrow_contour(*args: Any, **kwargs: Any):
+@overload
+def arrow_contour(
+    ax: Axes,
+    *args: Any,
+    arrows: bool = True,
+    arrow_count: int = 1,
+    arrow_size: float = 0.45,
+    arrow_length_fraction: float = 0.035,
+    arrow_length_points: float | None = None,
+    arrow_max_length: float = 10.0,
+    positive_direction: Literal["clockwise", "counterclockwise"] = "clockwise",
+    arrow_color: Any = None,
+    arrow_linewidth: float | None = None,
+    arrow_zorder: float | None = None,
+    arrowstyle: Literal["swept", "line", "filled"] | None = None,
+    arrow_style: Literal["swept", "line", "filled"] | None = None,
+    arrow_angle: float = 22.5,
+    arrow_min_spacing: float | None = None,
+    arrow_min_path_length: float | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
+@overload
+def arrow_contour(
+    *args: Any,
+    ax: Axes | None = None,
+    arrows: bool = True,
+    arrow_count: int = 1,
+    arrow_size: float = 0.45,
+    arrow_length_fraction: float = 0.035,
+    arrow_length_points: float | None = None,
+    arrow_max_length: float = 10.0,
+    positive_direction: Literal["clockwise", "counterclockwise"] = "clockwise",
+    arrow_color: Any = None,
+    arrow_linewidth: float | None = None,
+    arrow_zorder: float | None = None,
+    arrowstyle: Literal["swept", "line", "filled"] | None = None,
+    arrow_style: Literal["swept", "line", "filled"] | None = None,
+    arrow_angle: float = 22.5,
+    arrow_min_spacing: float | None = None,
+    arrow_min_path_length: float | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
+def arrow_contour(
+    *args: Any,
+    ax: Axes | None = None,
+    arrows: bool = True,
+    arrow_count: int = 1,
+    arrow_size: float = 0.45,
+    arrow_length_fraction: float = 0.035,
+    arrow_length_points: float | None = None,
+    arrow_max_length: float = 10.0,
+    positive_direction: Literal["clockwise", "counterclockwise"] = "clockwise",
+    arrow_color: Any = None,
+    arrow_linewidth: float | None = None,
+    arrow_zorder: float | None = None,
+    arrowstyle: Literal["swept", "line", "filled"] | None = None,
+    arrow_style: Literal["swept", "line", "filled"] | None = None,
+    arrow_angle: float = 22.5,
+    arrow_min_spacing: float | None = None,
+    arrow_min_path_length: float | None = None,
+    **kwargs: Any,
+) -> QuadContourSet:
     """Draw contour lines with directional arrowheads along each line.
 
     Ordinary positional and keyword arguments are forwarded to ``Axes.contour``.
@@ -876,7 +946,7 @@ def arrow_contour(*args: Any, **kwargs: Any):
         Arrow line width. Defaults to the matching contour line width.
     arrow_zorder : float, optional
         Arrow z-order. Defaults to slightly above the contour line.
-    arrow_style : {"swept", "line", "filled"}, default: "swept"
+    arrowstyle : {"swept", "line", "filled"}, default: "swept"
         Arrow rendering style.
         "swept" uses NCL/NCAR Graphics-style swept-back barbs (see
         ``drwvec.f`` in NCAR Graphics, default style): both barbs originate
@@ -886,9 +956,11 @@ def arrow_contour(*args: Any, **kwargs: Any):
         with both barbs fanning out perpendicular to the shaft from its
         base.
         "filled" uses solid triangular arrowheads.
+    arrow_style : {"swept", "line", "filled"}, optional
+        Deprecated alias for ``arrowstyle``. Emits a ``DeprecationWarning``.
     arrow_angle : float, default: 22.5
         Sweep-back angle in degrees for each barb, measured from the
-        reversed shaft direction. Only used when ``arrow_style="swept"``.
+        reversed shaft direction. Only used when ``arrowstyle="swept"``.
         NCAR Graphics uses 22.5 degrees by default.
     arrow_min_spacing : float, optional
         Minimum spacing in display pixels between arrows, both within the same
@@ -910,36 +982,41 @@ def arrow_contour(*args: Any, **kwargs: Any):
         The contour set returned by ``Axes.contour``. Added arrow artists are
         available as ``result._skyborn_arrow_contour_artists``.
     """
-    ax = kwargs.pop("ax", None)
-    arrows_enabled = bool(kwargs.pop("arrows", True))
-    arrow_count = _validate_positive_int(kwargs.pop("arrow_count", 1), "arrow_count")
-    arrow_size = _validate_positive_float(kwargs.pop("arrow_size", 0.45), "arrow_size")
+    arrows_enabled = bool(arrows)
+    arrow_count = _validate_positive_int(arrow_count, "arrow_count")
+    arrow_size = _validate_positive_float(arrow_size, "arrow_size")
     arrow_length_fraction = _validate_positive_float(
-        kwargs.pop("arrow_length_fraction", 0.035),
+        arrow_length_fraction,
         "arrow_length_fraction",
     )
-    arrow_length_points = kwargs.pop("arrow_length_points", None)
     if arrow_length_points is not None:
         arrow_length_points = _validate_positive_float(arrow_length_points, "arrow_length_points")
     arrow_max_length = _validate_positive_float(
-        kwargs.pop("arrow_max_length", 10.0),
+        arrow_max_length,
         "arrow_max_length",
     )
-    positive_direction = _validate_contour_direction(
-        kwargs.pop("positive_direction", "clockwise"),
+    resolved_direction = _validate_contour_direction(
+        positive_direction,
         "positive_direction",
     )
-    arrow_color = kwargs.pop("arrow_color", None)
-    arrow_linewidth = kwargs.pop("arrow_linewidth", None)
-    arrow_zorder = kwargs.pop("arrow_zorder", None)
-    arrow_style = kwargs.pop("arrow_style", "swept")
-    if arrow_style not in {"filled", "line", "swept"}:
-        raise ValueError("arrow_style must be 'line', 'swept', or 'filled'")
-    arrow_angle = _validate_positive_float(kwargs.pop("arrow_angle", 22.5), "arrow_angle")
-    arrow_min_spacing = kwargs.pop("arrow_min_spacing", None)
+    if arrowstyle is not None and arrow_style is not None:
+        raise TypeError("arrow_contour() received both arrowstyle and arrow_style")
+    if arrow_style is not None:
+        warnings.warn(
+            "arrow_style is deprecated, use arrowstyle instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        style_param_name = "arrow_style"
+        resolved_arrow_style: Any = arrow_style
+    else:
+        style_param_name = "arrowstyle"
+        resolved_arrow_style = "swept" if arrowstyle is None else arrowstyle
+    if resolved_arrow_style not in {"filled", "line", "swept"}:
+        raise ValueError(f"{style_param_name} must be 'line', 'swept', or 'filled'")
+    arrow_angle = _validate_positive_float(arrow_angle, "arrow_angle")
     if arrow_min_spacing is not None:
         arrow_min_spacing = _validate_positive_float(arrow_min_spacing, "arrow_min_spacing")
-    arrow_min_path_length = kwargs.pop("arrow_min_path_length", None)
     if arrow_min_path_length is not None:
         arrow_min_path_length = _validate_non_negative_float(arrow_min_path_length, "arrow_min_path_length")
 
@@ -964,11 +1041,11 @@ def arrow_contour(*args: Any, **kwargs: Any):
             arrow_length_fraction=arrow_length_fraction,
             arrow_length_points=arrow_length_points,
             arrow_max_length=arrow_max_length,
-            positive_direction=positive_direction,
+            positive_direction=resolved_direction,
             arrow_color=arrow_color,
             arrow_linewidth=arrow_linewidth,
             zorder=arrow_zorder,
-            arrow_style=arrow_style,
+            arrow_style=resolved_arrow_style,
             arrow_angle=arrow_angle,
             arrow_min_spacing=arrow_min_spacing,
             arrow_min_path_length=arrow_min_path_length,
@@ -977,12 +1054,60 @@ def arrow_contour(*args: Any, **kwargs: Any):
         _install_arrow_remove_hook(contour_set, arrow_artists)
         _hide_contour_artists(contour_set)
 
-    contour_set._skyborn_arrow_contour_artists = arrow_artists
-    contour_set._skyborn_contour_arrows = arrow_artists
+    setattr(contour_set, "_skyborn_arrow_contour_artists", arrow_artists)
+    setattr(contour_set, "_skyborn_contour_arrows", arrow_artists)
     return contour_set
 
 
-def arrow_contour_clabel(contour_set: Any, *args: Any, **kwargs: Any):
+@overload
+def arrow_contour_clabel(
+    contour_set: QuadContourSet,
+    *,
+    fontsize: str | float | None = None,
+    inline: bool = True,
+    inline_spacing: float = 5,
+    fmt: Any = None,
+    colors: Any = None,
+    use_clabeltext: bool = False,
+    manual: Any = None,
+    rightside_up: bool = True,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> list[Text]: ...
+
+
+@overload
+def arrow_contour_clabel(
+    contour_set: QuadContourSet,
+    levels: Any,
+    *,
+    fontsize: str | float | None = None,
+    inline: bool = True,
+    inline_spacing: float = 5,
+    fmt: Any = None,
+    colors: Any = None,
+    use_clabeltext: bool = False,
+    manual: Any = None,
+    rightside_up: bool = True,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> list[Text]: ...
+
+
+def arrow_contour_clabel(
+    contour_set: QuadContourSet,
+    *args: Any,
+    fontsize: str | float | None = None,
+    inline: bool = True,
+    inline_spacing: float = 5,
+    fmt: Any = None,
+    colors: Any = None,
+    use_clabeltext: bool = False,
+    manual: Any = None,
+    rightside_up: bool = True,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> list[Text]:
     """Label ``arrow_contour`` lines, placing labels clear of the arrowheads.
 
     This is a thin wrapper around ``Axes.clabel``. For each contour line
@@ -1005,14 +1130,73 @@ def arrow_contour_clabel(contour_set: Any, *args: Any, **kwargs: Any):
     list of matplotlib.text.Text
         The label text artists returned by ``Axes.clabel``.
     """
-    if "manual" not in kwargs:
+    clabel_kwargs: dict[str, Any] = dict(kwargs)
+    clabel_kwargs["inline"] = inline
+    clabel_kwargs["inline_spacing"] = inline_spacing
+    clabel_kwargs["use_clabeltext"] = use_clabeltext
+    clabel_kwargs["rightside_up"] = rightside_up
+    if fontsize is not None:
+        clabel_kwargs["fontsize"] = fontsize
+    if fmt is not None:
+        clabel_kwargs["fmt"] = fmt
+    if colors is not None:
+        clabel_kwargs["colors"] = colors
+    if zorder is not None:
+        clabel_kwargs["zorder"] = zorder
+    if manual is not None:
+        clabel_kwargs["manual"] = manual
+    else:
         label_positions = _arrow_contour_label_positions(contour_set)
         if label_positions:
-            kwargs["manual"] = label_positions
-    return contour_set.axes.clabel(contour_set, *args, **kwargs)
+            clabel_kwargs["manual"] = label_positions
+    return contour_set.axes.clabel(contour_set, *args, **clabel_kwargs)
 
 
-def shadow_contourf(*args: Any, **kwargs: Any):
+@overload
+def shadow_contourf(
+    ax: Axes,
+    *args: Any,
+    shadow: bool = True,
+    shadow_offset: tuple[float, float] = (2.0, -2.0),
+    shadow_alpha: float = 0.35,
+    shadow_color: Any = "black",
+    shadow_blur: float = 1.2,
+    shadow_boundary_margin: float = 0.1,
+    shadow_backend: Literal["standard", "fast", "auto"] | None = None,
+    shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
+@overload
+def shadow_contourf(
+    *args: Any,
+    ax: Axes | None = None,
+    shadow: bool = True,
+    shadow_offset: tuple[float, float] = (2.0, -2.0),
+    shadow_alpha: float = 0.35,
+    shadow_color: Any = "black",
+    shadow_blur: float = 1.2,
+    shadow_boundary_margin: float = 0.1,
+    shadow_backend: Literal["standard", "fast", "auto"] | None = None,
+    shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
+def shadow_contourf(
+    *args: Any,
+    ax: Axes | None = None,
+    shadow: bool = True,
+    shadow_offset: tuple[float, float] = (2.0, -2.0),
+    shadow_alpha: float = 0.35,
+    shadow_color: Any = "black",
+    shadow_blur: float = 1.2,
+    shadow_boundary_margin: float = 0.1,
+    shadow_backend: Literal["standard", "fast", "auto"] | None = None,
+    shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    **kwargs: Any,
+) -> QuadContourSet:
     """Draw a filled contour plot with an efficient drop-shadow effect.
 
     The positional and ordinary keyword arguments are forwarded to
@@ -1045,34 +1229,34 @@ def shadow_contourf(*args: Any, **kwargs: Any):
         supported filled-contour geometry before building the visible layers.
         ``"auto"`` uses the fast path when supported and otherwise falls back to
         the standard path.
+    shadow_engine : {"standard", "fast", "auto"}, optional
+        Deprecated alias for ``shadow_backend``. Emits a ``DeprecationWarning``.
 
     Returns
     -------
     matplotlib.contour.QuadContourSet
         The main filled contour set.
     """
-    ax = kwargs.pop("ax", None)
-    shadow = bool(kwargs.pop("shadow", True))
-    shadow_offset = _validate_shadow_offset(kwargs.pop("shadow_offset", (2.0, -2.0)))
-    shadow_alpha = float(kwargs.pop("shadow_alpha", 0.35))
-    shadow_color = kwargs.pop("shadow_color", "black")
-    shadow_blur = float(kwargs.pop("shadow_blur", 1.2))
-    shadow_boundary_margin = float(kwargs.pop("shadow_boundary_margin", 0.1))
-    if "shadow_backend" in kwargs and "shadow_engine" in kwargs:
+    shadow_enabled = bool(shadow)
+    resolved_shadow_offset = _validate_shadow_offset(shadow_offset)
+    resolved_shadow_alpha = float(shadow_alpha)
+    resolved_shadow_blur = float(shadow_blur)
+    resolved_shadow_boundary_margin = float(shadow_boundary_margin)
+    if shadow_backend is not None and shadow_engine is not None:
         raise TypeError("shadow_contourf() received both shadow_backend and shadow_engine")
-    if "shadow_engine" in kwargs:
-        import warnings
-
+    if shadow_engine is not None:
         warnings.warn(
             "shadow_engine is deprecated, use shadow_backend instead",
             DeprecationWarning,
             stacklevel=2,
         )
         shadow_backend_name = "shadow_engine"
+        raw_shadow_backend: Any = shadow_engine
     else:
         shadow_backend_name = "shadow_backend"
-    shadow_backend = _normalize_shadow_backend(
-        kwargs.pop(shadow_backend_name, "standard"),
+        raw_shadow_backend = "standard" if shadow_backend is None else shadow_backend
+    resolved_shadow_backend = _normalize_shadow_backend(
+        raw_shadow_backend,
         shadow_backend_name,
     )
 
@@ -1087,22 +1271,22 @@ def shadow_contourf(*args: Any, **kwargs: Any):
 
     contour_kwargs = dict(kwargs)
     contour_set = None
-    if shadow_backend in {"fast", "auto"}:
+    if resolved_shadow_backend in {"fast", "auto"}:
         contour_set = _contourpy_contourf(ax, remaining_args, contour_kwargs)
 
     if contour_set is None:
         contour_set = ax.contourf(*remaining_args, **contour_kwargs)
 
     shadow_artists: list[Any] = []
-    if shadow:
+    if shadow_enabled:
         shadow_artists = _add_layered_shadow_artists(
             contour_set,
             ax,
-            shadow_offset,
+            resolved_shadow_offset,
             shadow_color,
-            shadow_alpha,
-            shadow_blur,
-            shadow_boundary_margin,
+            resolved_shadow_alpha,
+            resolved_shadow_blur,
+            resolved_shadow_boundary_margin,
         )
         _install_layered_remove_hook(contour_set, shadow_artists)
 

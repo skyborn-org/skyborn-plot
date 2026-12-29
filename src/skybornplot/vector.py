@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -48,6 +48,72 @@ from ._shared.style import (
 if TYPE_CHECKING:  # pragma: no cover
     import xarray as xr  # pragma: no cover
     from matplotlib.axes import Axes  # pragma: no cover
+    from typing_extensions import Unpack  # pragma: no cover
+
+    class _CurlyVectorOptions(TypedDict, total=False):
+        density: Any
+        linewidth: Any
+        linewidths: Any
+        color: Any
+        c: Any
+        cmap: Any
+        norm: Any
+        vmin: float | None
+        vmax: float | None
+        alpha: float | None
+        facecolor: Any
+        facecolors: Any
+        edgecolor: Any
+        edgecolors: Any
+        rasterized: bool | None
+        arrowsize: float
+        arrowstyle: str
+        transform: Any
+        zorder: float | None
+        start_points: Any
+        integration_direction: str
+        grains: Any
+        broken_streamlines: bool
+        anchor: str | None
+        pivot: str | None
+        ref_magnitude: float | None
+        ref_length: float | None
+        ref_length_px: float | None
+        min_frac_length: float
+        min_distance: float | None
+        avoid_overlap: bool
+        min_path_distance: float | None
+        allow_non_uniform_grid: bool
+        ncl_preset: str | None
+        min_magnitude: float | None
+        max_magnitude: float | None
+        cyclic: bool
+        polar: bool
+        zero_field_label: str | bool | None
+        regrid_shape: Any
+        curvilinear_regrid_shape: Any
+        target_extent: Any
+        color_along_curve: bool
+
+    class _CurlyVectorKeyOptions(TypedDict, total=False):
+        label: str | None
+        description: str | None
+        width: float
+        height: float
+        loc: Literal["lower left", "lower right", "upper left", "upper right"]
+        x: float | None
+        y: float | None
+        labelpos: Literal["N", "S", "E", "W"]
+        max_arrow_length: float
+        arrow_props: dict[str, Any] | None
+        patch_props: dict[str, Any] | None
+        text_props: dict[str, Any] | None
+        padding: float
+        margin: float
+        reference_speed: float
+        center_label: bool | None
+        frameon: bool
+        show_description: bool
 
 
 __all__ = [
@@ -1146,7 +1212,178 @@ def _curly_vector_from_arrays(
     )
 
 
-def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
+_CURLY_VECTOR_OMIT_WHEN_NONE = (
+    "ds",
+    "x",
+    "y",
+    "u",
+    "v",
+    "ax",
+    "isel",
+    "color",
+    "c",
+    "linewidth",
+    "linewidths",
+    "facecolor",
+    "facecolors",
+    "edgecolor",
+    "edgecolors",
+    "norm",
+    "vmin",
+    "vmax",
+)
+
+
+@overload
+def curly_vector(
+    ax: Axes,
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    /,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+@overload
+def curly_vector(
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    /,
+    *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+@overload
+def curly_vector(
+    ax: Axes,
+    u: xr.DataArray,
+    v: xr.DataArray,
+    /,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+@overload
+def curly_vector(
+    u: xr.DataArray,
+    v: xr.DataArray,
+    /,
+    *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+@overload
+def curly_vector(
+    ds: xr.Dataset,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
+    /,
+    *,
+    ax: Axes | None = None,
+    isel: Any = None,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+@overload
+def curly_vector(
+    *,
+    ds: xr.Dataset,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
+    ax: Axes | None = None,
+    isel: Any = None,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+@overload
+def curly_vector(
+    *,
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+@overload
+def curly_vector(
+    *,
+    u: xr.DataArray,
+    v: xr.DataArray,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_CurlyVectorOptions],
+) -> CurlyVectorPlotSet: ...
+
+
+def curly_vector(
+    *args: Any,
+    ds: xr.Dataset | None = None,
+    x: Any = None,
+    y: Any = None,
+    u: Any = None,
+    v: Any = None,
+    ax: Axes | None = None,
+    density: Any = 1,
+    linewidth: Any = None,
+    linewidths: Any = None,
+    color: Any = None,
+    c: Any = None,
+    cmap: Any = None,
+    norm: Any = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    alpha: float | None = None,
+    facecolor: Any = None,
+    facecolors: Any = None,
+    edgecolor: Any = None,
+    edgecolors: Any = None,
+    rasterized: bool | None = None,
+    arrowsize: float = 1,
+    arrowstyle: str = "->",
+    transform: Any = None,
+    zorder: float | None = None,
+    start_points: Any = None,
+    integration_direction: str = "both",
+    grains: Any = 15,
+    broken_streamlines: bool = True,
+    anchor: str | None = None,
+    pivot: str | None = None,
+    ref_magnitude: float | None = None,
+    ref_length: float | None = None,
+    ref_length_px: float | None = None,
+    min_frac_length: float = 0.0,
+    min_distance: float | None = None,
+    avoid_overlap: bool = False,
+    min_path_distance: float | None = None,
+    allow_non_uniform_grid: bool = False,
+    ncl_preset: str | None = None,
+    min_magnitude: float | None = None,
+    max_magnitude: float | None = None,
+    cyclic: bool = False,
+    polar: bool = False,
+    zero_field_label: str | bool | None = None,
+    regrid_shape: Any = None,
+    curvilinear_regrid_shape: Any = None,
+    target_extent: Any = None,
+    isel: Any = None,
+    color_along_curve: bool = False,
+) -> CurlyVectorPlotSet:
     """Plot NCL-like curly vectors from arrays or an xarray dataset.
 
     Parameters
@@ -1326,18 +1563,79 @@ def curly_vector(*args: Any, **kwargs: Any) -> CurlyVectorPlotSet:
     - ``curly_vector(ds, u="u", v="v", ax=ax, ...)``
     - ``curly_vector(ds, x="lon", y="lat", u="u", v="v", ax=ax, ...)``
     """
+    scope = locals()
+    call_kwargs = {
+        key: value
+        for key, value in scope.items()
+        if key != "args" and (key not in _CURLY_VECTOR_OMIT_WHEN_NONE or value is not None)
+    }
     return _entry_adapter._dispatch_grid_plot(
         args,
-        kwargs,
+        call_kwargs,
         api_name="curly_vector",
         from_arrays_fn=_curly_vector_from_arrays,
         from_dataset_fn=_curly_vector_from_dataset,
     )
 
 
+@overload
+def curly_vector_key(
+    ax: Axes,
+    curly_vector_set: CurlyVectorPlotSet,
+    U: float = 2.0,
+    units: str = "m/s",
+    /,
+    **kwargs: Unpack[_CurlyVectorKeyOptions],
+) -> CurlyVectorKey: ...
+
+
+@overload
+def curly_vector_key(
+    curly_vector_set: CurlyVectorPlotSet,
+    U: float = 2.0,
+    units: str = "m/s",
+    /,
+    *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_CurlyVectorKeyOptions],
+) -> CurlyVectorKey: ...
+
+
+@overload
+def curly_vector_key(
+    *,
+    curly_vector_set: CurlyVectorPlotSet,
+    ax: Axes | None = None,
+    U: float = 2.0,
+    units: str = "m/s",
+    **kwargs: Unpack[_CurlyVectorKeyOptions],
+) -> CurlyVectorKey: ...
+
+
 def curly_vector_key(
     *args: Any,
-    **kwargs: Any,
+    ax: Axes | None = None,
+    curly_vector_set: CurlyVectorPlotSet | None = None,
+    U: float = 2.0,
+    units: str = "m/s",
+    label: str | None = None,
+    description: str | None = None,
+    width: float = 0.15,
+    height: float = 0.10,
+    loc: Literal["lower left", "lower right", "upper left", "upper right"] = "lower right",
+    x: float | None = None,
+    y: float | None = None,
+    labelpos: Literal["N", "S", "E", "W"] = "N",
+    max_arrow_length: float = 0.08,
+    arrow_props: dict[str, Any] | None = None,
+    patch_props: dict[str, Any] | None = None,
+    text_props: dict[str, Any] | None = None,
+    padding: float = 0.012,
+    margin: float = 0.02,
+    reference_speed: float = 2.0,
+    center_label: bool | None = None,
+    frameon: bool = True,
+    show_description: bool = True,
 ) -> CurlyVectorKey:
     """Add an NCL-like reference-vector annotation to axes.
 
@@ -1403,50 +1701,60 @@ def curly_vector_key(
     - ``curly_vector_key(curly_vector_set, U=2.0, ax=ax, ...)``
     - ``curly_vector_key(curly_vector_set, ...)``
     """
-    if not args and "curly_vector_set" not in kwargs:
+    if not args and curly_vector_set is None:
         raise TypeError(
             "curly_vector_key() expects either (ax, curly_vector_set, ...) or (curly_vector_set, ...)"
         )
 
-    ax_kwarg = kwargs.pop("ax", None)
-    units = kwargs.pop("units", "m/s")
-    label = kwargs.pop("label", None)
-    loc = kwargs.pop("loc", "lower right")
-    labelpos = kwargs.pop("labelpos", "N")
-
     remaining_args = list(args)
     if remaining_args and _looks_like_axes(remaining_args[0]):
-        if ax_kwarg is not None:
+        if ax is not None:
             raise TypeError("curly_vector_key() got multiple values for argument 'ax'")
-        ax = remaining_args.pop(0)
+        resolved_ax = remaining_args.pop(0)
     else:
-        ax = ax_kwarg if ax_kwarg is not None else plt.gca()
+        resolved_ax = ax if ax is not None else plt.gca()
 
     if remaining_args:
-        curly_vector_set = remaining_args.pop(0)
-    elif "curly_vector_set" in kwargs:
-        curly_vector_set = kwargs.pop("curly_vector_set")
+        resolved_set = remaining_args.pop(0)
+    elif curly_vector_set is not None:
+        resolved_set = curly_vector_set
     else:
         raise TypeError("curly_vector_key() missing required curly_vector_set argument")
 
     if remaining_args:
-        U = float(remaining_args.pop(0))
+        resolved_U = float(remaining_args.pop(0))
     else:
-        U = float(kwargs.pop("U", 2.0))
+        resolved_U = float(U)
 
     if remaining_args:
-        units = str(remaining_args.pop(0))
+        resolved_units = str(remaining_args.pop(0))
+    else:
+        resolved_units = units
 
     if remaining_args:
         raise TypeError("curly_vector_key() received too many positional arguments")
 
     return CurlyVectorKey(
-        ax=ax,
-        curly_vector_set=curly_vector_set,
-        U=U,
-        units=units,
+        ax=resolved_ax,
+        curly_vector_set=resolved_set,
+        U=resolved_U,
+        units=resolved_units,
         label=label,
+        description=description,
+        width=width,
+        height=height,
         loc=loc,
+        x=x,
+        y=y,
         labelpos=labelpos,
-        **kwargs,
+        max_arrow_length=max_arrow_length,
+        arrow_props=arrow_props,
+        patch_props=patch_props,
+        text_props=text_props,
+        padding=padding,
+        margin=margin,
+        reference_speed=reference_speed,
+        center_label=center_label,
+        frameon=frameon,
+        show_description=show_description,
     )

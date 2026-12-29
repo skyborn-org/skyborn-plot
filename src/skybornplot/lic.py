@@ -2,10 +2,42 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 from ._core.lic_engine import _lic_plot_impl
 from ._core.result import LicPlotSet
+from ._shared.axes import _resolve_axes_and_args
+
+if TYPE_CHECKING:  # pragma: no cover
+    from matplotlib.axes import Axes  # pragma: no cover
+    from typing_extensions import Unpack  # pragma: no cover
+
+    class _LicPlotOptions(TypedDict, total=False):
+        scalar: Any
+        cmap: Any
+        norm: Any
+        vmin: float | None
+        vmax: float | None
+        transform: Any
+        kernel_length: int
+        step_px: float
+        contrast: tuple[float, float]
+        blend_mode: Literal["luminance", "soft_light", "multiply"]
+        blend_strength: float
+        interpolation: Literal["bessel", "linear"]
+        map_direction: bool
+        cyclic: bool
+        period_x: float | None
+        resolution: int | tuple[int, int] | None
+        oversample: float
+        seed: int
+        alpha: float
+        zorder: float
+        stagnation_eps: float | None
+        pole_cos_floor: float | None
+        jacobian_det_eps: float | None
+        dynamic: bool
+
 
 __all__ = [
     "LicPlotSet",
@@ -13,13 +45,34 @@ __all__ = [
 ]
 
 
+@overload
 def lic_plot(
-    ax: Any,
+    ax: Axes,
     x: Any,
     y: Any,
     u: Any,
     v: Any,
+    /,
+    **kwargs: Unpack[_LicPlotOptions],
+) -> LicPlotSet: ...
+
+
+@overload
+def lic_plot(
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    /,
     *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_LicPlotOptions],
+) -> LicPlotSet: ...
+
+
+def lic_plot(
+    *args: Any,
+    ax: Axes | None = None,
     scalar: Any = None,
     cmap: Any = "viridis",
     norm: Any = None,
@@ -51,10 +104,16 @@ def lic_plot(
     vertical sections) and Cartopy ``GeoAxes`` (using analytical inverse
     projections with automatic fallback to ``transform_points``).
 
+    Supported call styles
+    ---------------------
+    - ``lic_plot(ax, x, y, u, v, ...)``
+    - ``lic_plot(x, y, u, v, ..., ax=ax)``
+    - ``lic_plot(x, y, u, v, ...)``
+
     Parameters
     ----------
-    ax : matplotlib.axes.Axes or cartopy.mpl.geoaxes.GeoAxes
-        Target axes.
+    ax : matplotlib.axes.Axes or cartopy.mpl.geoaxes.GeoAxes, optional
+        Target axes. Defaults to ``matplotlib.pyplot.gca()`` when omitted.
     x, y : array-like
         1D or 2D rectilinear coordinates matching ``u`` and ``v``.
     u, v : array-like
@@ -106,8 +165,10 @@ def lic_plot(
         ``set_clim``, ``set_norm``, ``set_alpha``, ``set_clip_path``,
         ``set_zorder``, and ``remove``.
     """
+    axes, rest = _resolve_axes_and_args(args, ax, name="lic_plot", min_rest=4, max_rest=4)
+    x, y, u, v = rest
     return _lic_plot_impl(
-        ax,
+        axes,
         x,
         y,
         u,
