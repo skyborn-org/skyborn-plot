@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         add_centered_axes,
         add_equal_axes,
         createFigure,
+        create_figure,
         gradient_fill_between,
         split_vertical_axes,
     )
@@ -59,6 +60,7 @@ __all__ = [
     "arrow_contour",
     "arrow_contour_clabel",
     "createFigure",
+    "create_figure",
     "curly_vector",
     "curly_vector_key",
     "geo_raster",
@@ -86,6 +88,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "arrow_contour": (".contour", "arrow_contour"),
     "arrow_contour_clabel": (".contour", "arrow_contour_clabel"),
     "createFigure": (".plotting", "createFigure"),
+    "create_figure": (".plotting", "create_figure"),
     "curly_vector": (".vector", "curly_vector"),
     "curly_vector_key": (".vector", "curly_vector_key"),
     "geo_raster": (".raster", "geo_raster"),

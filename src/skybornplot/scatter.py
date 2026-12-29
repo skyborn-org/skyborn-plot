@@ -7,7 +7,7 @@ Created: 2026-04-03
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 import matplotlib.pyplot as plt
 
@@ -17,6 +17,11 @@ from ._shared.coords import (
     _is_xarray_dataarray,
     _resolve_dataarray_2d_coords,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    import xarray as xr  # noqa: TID251  # pragma: no cover
+    from matplotlib.axes import Axes  # pragma: no cover
+    from matplotlib.collections import PathCollection  # pragma: no cover
 
 __all__ = ["scatter"]
 
@@ -40,7 +45,202 @@ def _array_scatter(
     )
 
 
-def scatter(*args: Any, **kwargs: Any):
+@overload
+def scatter(
+    ax: Axes,
+    x: Any,
+    y: Any,
+    s: Any = None,
+    c: Any = None,
+    /,
+    *,
+    color: Any = None,
+    linewidth: Any = None,
+    linewidths: Any = None,
+    facecolor: Any = None,
+    facecolors: Any = None,
+    edgecolor: Any = None,
+    edgecolors: Any = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    where: Any = None,
+    mask: Any = None,
+    density: Any = None,
+    distance: float | None = None,
+    min_distance: float | None = None,
+    placement: Literal["auto", "points", "cells", "pattern"] | None = "auto",
+    pattern: Literal["hex", "ncl", "poisson", "blue_noise"] | None = None,
+    angle: float | None = None,
+    thin_method: Literal["greedy", "hexbin", "poisson"] | None = None,
+    priority: Any = None,
+    seed: int | None = None,
+    transform: Any = None,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> PathCollection: ...
+
+
+@overload
+def scatter(
+    x: Any,
+    y: Any,
+    s: Any = None,
+    c: Any = None,
+    /,
+    *,
+    ax: Axes | None = None,
+    color: Any = None,
+    linewidth: Any = None,
+    linewidths: Any = None,
+    facecolor: Any = None,
+    facecolors: Any = None,
+    edgecolor: Any = None,
+    edgecolors: Any = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    where: Any = None,
+    mask: Any = None,
+    density: Any = None,
+    distance: float | None = None,
+    min_distance: float | None = None,
+    placement: Literal["auto", "points", "cells", "pattern"] | None = "auto",
+    pattern: Literal["hex", "ncl", "poisson", "blue_noise"] | None = None,
+    angle: float | None = None,
+    thin_method: Literal["greedy", "hexbin", "poisson"] | None = None,
+    priority: Any = None,
+    seed: int | None = None,
+    transform: Any = None,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> PathCollection: ...
+
+
+@overload
+def scatter(
+    ax: Axes,
+    mask_da: xr.DataArray,
+    /,
+    *,
+    s: Any = None,
+    c: Any = None,
+    color: Any = None,
+    linewidth: Any = None,
+    linewidths: Any = None,
+    facecolor: Any = None,
+    facecolors: Any = None,
+    edgecolor: Any = None,
+    edgecolors: Any = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    density: Any = None,
+    distance: float | None = None,
+    min_distance: float | None = None,
+    placement: Literal["auto", "points", "cells", "pattern"] | None = "auto",
+    pattern: Literal["hex", "ncl", "poisson", "blue_noise"] | None = None,
+    angle: float | None = None,
+    thin_method: Literal["greedy", "hexbin", "poisson"] | None = None,
+    priority: Any = None,
+    seed: int | None = None,
+    transform: Any = None,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> PathCollection: ...
+
+
+@overload
+def scatter(
+    mask_da: xr.DataArray,
+    /,
+    *,
+    ax: Axes | None = None,
+    s: Any = None,
+    c: Any = None,
+    color: Any = None,
+    linewidth: Any = None,
+    linewidths: Any = None,
+    facecolor: Any = None,
+    facecolors: Any = None,
+    edgecolor: Any = None,
+    edgecolors: Any = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    density: Any = None,
+    distance: float | None = None,
+    min_distance: float | None = None,
+    placement: Literal["auto", "points", "cells", "pattern"] | None = "auto",
+    pattern: Literal["hex", "ncl", "poisson", "blue_noise"] | None = None,
+    angle: float | None = None,
+    thin_method: Literal["greedy", "hexbin", "poisson"] | None = None,
+    priority: Any = None,
+    seed: int | None = None,
+    transform: Any = None,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> PathCollection: ...
+
+
+@overload
+def scatter(
+    ax: Axes | None = None,
+    /,
+    *,
+    where: xr.DataArray | None = None,
+    mask: xr.DataArray | None = None,
+    s: Any = None,
+    c: Any = None,
+    color: Any = None,
+    linewidth: Any = None,
+    linewidths: Any = None,
+    facecolor: Any = None,
+    facecolors: Any = None,
+    edgecolor: Any = None,
+    edgecolors: Any = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    density: Any = None,
+    distance: float | None = None,
+    min_distance: float | None = None,
+    placement: Literal["auto", "points", "cells", "pattern"] | None = "auto",
+    pattern: Literal["hex", "ncl", "poisson", "blue_noise"] | None = None,
+    angle: float | None = None,
+    thin_method: Literal["greedy", "hexbin", "poisson"] | None = None,
+    priority: Any = None,
+    seed: int | None = None,
+    transform: Any = None,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> PathCollection: ...
+
+
+def scatter(
+    *args: Any,
+    ax: Axes | None = None,
+    s: Any = None,
+    c: Any = None,
+    color: Any = None,
+    linewidth: Any = None,
+    linewidths: Any = None,
+    facecolor: Any = None,
+    facecolors: Any = None,
+    edgecolor: Any = None,
+    edgecolors: Any = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    where: Any = None,
+    mask: Any = None,
+    density: Any = None,
+    distance: float | None = None,
+    min_distance: float | None = None,
+    placement: Literal["auto", "points", "cells", "pattern"] | None = "auto",
+    pattern: Literal["hex", "ncl", "poisson", "blue_noise"] | None = None,
+    angle: float | None = None,
+    thin_method: Literal["greedy", "hexbin", "poisson"] | None = None,
+    priority: Any = None,
+    seed: int | None = None,
+    transform: Any = None,
+    zorder: float | None = None,
+    **kwargs: Any,
+) -> PathCollection:
     """Scatter points with optional NCL-style display-space thinning.
 
     This is the public plotting entry point exposed by ``skyborn.plot``.
@@ -174,13 +374,25 @@ def scatter(*args: Any, **kwargs: Any):
         The scatter collection returned by ``Axes.scatter``.
     """
 
-    has_kw_dataarray_mask = _is_xarray_dataarray(kwargs.get("where")) or _is_xarray_dataarray(
-        kwargs.get("mask")
-    )
+    has_kw_dataarray_mask = _is_xarray_dataarray(where) or _is_xarray_dataarray(mask)
     if not args and not has_kw_dataarray_mask:
         raise TypeError("scatter() expects at least x and y positional arguments")
 
-    ax = kwargs.pop("ax", None)
+    call_kwargs = dict(kwargs)
+    for opt_name, opt_val in (
+        ("color", color),
+        ("linewidth", linewidth),
+        ("linewidths", linewidths),
+        ("facecolor", facecolor),
+        ("facecolors", facecolors),
+        ("edgecolor", edgecolor),
+        ("edgecolors", edgecolors),
+        ("vmin", vmin),
+        ("vmax", vmax),
+    ):
+        if opt_val is not None:
+            call_kwargs[opt_name] = opt_val
+
     remaining_args = list(args)
 
     if remaining_args and _looks_like_axes(remaining_args[0]):
@@ -192,24 +404,21 @@ def scatter(*args: Any, **kwargs: Any):
         ax = plt.gca()
 
     if len(remaining_args) == 0 and has_kw_dataarray_mask:
-        where_val = kwargs.get("where")
-        mask_val = kwargs.get("mask")
-        if where_val is not None and mask_val is not None:
+        if where is not None and mask is not None:
             raise ValueError("Use only one of 'where' or 'mask'")
-        selector_key = "where" if where_val is not None else "mask"
-        selector_da = where_val if where_val is not None else mask_val
+        selector_key = "where" if where is not None else "mask"
+        selector_da = where if where is not None else mask
         x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(selector_da, role=selector_key)
-        kwargs[selector_key] = aligned_mask
-        s = kwargs.pop("s", None)
-        c = kwargs.pop("c", None)
+        if selector_key == "where":
+            where = aligned_mask
+        else:
+            mask = aligned_mask
     elif len(remaining_args) == 1 and _is_xarray_dataarray(remaining_args[0]):
-        if kwargs.get("where") is not None or kwargs.get("mask") is not None:
+        if where is not None or mask is not None:
             raise ValueError("Pass the selection mask either positionally or via 'where'/'mask', not both")
         selector_da = remaining_args.pop(0)
         x, y, aligned_mask, _, _ = _resolve_dataarray_2d_coords(selector_da, role="mask")
-        kwargs["where"] = aligned_mask
-        s = kwargs.pop("s", None)
-        c = kwargs.pop("c", None)
+        where = aligned_mask
     else:
         if len(remaining_args) < 2:
             raise TypeError("scatter() requires x and y arguments")
@@ -218,10 +427,15 @@ def scatter(*args: Any, **kwargs: Any):
 
         x = remaining_args.pop(0)
         y = remaining_args.pop(0)
-        s = remaining_args.pop(0) if remaining_args else kwargs.pop("s", None)
-        c = remaining_args.pop(0) if remaining_args else kwargs.pop("c", None)
+        if remaining_args:
+            if s is not None:
+                raise TypeError("scatter() got multiple values for argument 's'")
+            s = remaining_args.pop(0)
+        if remaining_args:
+            if c is not None:
+                raise TypeError("scatter() got multiple values for argument 'c'")
+            c = remaining_args.pop(0)
 
-    transform = kwargs.pop("transform", None)
     if _is_cartopy_crs_like(transform):
         # Keep the public API ergonomic for Cartopy users: they can pass a CRS
         # object just like in ordinary Matplotlib/Cartopy plotting code.
@@ -233,6 +447,18 @@ def scatter(*args: Any, **kwargs: Any):
         y,
         s=s,
         c=c,
+        where=where,
+        mask=mask,
+        density=density,
+        distance=distance,
+        min_distance=min_distance,
+        placement=placement,
+        pattern=pattern,
+        angle=angle,
+        thin_method=thin_method,
+        priority=priority,
+        seed=seed,
         transform=transform,
-        **kwargs,
+        zorder=zorder,
+        **call_kwargs,
     )

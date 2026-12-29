@@ -5,11 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-import matplotlib.pyplot as plt
-
 from ._core import raster_engine as _raster_engine
 from ._core.result import ProjectedRasterPlotSet
-from ._shared.axes import _looks_like_axes
+from ._shared.axes import _resolve_axes_and_args
 
 __all__ = [
     "ProjectedRasterPlotSet",
@@ -18,26 +16,6 @@ __all__ = [
     "raster_pcolormesh",
     "reduced_gg_plot",
 ]
-
-
-def _resolve_axes_and_args(
-    args: tuple[Any, ...], ax: Any, *, name: str, min_rest: int, max_rest: int
-) -> tuple[Any, tuple[Any, ...]]:
-    axes = ax
-    rest = args
-    if args and _looks_like_axes(args[0]):
-        if axes is not None:
-            raise TypeError(f"{name}() received axes both positionally and via ax=")
-        axes = args[0]
-        rest = args[1:]
-    if len(rest) < min_rest or len(rest) > max_rest:
-        raise TypeError(
-            f"{name}() expects {min_rest}..={max_rest} positional data arguments after optional ax, "
-            f"got {len(rest)}"
-        )
-    if axes is None:
-        axes = plt.gca()
-    return axes, rest
 
 
 def raster_pcolormesh(

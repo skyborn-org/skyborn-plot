@@ -3,16 +3,70 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 from ._adapters import curly_vector_entry as _entry_adapter
 from ._core import streamline_engine as _streamline_engine
 from ._core.result import StreamlinePlotSet
-from ._shared.style import _collect_named_kwargs
 
 if TYPE_CHECKING:  # pragma: no cover
     import xarray as xr  # pragma: no cover
     from matplotlib.axes import Axes  # pragma: no cover
+    from typing_extensions import Unpack  # pragma: no cover
+
+    class _StreamlineOptions(TypedDict, total=False):
+        density: Any
+        linewidth: Any
+        linewidths: Any
+        color: Any
+        c: Any
+        cmap: Any
+        norm: Any
+        vmin: float | None
+        vmax: float | None
+        alpha: float | None
+        facecolor: Any
+        facecolors: Any
+        edgecolor: Any
+        edgecolors: Any
+        rasterized: bool | None
+        arrowsize: float
+        arrowstyle: str
+        transform: Any
+        zorder: float | None
+        start_points: Any
+        integration_direction: str
+        broken_streamlines: bool
+        step_size: float | None
+        min_line_spacing: float | None
+        min_distance: float | None
+        min_arrow_spacing: float | None
+        arrow_length: float | None
+        arrow_half_angle_rad: float
+        line_start_stride: int | None
+        arrow_stride: int
+        min_step_factor: float
+        length_check_count: int
+        crossover_check_count: int
+        interpolation: Literal["bessel", "linear"] | str
+        map_direction: bool | None
+        ncl_preset: str | None
+        min_magnitude: float | None
+        max_magnitude: float | None
+        cyclic: bool
+        polar: bool
+        zero_field_label: str | bool | None
+        color_along_curve: bool
+        taper: bool
+        style: str | None
+        taper_linewidth: tuple[float, float] | None
+        taper_alpha: tuple[float, float]
+        comet_head: bool | None
+        comet_head_size: float
+        regrid_shape: Any
+        curvilinear_regrid_shape: Any
+        target_extent: Any
+
 
 __all__ = [
     "StreamlinePlotSet",
@@ -35,12 +89,198 @@ _STYLE_ALIAS_NAMES = (
 )
 
 
+_STREAMLINE_OMIT_WHEN_NONE = (
+    "ds",
+    "x",
+    "y",
+    "u",
+    "v",
+    "ax",
+    "isel",
+    "color",
+    "c",
+    "linewidth",
+    "linewidths",
+    "facecolor",
+    "facecolors",
+    "edgecolor",
+    "edgecolors",
+    "norm",
+    "vmin",
+    "vmax",
+)
+
+
 def _streamline_from_dataset(
     ds: xr.Dataset,
     x: Hashable | None = None,
     y: Hashable | None = None,
     u: Hashable | None = None,
     v: Hashable | None = None,
+    ax: Axes | None = None,
+    *,
+    regrid_shape: Any = None,
+    curvilinear_regrid_shape: Any = None,
+    target_extent: Any = None,
+    isel: Any = None,
+    **kwargs: Any,
+) -> StreamlinePlotSet:
+    """Plot NCL-faithful streamlines from an xarray Dataset."""
+    style_aliases = {name: kwargs.get(name) for name in _STYLE_ALIAS_NAMES}
+    forward_kwargs = {name: kwargs[name] for name in _STREAMLINE_IMPL_KWARG_NAMES if name in kwargs}
+    return _entry_adapter._dispatch_plot_from_dataset(
+        ds,
+        x,
+        y,
+        u,
+        v,
+        ax=ax,
+        style_aliases=style_aliases,
+        forward_kwargs=forward_kwargs,
+        target_fn=_streamline_engine._streamline_ncl_impl,
+        regrid_shape=regrid_shape,
+        curvilinear_regrid_shape=curvilinear_regrid_shape,
+        target_extent=target_extent,
+        isel=isel,
+        pass_regridded=True,
+    )
+
+
+def _streamline_from_arrays(
+    ax: Axes,
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    *,
+    regrid_shape: Any = None,
+    curvilinear_regrid_shape: Any = None,
+    target_extent: Any = None,
+    **kwargs: Any,
+) -> StreamlinePlotSet:
+    """Array-input adapter preserving irregular 1D, Cartopy, and curvilinear support."""
+    style_aliases = {name: kwargs.get(name) for name in _STYLE_ALIAS_NAMES}
+    forward_kwargs = {name: kwargs[name] for name in _STREAMLINE_IMPL_KWARG_NAMES if name in kwargs}
+    return _entry_adapter._dispatch_plot_from_arrays(
+        ax,
+        x,
+        y,
+        u,
+        v,
+        style_aliases=style_aliases,
+        forward_kwargs=forward_kwargs,
+        target_fn=_streamline_engine._streamline_ncl_impl,
+        regrid_shape=regrid_shape,
+        curvilinear_regrid_shape=curvilinear_regrid_shape,
+        target_extent=target_extent,
+        pass_regridded=True,
+    )
+
+
+@overload
+def streamline(
+    ax: Axes,
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    /,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+@overload
+def streamline(
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    /,
+    *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+@overload
+def streamline(
+    ax: Axes,
+    u: xr.DataArray,
+    v: xr.DataArray,
+    /,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+@overload
+def streamline(
+    u: xr.DataArray,
+    v: xr.DataArray,
+    /,
+    *,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+@overload
+def streamline(
+    ds: xr.Dataset,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
+    /,
+    *,
+    ax: Axes | None = None,
+    isel: Any = None,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+@overload
+def streamline(
+    *,
+    ds: xr.Dataset,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
+    ax: Axes | None = None,
+    isel: Any = None,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+@overload
+def streamline(
+    *,
+    x: Any,
+    y: Any,
+    u: Any,
+    v: Any,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+@overload
+def streamline(
+    *,
+    u: xr.DataArray,
+    v: xr.DataArray,
+    ax: Axes | None = None,
+    **kwargs: Unpack[_StreamlineOptions],
+) -> StreamlinePlotSet: ...
+
+
+def streamline(
+    *args: Any,
+    ds: xr.Dataset | None = None,
+    x: Any = None,
+    y: Any = None,
+    u: Any = None,
+    v: Any = None,
     ax: Axes | None = None,
     density: Any = 1,
     linewidth: Any = None,
@@ -95,103 +335,6 @@ def _streamline_from_dataset(
     target_extent: Any = None,
     isel: Any = None,
 ) -> StreamlinePlotSet:
-    """Plot NCL-faithful streamlines from an xarray Dataset."""
-    scope = locals()
-    return _entry_adapter._dispatch_plot_from_dataset(
-        ds,
-        x,
-        y,
-        u,
-        v,
-        ax=ax,
-        style_aliases=_collect_named_kwargs(scope, _STYLE_ALIAS_NAMES),
-        forward_kwargs=_collect_named_kwargs(scope, _STREAMLINE_IMPL_KWARG_NAMES),
-        target_fn=_streamline_engine._streamline_ncl_impl,
-        regrid_shape=regrid_shape,
-        curvilinear_regrid_shape=curvilinear_regrid_shape,
-        target_extent=target_extent,
-        isel=isel,
-        pass_regridded=True,
-    )
-
-
-def _streamline_from_arrays(
-    ax: Axes,
-    x: Any,
-    y: Any,
-    u: Any,
-    v: Any,
-    density: Any = 1,
-    linewidth: Any = None,
-    linewidths: Any = None,
-    color: Any = None,
-    c: Any = None,
-    cmap: Any = None,
-    norm: Any = None,
-    vmin: float | None = None,
-    vmax: float | None = None,
-    alpha: float | None = None,
-    facecolor: Any = None,
-    facecolors: Any = None,
-    edgecolor: Any = None,
-    edgecolors: Any = None,
-    rasterized: bool | None = None,
-    arrowsize: float = 1.0,
-    arrowstyle: str = "->",
-    transform: Any = None,
-    zorder: float | None = None,
-    start_points: Any = None,
-    integration_direction: str = "both",
-    broken_streamlines: bool = True,
-    step_size: float | None = None,
-    min_line_spacing: float | None = None,
-    min_distance: float | None = None,
-    min_arrow_spacing: float | None = None,
-    arrow_length: float | None = None,
-    arrow_half_angle_rad: float = 0.5,
-    line_start_stride: int | None = None,
-    arrow_stride: int = 2,
-    min_step_factor: float = 2.0,
-    length_check_count: int = 35,
-    crossover_check_count: int = -99,
-    interpolation: str = "bessel",
-    map_direction: bool | None = None,
-    ncl_preset: str | None = None,
-    min_magnitude: float | None = None,
-    max_magnitude: float | None = None,
-    cyclic: bool = False,
-    polar: bool = False,
-    zero_field_label: str | bool | None = None,
-    color_along_curve: bool = True,
-    taper: bool = False,
-    style: str | None = None,
-    taper_linewidth: tuple[float, float] | None = None,
-    taper_alpha: tuple[float, float] = (0.08, 0.95),
-    comet_head: bool | None = None,
-    comet_head_size: float = 2.2,
-    regrid_shape: Any = None,
-    curvilinear_regrid_shape: Any = None,
-    target_extent: Any = None,
-) -> StreamlinePlotSet:
-    """Array-input adapter preserving irregular 1D, Cartopy, and curvilinear support."""
-    scope = locals()
-    return _entry_adapter._dispatch_plot_from_arrays(
-        ax,
-        x,
-        y,
-        u,
-        v,
-        style_aliases=_collect_named_kwargs(scope, _STYLE_ALIAS_NAMES),
-        forward_kwargs=_collect_named_kwargs(scope, _STREAMLINE_IMPL_KWARG_NAMES),
-        target_fn=_streamline_engine._streamline_ncl_impl,
-        regrid_shape=regrid_shape,
-        curvilinear_regrid_shape=curvilinear_regrid_shape,
-        target_extent=target_extent,
-        pass_regridded=True,
-    )
-
-
-def streamline(*args: Any, **kwargs: Any) -> StreamlinePlotSet:
     """Plot NCL-faithful streamlines from arrays or an xarray Dataset.
 
     Supports native non-uniform 1D coordinates (such as pressure or sigma
@@ -339,9 +482,15 @@ def streamline(*args: Any, **kwargs: Any) -> StreamlinePlotSet:
     - ``streamline(ds, u="u", v="v", ax=ax, ...)``
     - ``streamline(ds, x="lon", y="lat", u="u", v="v", ax=ax, ...)``
     """
+    scope = locals()
+    call_kwargs = {
+        key: value
+        for key, value in scope.items()
+        if key != "args" and (key not in _STREAMLINE_OMIT_WHEN_NONE or value is not None)
+    }
     return _entry_adapter._dispatch_grid_plot(
         args,
-        kwargs,
+        call_kwargs,
         api_name="streamline",
         from_arrays_fn=_streamline_from_arrays,
         from_dataset_fn=_streamline_from_dataset,
