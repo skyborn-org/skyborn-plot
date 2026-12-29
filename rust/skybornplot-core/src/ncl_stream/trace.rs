@@ -45,7 +45,7 @@ struct TraceVertex {
 }
 
 #[derive(Clone, Copy)]
-struct HashPoint {
+pub(super) struct HashPoint {
     x: f64,
     y: f64,
     curve_id: u32,
@@ -54,7 +54,70 @@ struct HashPoint {
     next: u32,
 }
 
-struct LineSpatialHash {
+pub(super) struct PendingSelfHash {
+    buckets: SpatialBuckets,
+    points: Vec<HashPoint>,
+    touched_buckets: Vec<(i64, i64)>,
+}
+
+impl PendingSelfHash {
+    pub(super) fn new(viewport_width: f64, viewport_height: f64, spacing_px: f64) -> Self {
+        let bucket_size = spacing_px.max(1.0);
+        let bucket_scale = 1.0 / bucket_size;
+        let max_dim = viewport_width.max(viewport_height).max(1.0);
+        Self {
+            buckets: SpatialBuckets::new(max_dim * bucket_scale),
+            points: Vec::with_capacity(256),
+            touched_buckets: Vec::with_capacity(256),
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        for &(bx, by) in &self.touched_buckets {
+            self.buckets.set_head(bx, by, EMPTY);
+        }
+        self.touched_buckets.clear();
+        self.points.clear();
+    }
+
+    #[inline]
+    pub(super) fn insert(
+        &mut self,
+        (bx, by): (i64, i64),
+        x: f64,
+        y: f64,
+        curve_id: u32,
+        signed_box_seq: i32,
+        signed_arc_px: f64,
+    ) {
+        let new_id = self.points.len() as u32;
+        let prev = self.buckets.push(bx, by, new_id);
+        if prev == EMPTY {
+            self.touched_buckets.push((bx, by));
+        }
+        self.points.push(HashPoint {
+            x,
+            y,
+            curve_id,
+            signed_box_seq,
+            signed_arc_px,
+            next: prev,
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn points(&self) -> &[HashPoint] {
+        &self.points
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_overflow_empty(&self) -> bool {
+        self.buckets.overflow.is_empty()
+    }
+}
+
+pub(super) struct LineSpatialHash {
     origin_x: f64,
     origin_y: f64,
     bucket_scale: f64,
@@ -64,7 +127,7 @@ struct LineSpatialHash {
 }
 
 impl LineSpatialHash {
-    fn new(
+    pub(super) fn new(
         origin_x: f64,
         origin_y: f64,
         viewport_width: f64,
@@ -85,7 +148,7 @@ impl LineSpatialHash {
     }
 
     #[inline]
-    fn bucket_coords(&self, x: f64, y: f64) -> (i64, i64) {
+    pub(super) fn bucket_coords(&self, x: f64, y: f64) -> (i64, i64) {
         let bx = clamp_f64_to_i64(((x - self.origin_x) * self.bucket_scale).floor());
         let by = clamp_f64_to_i64(((y - self.origin_y) * self.bucket_scale).floor());
         (bx, by)
@@ -150,7 +213,7 @@ impl LineSpatialHash {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn point_collides(
+    pub(super) fn point_collides(
         &self,
         px: f64,
         py: f64,
@@ -159,7 +222,7 @@ impl LineSpatialHash {
         signed_arc_px: f64,
         self_exclusion_boxes: i32,
         self_exclusion_arc_px: f64,
-        pending_self: &[HashPoint],
+        pending_self: Option<&PendingSelfHash>,
     ) -> bool {
         let (bx, by) = self.bucket_coords(px, py);
         for &(ox, oy) in &NEIGHBOR_OFFSETS {
@@ -185,18 +248,25 @@ impl LineSpatialHash {
                 cur = pt.next;
             }
         }
-        for pt in pending_self {
-            if Self::is_self_collision(
-                pt,
-                signed_box_seq,
-                signed_arc_px,
-                self_exclusion_boxes,
-                self_exclusion_arc_px,
-            ) {
-                let dx = pt.x - px;
-                let dy = pt.y - py;
-                if dx * dx + dy * dy < self.spacing_sq {
-                    return true;
+        if let Some(pending) = pending_self {
+            for &(ox, oy) in &NEIGHBOR_OFFSETS {
+                let mut cur = pending.buckets.get(bx + ox, by + oy);
+                while cur != EMPTY {
+                    let pt = &pending.points[cur as usize];
+                    if Self::is_self_collision(
+                        pt,
+                        signed_box_seq,
+                        signed_arc_px,
+                        self_exclusion_boxes,
+                        self_exclusion_arc_px,
+                    ) {
+                        let dx = pt.x - px;
+                        let dy = pt.y - py;
+                        if dx * dx + dy * dy < self.spacing_sq {
+                            return true;
+                        }
+                    }
+                    cur = pt.next;
                 }
             }
         }
@@ -204,7 +274,7 @@ impl LineSpatialHash {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn segment_collides(
+    pub(super) fn segment_collides(
         &self,
         x0: f64,
         y0: f64,
@@ -216,7 +286,7 @@ impl LineSpatialHash {
         signed_box_seq: i32,
         self_exclusion_boxes: i32,
         self_exclusion_arc_px: f64,
-        pending_self: &[HashPoint],
+        pending_self: Option<&PendingSelfHash>,
         spacing_px: f64,
         subsample_ratio: f64,
     ) -> bool {
@@ -242,6 +312,105 @@ impl LineSpatialHash {
                 let my = y0 + t * (y1 - y0);
                 let ma = arc0 + t * (arc1 - arc0);
                 if self.point_collides(
+                    mx,
+                    my,
+                    curve_id,
+                    signed_box_seq,
+                    ma,
+                    self_exclusion_boxes,
+                    self_exclusion_arc_px,
+                    pending_self,
+                ) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn point_collides_linear(
+        &self,
+        px: f64,
+        py: f64,
+        curve_id: u32,
+        signed_box_seq: i32,
+        signed_arc_px: f64,
+        self_exclusion_boxes: i32,
+        self_exclusion_arc_px: f64,
+        pending_self: &[HashPoint],
+    ) -> bool {
+        if self.point_collides(
+            px,
+            py,
+            curve_id,
+            signed_box_seq,
+            signed_arc_px,
+            self_exclusion_boxes,
+            self_exclusion_arc_px,
+            None,
+        ) {
+            return true;
+        }
+        for pt in pending_self {
+            if Self::is_self_collision(
+                pt,
+                signed_box_seq,
+                signed_arc_px,
+                self_exclusion_boxes,
+                self_exclusion_arc_px,
+            ) {
+                let dx = pt.x - px;
+                let dy = pt.y - py;
+                if dx * dx + dy * dy < self.spacing_sq {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn segment_collides_linear(
+        &self,
+        x0: f64,
+        y0: f64,
+        arc0: f64,
+        x1: f64,
+        y1: f64,
+        arc1: f64,
+        curve_id: u32,
+        signed_box_seq: i32,
+        self_exclusion_boxes: i32,
+        self_exclusion_arc_px: f64,
+        pending_self: &[HashPoint],
+        spacing_px: f64,
+        subsample_ratio: f64,
+    ) -> bool {
+        if self.point_collides_linear(
+            x1,
+            y1,
+            curve_id,
+            signed_box_seq,
+            arc1,
+            self_exclusion_boxes,
+            self_exclusion_arc_px,
+            pending_self,
+        ) {
+            return true;
+        }
+        let seg_len = fast_hypot(x1 - x0, y1 - y0);
+        if seg_len > spacing_px * 0.5 && spacing_px > 0.0 {
+            let sub_steps = (seg_len / (spacing_px * subsample_ratio)).ceil() as usize;
+            let n_sub = sub_steps.clamp(2, 32);
+            for s in 1..n_sub {
+                let t = (s as f64) / (n_sub as f64);
+                let mx = x0 + t * (x1 - x0);
+                let my = y0 + t * (y1 - y0);
+                let ma = arc0 + t * (arc1 - arc0);
+                if self.point_collides_linear(
                     mx,
                     my,
                     curve_id,
@@ -641,8 +810,9 @@ fn to_trace_vertex(state: &PointState, signed_box_seq: i32, signed_arc_px: f64) 
     }
 }
 
-/// Verify unverified branch segments `[verified_len..branch.len()]` against `line_hash`.
-/// If a collision occurs at index `k`, truncates `branch` (and `pending_self`) to before `k`.
+/// Verify unverified branch segments `[verified_len..branch.len()]` against `line_hash`
+/// and `pending_self`, inserting each verified vertex into `pending_self` lazily.
+/// If a collision occurs at index `k`, truncates `branch` to before `k`.
 #[allow(clippy::too_many_arguments)]
 fn verify_pending_branch_segments(
     lh: &LineSpatialHash,
@@ -652,8 +822,7 @@ fn verify_pending_branch_segments(
     curve_id: u32,
     self_excl: i32,
     self_excl_arc: f64,
-    pending_self: &mut Vec<HashPoint>,
-    pending_base_len: usize,
+    pending_self: &mut PendingSelfHash,
     config: &StreamlineConfig,
 ) -> bool {
     let start_k = *verified_len;
@@ -676,15 +845,22 @@ fn verify_pending_branch_segments(
             pt.signed_box_seq,
             self_excl,
             self_excl_arc,
-            &pending_self[..pending_base_len + k],
+            Some(pending_self),
             config.min_line_spacing_px,
             config.subsample_ratio,
         ) {
             branch.truncate(k);
-            pending_self.truncate(pending_base_len + k);
             *verified_len = k;
             return false;
         }
+        pending_self.insert(
+            lh.bucket_coords(pt.disp_x, pt.disp_y),
+            pt.disp_x,
+            pt.disp_y,
+            curve_id,
+            pt.signed_box_seq,
+            pt.signed_arc_px,
+        );
     }
     *verified_len = branch.len();
     true
@@ -701,7 +877,7 @@ fn trace_half_branch(
     bounds: [f64; 4],
     curve_id: u32,
     line_hash: Option<&LineSpatialHash>,
-    pending_self: &mut Vec<HashPoint>,
+    mut pending_self: Option<&mut PendingSelfHash>,
 ) -> Vec<TraceVertex> {
     let mut branch = Vec::with_capacity(64);
     let mut cur = *seed;
@@ -722,7 +898,6 @@ fn trace_half_branch(
     let mut arc_since_xo_chk = 0.0_f64;
     let xo_arc_cadence = config.min_line_spacing_px.max(config.step_px);
     let mut verified_len = 0usize;
-    let pending_base_len = pending_self.len();
     let self_excl = config.self_exclusion_boxes.min(i32::MAX as usize) as i32;
     let self_excl_arc = config.self_exclusion_arc_factor * config.min_line_spacing_px;
 
@@ -830,18 +1005,8 @@ fn trace_half_branch(
         }
 
         branch.push(to_trace_vertex(&next_state, signed_box_seq, signed_arc_px));
-        if line_hash.is_some() {
-            pending_self.push(HashPoint {
-                x: next_state.disp_x,
-                y: next_state.disp_y,
-                curve_id,
-                signed_box_seq,
-                signed_arc_px,
-                next: EMPTY,
-            });
-        }
 
-        if let Some(lh) = line_hash {
+        if let (Some(lh), Some(pending)) = (line_hash, pending_self.as_deref_mut()) {
             crossover_counter += 1;
             let do_check = if config.crossover_check_count < 0 {
                 entered_new_box || is_boundary_stop || arc_since_xo_chk >= xo_arc_cadence
@@ -860,8 +1025,7 @@ fn trace_half_branch(
                     curve_id,
                     self_excl,
                     self_excl_arc,
-                    pending_self,
-                    pending_base_len,
+                    pending,
                     config,
                 ) {
                     break;
@@ -893,7 +1057,7 @@ fn trace_half_branch(
         cur = next_state;
     }
 
-    if let Some(lh) = line_hash {
+    if let (Some(lh), Some(pending)) = (line_hash, pending_self.as_deref_mut()) {
         if verified_len < branch.len() {
             verify_pending_branch_segments(
                 lh,
@@ -903,8 +1067,7 @@ fn trace_half_branch(
                 curve_id,
                 self_excl,
                 self_excl_arc,
-                pending_self,
-                pending_base_len,
+                pending,
                 config,
             );
         }
@@ -1191,7 +1354,11 @@ pub fn trace_ncl_streamlines(
 
     let mut result = NclStreamResult::default();
     result.curve_offsets.push(0);
-    let mut pending_self: Vec<HashPoint> = Vec::with_capacity(256);
+    let mut pending_self = if use_crossover {
+        Some(PendingSelfHash::new(vp_w, vp_h, config.min_line_spacing_px))
+    } else {
+        None
+    };
     let self_excl = config.self_exclusion_boxes.min(i32::MAX as usize) as i32;
     let self_excl_arc = config.self_exclusion_arc_factor * config.min_line_spacing_px;
 
@@ -1213,7 +1380,7 @@ pub fn trace_ncl_streamlines(
                     0.0,
                     self_excl,
                     self_excl_arc,
-                    &[],
+                    None,
                 ) {
                     continue;
                 }
@@ -1246,16 +1413,16 @@ pub fn trace_ncl_streamlines(
             seed
         };
 
-        pending_self.clear();
-        if line_hash.is_some() {
-            pending_self.push(HashPoint {
-                x: seed.disp_x,
-                y: seed.disp_y,
+        if let (Some(lh), Some(pending)) = (line_hash.as_ref(), pending_self.as_mut()) {
+            pending.clear();
+            pending.insert(
+                lh.bucket_coords(seed.disp_x, seed.disp_y),
+                seed.disp_x,
+                seed.disp_y,
                 curve_id,
-                signed_box_seq: 0,
-                signed_arc_px: 0.0,
-                next: EMPTY,
-            });
+                0,
+                0.0,
+            );
         }
 
         let fwd = if matches!(
@@ -1271,7 +1438,7 @@ pub fn trace_ncl_streamlines(
                 bounds,
                 curve_id,
                 line_hash.as_ref(),
-                &mut pending_self,
+                pending_self.as_mut(),
             )
         } else {
             Vec::new()
@@ -1289,7 +1456,7 @@ pub fn trace_ncl_streamlines(
                 bounds,
                 curve_id,
                 line_hash.as_ref(),
-                &mut pending_self,
+                pending_self.as_mut(),
             )
         } else {
             Vec::new()
