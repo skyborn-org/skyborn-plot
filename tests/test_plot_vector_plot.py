@@ -14,23 +14,8 @@ from matplotlib.transforms import Bbox
 import skybornplot.vector as vector_plot_module
 from skybornplot._core import native as _native_helpers
 from skybornplot._core.geometry import (
-    _candidate_data_from_display_step,
-    _display_step_to_data,
-    _evaluate_ncl_display_curve,
     _finite_difference_step,
     _local_display_jacobian,
-    _point_at_arc_distance_from_end,
-    _point_within_grid_data,
-    _tip_display_geometry_from_display_curve,
-    _trim_display_curve_from_end,
-)
-from skybornplot._core.legacy_stream import (
-    DomainMap,
-    InvalidIndexError,
-    OutOfBounds,
-    StreamMask,
-    TerminateTrajectory,
-    interpgrid,
 )
 from skybornplot._core.thinning import (
     _map_ncl_display_points_to_viewport,
@@ -1350,29 +1335,6 @@ class TestCurlyVector:
         assert called["shapes"][0] == (1, 2)
         assert empty.shape == (0,)
 
-    def test_candidate_data_from_display_step_uses_local_jacobian_inverse(self):
-        """Display-space step inversion should stay consistent with the local transform."""
-        fig, ax = plt.subplots(figsize=(6, 4))
-        ax.set_xlim(0.0, 2.0)
-        ax.set_ylim(0.0, 1.0)
-        grid = Grid(np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0]))
-        current_data = np.array([0.6, 0.4])
-        current_display = ax.transData.transform(np.asarray([current_data]))[0]
-        jacobian = _local_display_jacobian(ax.transData, current_data, grid)
-        candidate_display = current_display + np.array([14.0, 9.0])
-
-        candidate = _candidate_data_from_display_step(
-            current_data=current_data,
-            current_display=current_display,
-            candidate_display=candidate_display,
-            jacobian=jacobian,
-            transform=ax.transData,
-        )
-        expected = ax.transData.inverted().transform(np.asarray([candidate_display]))[0]
-
-        np.testing.assert_allclose(candidate, expected)
-        plt.close(fig)
-
     def test_sample_grid_field_array_matches_scalar_sampling(self):
         """Vectorized scalar-field sampling should agree with the scalar helper."""
         grid = Grid(np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0, 2.0]))
@@ -1400,93 +1362,6 @@ class TestCurlyVector:
         assert sampled[0] == pytest.approx(sample_scalar(grid, field, 0.5, 0.5))
         assert sampled[1] == pytest.approx(sample_scalar(grid, field, 1.5, 1.5))
         assert np.isnan(sampled[2])
-
-    def test_point_at_arc_distance_from_end_tracks_back_along_polyline(self):
-        """Arrow orientation should be measured along the final arc, not only the last segment."""
-        curve = np.array(
-            [
-                [0.0, 0.0],
-                [3.0, 0.0],
-                [3.0, 4.0],
-            ]
-        )
-
-        point = _point_at_arc_distance_from_end(curve, 2.0)
-
-        assert point == pytest.approx([3.0, 2.0])
-
-    def test_trim_display_curve_from_end_removes_head_overlap(self):
-        """Open arrowheads should be able to trim the shaft before the tip."""
-        curve = np.array(
-            [
-                [0.0, 0.0],
-                [3.0, 0.0],
-                [3.0, 4.0],
-            ]
-        )
-
-        trimmed = _trim_display_curve_from_end(curve, 1.5)
-
-        assert trimmed[-1] == pytest.approx([3.0, 2.5])
-        assert len(trimmed) == 3
-
-    def test_curve_shape_accepts_smooth_arc(self):
-        """Smooth single-bend glyphs should pass the quality gate."""
-        fig, ax = plt.subplots(figsize=(6, 4))
-        curve = np.array(
-            [
-                [0.0, 0.0],
-                [0.4, 0.1],
-                [0.8, 0.35],
-                [1.2, 0.7],
-            ]
-        )
-        display_curve, transform_failed = _evaluate_ncl_display_curve(
-            curve, ax.transData
-        )
-        assert display_curve is not None
-        assert transform_failed is False
-        plt.close(fig)
-
-    def test_curve_shape_rejects_wormy_s_curve(self):
-        """Short S-shaped glyphs should be rejected by the quality gate."""
-        fig, ax = plt.subplots(figsize=(6, 4))
-        curve = np.array(
-            [
-                [0.0, 0.0],
-                [0.3, 0.25],
-                [0.6, -0.2],
-                [0.9, 0.22],
-                [1.2, -0.05],
-            ]
-        )
-        display_curve, transform_failed = _evaluate_ncl_display_curve(
-            curve, ax.transData
-        )
-        assert display_curve is None
-        assert transform_failed is False
-        plt.close(fig)
-
-    def test_evaluate_ncl_display_curve_rejects_projection_seam_jump(self):
-        """A dateline seam jump should be rejected instead of drawn as a straight line."""
-        ccrs = pytest.importorskip("cartopy.crs")
-
-        fig = plt.figure(figsize=(8, 4))
-        ax = plt.axes(projection=ccrs.Robinson())
-        fig.canvas.draw()
-
-        transform = ccrs.PlateCarree()._as_mpl_transform(ax)
-        curve = np.array([[179.0, -12.0], [180.0, -12.0], [181.0, -12.0]])
-
-        display_curve, transform_failed = _evaluate_ncl_display_curve(
-            curve,
-            transform,
-            viewport=ax.bbox,
-        )
-
-        assert display_curve is None
-        assert not transform_failed
-        plt.close(fig)
 
     @pytest.mark.parametrize("central_longitude", [179.0, 90.0])
     def test_curly_vector_geoaxes_bakes_segments_into_axes_data(
@@ -1750,35 +1625,6 @@ class TestInternalHelperFunctions:
         assert _finite_difference_step(0.4, 0.0, 1.0, 0.8) == pytest.approx(0.25)
         assert _finite_difference_step(0.0, 0.0, 0.0, 1.0) == pytest.approx(0.0)
 
-    def test_display_step_to_data_handles_regular_and_singular_jacobians(self):
-        jacobian = np.array([[2.0, 0.0], [0.0, 4.0]])
-        display_step = np.array([4.0, 8.0])
-
-        np.testing.assert_allclose(
-            _display_step_to_data(jacobian, display_step),
-            np.array([2.0, 2.0]),
-        )
-        assert (
-            _display_step_to_data(np.array([[1.0, 2.0], [2.0, 4.0]]), display_step)
-            is None
-        )
-
-    def test_point_within_grid_data_uses_data_space_bounds(self):
-        grid = Grid(np.array([0.0, 1.0, 2.0]), np.array([10.0, 20.0, 30.0]))
-
-        assert bool(_point_within_grid_data(grid, np.array([1.5, 25.0]))) is True
-        assert bool(_point_within_grid_data(grid, np.array([-0.1, 25.0]))) is False
-        assert bool(_point_within_grid_data(grid, np.array([1.5, 35.0]))) is False
-
-    def test_point_at_arc_distance_from_end_rejects_empty_curve(self):
-        with pytest.raises(ValueError, match="at least one point"):
-            _point_at_arc_distance_from_end(np.empty((0, 2)), 1.0)
-
-    def test_tip_display_geometry_from_display_curve_rejects_degenerate_tip(self):
-        display_curve = np.array([[1.0, 1.0], [1.0, 1.0]])
-
-        assert _tip_display_geometry_from_display_curve(display_curve, 2.0) is None
-
     def test_ncl_display_sampler_invalid_points_and_empty_batches(self):
         grid = Grid(np.array([0.0, 1.0]), np.array([0.0, 1.0]))
         sampler = _NCLDisplaySampler(
@@ -1973,6 +1819,61 @@ class TestCurlyVectorPlotSet:
         # Test unscale_value (display to physical)
         assert quiver_set.unscale_value(5.0) == 10.0
 
+    def test_curly_vector_plot_set_init_does_not_call_set_cmap_and_handles_none_lines(
+        self, mock_collections
+    ):
+        """Initialization does not mutate mock lines and handles lines=None fallbacks."""
+        lines, arrows = mock_collections
+        quiver_set = CurlyVectorPlotSet(
+            lines=lines,
+            arrows=arrows,
+            resolution=0.5,
+            magnitude=np.array([[1, 2]]),
+            zorder=1,
+            transform=None,
+            axes=None,
+            linewidth=1.0,
+            color="blue",
+            cmap=None,
+            arrowsize=1.0,
+            arrowstyle="-|>",
+            start_points=None,
+            integration_direction="forward",
+            grains=15,
+            broken_streamlines=True,
+        )
+        lines.set_cmap.assert_not_called()
+        assert quiver_set._mappable is lines
+
+        none_set = CurlyVectorPlotSet(
+            lines=None,
+            arrows=(),
+            resolution=0.5,
+            magnitude=np.array([[1, 2]]),
+            zorder=1,
+            transform=None,
+            axes=None,
+            linewidth=1.0,
+            color="blue",
+            cmap="viridis",
+            arrowsize=1.0,
+            arrowstyle="-|>",
+            start_points=None,
+            integration_direction="forward",
+            grains=15,
+            broken_streamlines=True,
+        )
+        assert none_set.cmap == "viridis"
+        assert none_set.get_cmap() == "viridis"
+        assert none_set.norm is None
+        assert none_set.get_norm() is None
+        assert none_set.colorbar is None
+        none_set.set_cmap("plasma")
+        assert none_set.cmap == "plasma"
+        norm = mcolors.Normalize(vmin=0.0, vmax=5.0)
+        none_set.set_norm(norm)
+        assert none_set.norm is norm
+
 
 class TestGrid:
     """Test the Grid class."""
@@ -2057,228 +1958,6 @@ class TestGrid:
 
         with pytest.raises(ValueError, match="at least 2 points"):
             Grid(np.array([0.0, 1.0]), np.array([0.0]))
-
-
-class TestStreamMask:
-    """Test the StreamMask class."""
-
-    def test_stream_mask_creation_scalar_density(self):
-        """Test StreamMask creation with scalar density."""
-        mask = StreamMask(1)
-
-        assert mask.nx == 30
-        assert mask.ny == 30
-        assert mask.shape == (30, 30)
-        assert np.all(mask._mask == 0)
-
-    def test_stream_mask_creation_tuple_density(self):
-        """Test StreamMask creation with tuple density."""
-        mask = StreamMask((2, 1.5))
-
-        assert mask.nx == 60
-        assert mask.ny == 45
-        assert mask.shape == (45, 60)
-
-    def test_stream_mask_negative_density_error(self):
-        """Test StreamMask with negative density raises error."""
-        with pytest.raises(ValueError, match="must be positive"):
-            StreamMask(-1)
-
-    def test_stream_mask_invalid_density_error(self):
-        """Test StreamMask with invalid density raises error."""
-        with pytest.raises(ValueError, match="must be a scalar or be of length 2"):
-            StreamMask([1, 2, 3])
-
-    def test_stream_mask_trajectory_tracking(self):
-        """Test trajectory tracking functionality."""
-        mask = StreamMask(1)
-
-        # Start trajectory
-        mask._start_trajectory(5, 5)
-        assert mask[5, 5] == 1
-        assert (5, 5) in mask._traj
-
-        # Update trajectory
-        mask._update_trajectory(6, 5)
-        assert mask[5, 6] == 1
-        assert (5, 6) in mask._traj
-
-        # Undo trajectory
-        mask._undo_trajectory()
-        assert mask[5, 5] == 0
-        assert mask[5, 6] == 0
-
-    def test_stream_mask_invalid_index_error(self):
-        """Test InvalidIndexError when updating occupied cell."""
-        mask = StreamMask(1)
-
-        # Start trajectory
-        mask._start_trajectory(5, 5)
-        mask._update_trajectory(6, 5, broken_streamlines=True)
-
-        # Try to re-enter an already occupied cell from a new position
-        with pytest.raises(InvalidIndexError):
-            mask._update_trajectory(5, 5, broken_streamlines=True)
-
-    def test_stream_mask_broken_streamlines_false(self):
-        """Test behavior when broken_streamlines=False."""
-        mask = StreamMask(1)
-
-        # Start trajectory
-        mask._start_trajectory(5, 5)
-
-        # Try to update to already occupied cell with broken_streamlines=False
-        # Should not raise error
-        mask._update_trajectory(5, 5, broken_streamlines=False)
-
-
-class TestDomainMap:
-    """Test the DomainMap class."""
-
-    @pytest.fixture
-    def sample_grid_and_mask(self):
-        """Create sample grid and mask for testing."""
-        x = np.linspace(0, 10, 11)
-        y = np.linspace(0, 5, 6)
-        grid = Grid(x, y)
-        mask = StreamMask(1)
-        return grid, mask
-
-    def test_domain_map_creation(self, sample_grid_and_mask):
-        """Test DomainMap creation."""
-        grid, mask = sample_grid_and_mask
-        dmap = DomainMap(grid, mask)
-
-        assert dmap.grid == grid
-        assert dmap.mask == mask
-
-        # Check conversion factors
-        assert dmap.x_grid2mask == (mask.nx - 1) / (grid.nx - 1)
-        assert dmap.y_grid2mask == (mask.ny - 1) / (grid.ny - 1)
-
-    def test_domain_map_coordinate_conversions(self, sample_grid_and_mask):
-        """Test coordinate conversion methods."""
-        grid, mask = sample_grid_and_mask
-        dmap = DomainMap(grid, mask)
-
-        # Test grid2mask conversion
-        xm, ym = dmap.grid2mask(5.0, 2.5)
-        assert isinstance(xm, int)
-        assert isinstance(ym, int)
-
-        # Test mask2grid conversion (should be approximately inverse)
-        xg, yg = dmap.mask2grid(xm, ym)
-        assert abs(xg - 5.0) < 1.0  # Allow for rounding
-        assert abs(yg - 2.5) < 1.0
-
-        # Test data2grid conversion
-        xg, yg = dmap.data2grid(5.0, 2.5)
-        assert xg == 5.0  # Grid spacing is 1.0
-        assert yg == 2.5
-
-        # Test grid2data conversion (should be inverse)
-        xd, yd = dmap.grid2data(xg, yg)
-        assert xd == 5.0
-        assert yd == 2.5
-
-    def test_domain_map_trajectory_methods(self, sample_grid_and_mask):
-        """Test trajectory-related methods."""
-        grid, mask = sample_grid_and_mask
-        dmap = DomainMap(grid, mask)
-
-        # Test start_trajectory
-        dmap.start_trajectory(5.0, 2.5)
-
-        # Test reset_start_point
-        dmap.reset_start_point(6.0, 3.0)
-
-        # Test update_trajectory
-        dmap.update_trajectory(6.5, 3.5)
-
-        # Test undo_trajectory
-        dmap.undo_trajectory()
-
-
-class TestUtilityFunctions:
-    """Test utility functions."""
-
-    def test_interpgrid_basic(self):
-        """Test basic interpgrid functionality."""
-        # Create simple 2D array
-        a = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype=float)
-
-        # Test interpolation at grid points
-        assert interpgrid(a, 0, 0) == 1
-        assert interpgrid(a, 1, 1) == 5
-        assert interpgrid(a, 2, 2) == 9
-
-        # Test interpolation between grid points
-        result = interpgrid(a, 0.5, 0.5)
-        expected = (1 + 2 + 4 + 5) / 4  # Bilinear interpolation
-        assert abs(result - expected) < 1e-10
-
-    def test_interpgrid_boundary_conditions(self):
-        """Test interpgrid at boundaries."""
-        a = np.array([[1, 2], [3, 4]], dtype=float)
-
-        # Test at maximum indices
-        assert interpgrid(a, 1, 1) == 4
-
-        # Test beyond boundaries (should clip)
-        assert interpgrid(a, 2, 2) == 4
-
-    def test_interpgrid_array_input_clips_to_domain(self):
-        """Array inputs beyond the grid should clip instead of indexing out."""
-        a = np.array([[1, 2], [3, 4]], dtype=float)
-        xi = np.array([0, 2, 3])
-        yi = np.array([0, 2, 3])
-
-        result = interpgrid(a, xi, yi)
-
-        np.testing.assert_allclose(result, np.array([1.0, 4.0, 4.0]))
-
-    def test_interpgrid_array_input(self):
-        """Test interpgrid with array inputs."""
-        a = np.array([[1, 2], [3, 4]], dtype=float)
-        xi = np.array([0, 1])
-        yi = np.array([0, 1])
-
-        result = interpgrid(a, xi, yi)
-        expected = np.array([1, 4])
-        np.testing.assert_array_equal(result, expected)
-
-    def test_interpgrid_masked_array(self):
-        """Test interpgrid with masked arrays."""
-        a = np.ma.array([[1, 2], [3, 4]], mask=[[False, True], [False, False]])
-
-        # This should raise TerminateTrajectory for masked values
-        with pytest.raises(TerminateTrajectory):
-            interpgrid(a, 1, 0)  # Access masked location
-
-
-class TestExceptionClasses:
-    """Test custom exception classes."""
-
-    def test_invalid_index_error(self):
-        """Test InvalidIndexError can be raised and caught."""
-        with pytest.raises(InvalidIndexError):
-            raise InvalidIndexError("Test error")
-
-    def test_terminate_trajectory(self):
-        """Test TerminateTrajectory can be raised and caught."""
-        with pytest.raises(TerminateTrajectory):
-            raise TerminateTrajectory("Test termination")
-
-    def test_out_of_bounds(self):
-        """Test OutOfBounds can be raised and caught."""
-        with pytest.raises(OutOfBounds):
-            raise OutOfBounds("Test out of bounds")
-
-    def test_exception_inheritance(self):
-        """Test that exceptions have correct inheritance."""
-        assert issubclass(InvalidIndexError, Exception)
-        assert issubclass(TerminateTrajectory, Exception)
-        assert issubclass(OutOfBounds, IndexError)
 
 
 class TestIntegration:
@@ -2486,6 +2165,129 @@ class TestVectorBugAndPerfRegressions:
             cv.lines.update_scalarmappable()
             after_colors = np.asarray(cv.lines.get_colors())
             assert not np.allclose(before_colors, after_colors)
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("arrowstyle", ["->", "-|>"])
+    def test_curly_vector_plot_set_direct_colorbar_and_scalarmappable_forwarding(
+        self, arrowstyle
+    ):
+        """fig.colorbar(cv, ax=ax) and ScalarMappable methods work directly on CurlyVectorPlotSet."""
+        from skybornplot._split_axes import _extract_mappable_target
+
+        fig, ax = plt.subplots(figsize=(6, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 10.0, 10)
+            y = np.linspace(0.0, 8.0, 8)
+            u = np.linspace(2.0, 18.0, 80).reshape(8, 10)
+            v = np.full_like(u, 1.0)
+            speed = np.hypot(u, v)
+
+            cv = curly_vector(
+                ax,
+                x,
+                y,
+                u,
+                v,
+                color=speed,
+                cmap="plasma",
+                vmin=0.0,
+                vmax=20.0,
+                arrowstyle=arrowstyle,
+                alpha=0.7,
+            )
+
+            assert _extract_mappable_target(cv, require_array=True) == (cv, cv.lines)
+            cb = fig.colorbar(cv, ax=ax)
+            assert cv.colorbar is cb
+            assert cv.lines.colorbar is cb
+            assert cv.callbacks is cv.lines.callbacks
+            assert cv.callbacksSM is cv.lines.callbacks
+            assert cb.cmap.name == "plasma"
+            assert cv.cmap.name == "plasma"
+            assert cv.get_cmap().name == "plasma"
+            assert cv.get_clim() == pytest.approx((0.0, 20.0))
+            assert cv.norm is cv.lines.norm
+            assert cv.get_norm() is cv.lines.norm
+            arr = cv.get_array()
+            assert arr is not None
+            np.testing.assert_array_equal(arr, cv.lines.get_array())
+            np.testing.assert_allclose(cv.to_rgba(10.0), cv.lines.to_rgba(10.0))
+
+            filled_heads = next(
+                (a for a in cv.arrows if isinstance(a, PolyCollection)), None
+            )
+            before_head_fc = (
+                np.asarray(filled_heads.get_facecolor()).copy()
+                if filled_heads is not None
+                else None
+            )
+
+            cv.set_clim(5.0, 15.0)
+            assert cv.get_clim() == pytest.approx((5.0, 15.0))
+            assert cv.lines.get_clim() == pytest.approx((5.0, 15.0))
+            assert cb.mappable.get_clim() == pytest.approx((5.0, 15.0))
+            if filled_heads is not None:
+                head_alpha = filled_heads.get_alpha()
+                after_clim_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                assert not np.allclose(before_head_fc, after_clim_fc)
+                expected_clim_fc = cv.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=head_alpha,
+                )
+                np.testing.assert_allclose(after_clim_fc, expected_clim_fc)
+
+            cv.set_cmap("viridis")
+            assert cv.cmap.name == "viridis"
+            assert cv.lines.get_cmap().name == "viridis"
+            if filled_heads is not None:
+                after_cmap_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                expected_cmap_fc = cv.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=head_alpha,
+                )
+                np.testing.assert_allclose(after_cmap_fc, expected_cmap_fc)
+
+            new_norm = mcolors.Normalize(vmin=2.0, vmax=12.0)
+            cv.set_norm(new_norm)
+            assert cv.norm is new_norm
+            assert cv.lines.norm is new_norm
+            assert cv.get_clim() == pytest.approx((2.0, 12.0))
+            if filled_heads is not None:
+                after_norm_fc = np.asarray(filled_heads.get_facecolor()).copy()
+                expected_norm_fc = cv.to_rgba(
+                    filled_heads._skyborn_head_scalars,
+                    alpha=head_alpha,
+                )
+                np.testing.assert_allclose(after_norm_fc, expected_norm_fc)
+        finally:
+            plt.close(fig)
+
+    def test_curly_vector_uniform_color_colorbar_and_extract_mappable_behavior(self):
+        """Uniform-color CurlyVectorPlotSet has no array and matches cv.lines colorbar behavior."""
+        from skybornplot._split_axes import _extract_mappable_target
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 4), dpi=100)
+        try:
+            x = np.linspace(0.0, 10.0, 8)
+            y = np.linspace(0.0, 8.0, 6)
+            u = np.ones((6, 8), dtype=float) * 4.0
+            v = np.ones((6, 8), dtype=float) * 1.0
+
+            cv1 = curly_vector(ax1, x, y, u, v, color="navy", arrowstyle="-|>")
+            cv2 = curly_vector(ax2, x, y, u, v, color="navy", arrowstyle="-|>")
+            assert cv1.get_array() is None
+            assert _extract_mappable_target(cv1, require_array=True) is None
+            try:
+                cb_lines = fig.colorbar(cv1.lines, ax=ax1)
+            except TypeError as exc:
+                with pytest.raises(TypeError, match="set_array"):
+                    fig.colorbar(cv2, ax=ax2)
+                assert "set_array" in str(exc)
+            else:
+                cb_result = fig.colorbar(cv2, ax=ax2)
+                assert cb_result.cmap.name == cb_lines.cmap.name
+                assert cb_result.mappable.get_clim() == cb_lines.mappable.get_clim()
         finally:
             plt.close(fig)
 

@@ -7,6 +7,7 @@ import sys
 import numpy as np
 
 from .._shared.coords import _is_geographic_crs
+from .._shared.optional import GEO_INSTALL_COMMAND, import_optional_dependency
 from .grid_prepare import (
     _normalize_regrid_shape,
     _prepare_source_vector_grid,
@@ -93,12 +94,12 @@ def _regrid_cartopy_vectors(
     *scalars,
     target_extent=None,
 ):
-    try:
-        from scipy.interpolate import RegularGridInterpolator
-    except ImportError as err:
-        raise ImportError(
-            "scipy is required for Cartopy projection regridding support."
-        ) from err
+    RegularGridInterpolator = import_optional_dependency(
+        "scipy.interpolate",
+        attr="RegularGridInterpolator",
+        feature="Cartopy projection regridding support",
+        install_command=GEO_INSTALL_COMMAND,
+    )
 
     _validate_cartopy_source_crs(src_crs)
 

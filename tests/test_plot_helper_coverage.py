@@ -49,25 +49,15 @@ from skybornplot._artists.vector_artists import (
 )
 from skybornplot._artists.vector_key_artist import CurlyVectorKey
 from skybornplot._core.geometry import (
-    _candidate_data_from_display_step,
     _display_points_to_data,
-    _display_step_to_data,
-    _display_to_data,
-    _evaluate_ncl_display_curve,
     _finite_difference_step,
     _local_display_jacobian,
-    _point_at_arc_distance_from_end,
-    _tip_display_geometry,
-    _tip_display_geometry_from_display_curve,
-    _trim_display_curve_from_end,
 )
-from skybornplot._core.legacy_stream import DomainMap, InvalidIndexError
 from skybornplot._core.native import (
     _call_native_sample_grid_field,
     _call_native_sample_grid_field_array,
     _call_native_thin_ncl_display_candidates,
     _call_native_thin_ncl_mapped_candidates,
-    _call_native_trace_ncl_direction,
     _call_native_trace_ncl_direction_with_display,
     _call_native_validate_display_curve,
 )
@@ -87,10 +77,7 @@ from skybornplot._core.vector_engine import (
     _prepare_ncl_center_candidates,
     _resolve_artist_coordinate_context,
     _resolve_ncl_length_scale,
-    _resolve_ncl_reference_length_px,
-    _sample_local_vector_state,
     _select_ncl_centers,
-    _trace_ncl_curve,
     _valid_ncl_center_candidates,
 )
 from skybornplot._shared.coords import (
@@ -639,81 +626,6 @@ class TestNativeHelpers:
             is None
         )
 
-    def test_call_native_trace_ncl_direction_handles_missing_context_and_shape_validation(
-        self,
-    ):
-        context = SimpleNamespace(
-            u=np.ones((2, 2)),
-            v=np.ones((2, 2)),
-            display_grid=np.ones((2, 2, 2)),
-            cell_valid=np.ones((1, 1), dtype=bool),
-            x_origin=0.0,
-            y_origin=0.0,
-            dx=1.0,
-            dy=1.0,
-            viewport_x0=0.0,
-            viewport_y0=0.0,
-            viewport_x1=1.0,
-            viewport_y1=1.0,
-        )
-
-        assert (
-            _call_native_trace_ncl_direction(
-                lambda **kwargs: np.array([[0.0, 0.0], [1.0, 1.0]]),
-                None,
-                np.array([0.0, 0.0]),
-                10.0,
-                1.0,
-                1.0,
-                1.0,
-            )
-            is None
-        )
-        with pytest.raises(RuntimeError, match="boom"):
-            _call_native_trace_ncl_direction(
-                lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
-                context,
-                np.array([0.0, 0.0]),
-                10.0,
-                1.0,
-                1.0,
-                1.0,
-            )
-        assert (
-            _call_native_trace_ncl_direction(
-                lambda **kwargs: np.array([1.0, 2.0]),
-                context,
-                np.array([0.0, 0.0]),
-                10.0,
-                1.0,
-                1.0,
-                1.0,
-            )
-            is None
-        )
-        curve = _call_native_trace_ncl_direction(
-            lambda **kwargs: np.array([[0.0, 0.0], [1.0, 1.0]]),
-            context,
-            np.array([0.0, 0.0]),
-            10.0,
-            1.0,
-            1.0,
-            1.0,
-        )
-        np.testing.assert_allclose(curve, np.array([[0.0, 0.0], [1.0, 1.0]]))
-        assert (
-            _call_native_trace_ncl_direction(
-                lambda **kwargs: None,
-                context,
-                np.array([0.0, 0.0]),
-                10.0,
-                1.0,
-                1.0,
-                1.0,
-            )
-            is None
-        )
-
     def test_native_trace_step_budget_scales_with_requested_length(self):
         captured = {}
         context = SimpleNamespace(
@@ -733,9 +645,10 @@ class TestNativeHelpers:
 
         def tracer(**kwargs):
             captured.update(kwargs)
-            return np.array([[0.0, 0.0], [1.0, 1.0]])
+            pts = np.array([[0.0, 0.0], [1.0, 1.0]])
+            return pts, pts
 
-        curve = _call_native_trace_ncl_direction(
+        traced = _call_native_trace_ncl_direction_with_display(
             tracer,
             context,
             np.array([0.0, 0.0]),
@@ -745,7 +658,7 @@ class TestNativeHelpers:
             1.0,
         )
 
-        assert curve is not None
+        assert traced is not None
         assert captured["max_steps"] == 2481
 
     def test_native_trace_long_slow_curve_reaches_requested_length(self):
@@ -1014,72 +927,7 @@ class TestGeometryHelpers:
         )
         assert _display_points_to_data(_BadTransform(), np.array([[1.0, 2.0]])) is None
 
-    def test_display_step_and_candidate_data_fallback_paths(self):
-        assert (
-            _display_step_to_data(
-                np.array([[1.0, 0.0], [0.0, 0.0]]),
-                np.array([1.0, 1.0]),
-            )
-            is None
-        )
-
-        candidate = _candidate_data_from_display_step(
-            current_data=np.array([0.0, 0.0]),
-            current_display=np.array([0.0, 0.0]),
-            candidate_display=np.array([2.0, 3.0]),
-            jacobian=np.zeros((2, 2)),
-            transform=Affine2D(),
-        )
-        np.testing.assert_allclose(candidate, np.array([2.0, 3.0]))
-
-    def test_arc_helpers_cover_edge_cases(self):
-        with pytest.raises(ValueError, match="at least one point"):
-            _point_at_arc_distance_from_end(np.empty((0, 2)), 1.0)
-
-        np.testing.assert_allclose(
-            _point_at_arc_distance_from_end(np.array([[5.0, 6.0]]), 10.0),
-            np.array([5.0, 6.0]),
-        )
-
-    def test_evaluate_curve_and_tip_geometry_handle_failures(self):
-        curve = np.array([[0.0, 0.0], [100.0, 0.0], [2000.0, 0.0]])
-        viewport = Bbox.from_bounds(0.0, 0.0, 100.0, 50.0)
-
-        display_curve, transform_failed = _evaluate_ncl_display_curve(
-            curve, _BadTransform()
-        )
-        assert display_curve is None
-        assert transform_failed is True
-
-        display_curve, transform_failed = _evaluate_ncl_display_curve(
-            curve, Affine2D(), viewport=viewport
-        )
-        assert display_curve is None
-        assert transform_failed is False
-        display_curve, transform_failed = _evaluate_ncl_display_curve(
-            curve, _BadTransform()
-        )
-        assert display_curve is None
-        assert transform_failed is True
-
-        assert (
-            _tip_display_geometry_from_display_curve(
-                np.array([[1.0, 1.0], [1.0, 1.0]]),
-                1.0,
-            )
-            is None
-        )
-        assert _tip_display_geometry(np.array([[0.0, 0.0]]), Affine2D(), 1.0) is None
-        assert (
-            _tip_display_geometry(
-                np.array([[0.0, 0.0], [1.0, 1.0]]),
-                _BadTransform(),
-                1.0,
-            )
-            is None
-        )
-
-    def test_finite_difference_local_jacobian_and_trim_helpers(self):
+    def test_finite_difference_and_local_jacobian_helpers(self):
         assert _finite_difference_step(1.0, 0.0, 2.0, 0.0) == 0.0
         assert _finite_difference_step(2.0, 0.0, 2.0, 0.5) == -0.5
         assert _finite_difference_step(0.0, 0.0, 0.0, 0.5) == 0.0
@@ -1100,45 +948,7 @@ class TestGeometryHelpers:
         jacobian = _local_display_jacobian(transform, np.array([0.5, 0.5]), grid)
         np.testing.assert_allclose(jacobian, np.array([[2.0, 0.0], [0.0, 3.0]]))
 
-        zero_curve = np.array([[0.0, 0.0], [0.0, 0.0]])
-        np.testing.assert_allclose(
-            _trim_display_curve_from_end(zero_curve, 1.0), zero_curve
-        )
-
-        long_curve = np.array([[0.0, 0.0], [1.0, 0.0]])
-        trimmed = _trim_display_curve_from_end(long_curve, 1.0)
-        assert trimmed.shape == (2, 2)
-        np.testing.assert_allclose(trimmed[-1], np.array([0.45, 0.0]))
-
-    def test_geometry_wrappers_cover_short_curves_and_display_quality_filters(self):
-        assert _display_to_data(_BadTransform(), np.array([1.0, 2.0])) is None
-
-        single_segment_curve = np.array([[0.0, 0.0], [1.0, 0.0]])
-        display_curve, transform_failed = _evaluate_ncl_display_curve(
-            single_segment_curve,
-            Affine2D(),
-        )
-        assert transform_failed is False
-        np.testing.assert_allclose(display_curve, single_segment_curve)
-
-        invalid_curve = np.array([[0.0, 0.0]])
-        assert _evaluate_ncl_display_curve(invalid_curve, Affine2D()) == (None, False)
-        flat_curve = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
-        assert _evaluate_ncl_display_curve(flat_curve, Affine2D()) == (None, False)
-
-        tortuous_curve = np.array(
-            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0], [2.0, 2.0]]
-        )
-        assert _evaluate_ncl_display_curve(tortuous_curve, Affine2D()) == (None, False)
-
-        sign_change_curve = np.array(
-            [[0.0, 0.0], [1.0, 0.0], [2.0, 1.0], [3.0, 0.0], [4.0, -1.0]]
-        )
-        assert _evaluate_ncl_display_curve(sign_change_curve, Affine2D()) == (
-            None,
-            False,
-        )
-
+    def test_local_display_jacobian_handles_tiny_grid_and_failing_step_transform(self):
         tiny_grid = SimpleNamespace(
             x_origin=0.0,
             y_origin=0.0,
@@ -1766,17 +1576,6 @@ class TestVectorEngineHelpers:
         assert inverse_transform is None
         assert baked is False
 
-        assert _resolve_ncl_reference_length_px(
-            1.0, 1.0, 2.0, 0.0, 0.0, 12.0
-        ) == pytest.approx(12.0)
-        assert _resolve_ncl_reference_length_px(
-            1.0, 5.0, 2.0, 9.0, 0.0, 12.0
-        ) == pytest.approx(9.0)
-        assert _resolve_ncl_reference_length_px(1.0, 5.0, 3.0, 0.0, 0.5, 12.0) > 0.0
-        assert _resolve_ncl_reference_length_px(
-            1.0, 5.0, 3.0, 0.0, 0.0, 12.0
-        ) == pytest.approx(7.2)
-
     def test_resolve_ncl_length_scale_covers_branch_matrix(self):
         same_mag = _resolve_ncl_length_scale(2.0, 2.0, 4.0, 8.0, 0.0, 12.0)
         assert same_mag["ref_length_px"] == pytest.approx(8.0)
@@ -1896,150 +1695,6 @@ class TestVectorEngineHelpers:
                 ),
             )
 
-        trace_fn = Mock(side_effect=[None, np.array([[0.0, 0.0], [1.0, 0.0]])])
-        forward = _trace_ncl_curve(
-            start_point=np.array([0.0, 0.0]),
-            total_length_px=4.0,
-            anchor="center",
-            grid=grid,
-            u=np.ones(grid.shape),
-            v=np.ones(grid.shape),
-            transform=Affine2D(),
-            step_px=1.0,
-            speed_scale=1.0,
-            viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-            trace_ncl_direction_fn=trace_fn,
-        )
-        np.testing.assert_allclose(forward, np.array([[0.0, 0.0], [1.0, 0.0]]))
-
-        trace_fn = Mock(side_effect=[np.array([[0.0, 0.0], [1.0, 0.0]]), None])
-        backward = _trace_ncl_curve(
-            start_point=np.array([0.0, 0.0]),
-            total_length_px=4.0,
-            anchor="center",
-            grid=grid,
-            u=np.ones(grid.shape),
-            v=np.ones(grid.shape),
-            transform=Affine2D(),
-            step_px=1.0,
-            speed_scale=1.0,
-            viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-            trace_ncl_direction_fn=trace_fn,
-        )
-        np.testing.assert_allclose(backward, np.array([[1.0, 0.0], [0.0, 0.0]]))
-
-        backward_only = _trace_ncl_curve(
-            start_point=np.array([0.0, 0.0]),
-            total_length_px=4.0,
-            anchor="head",
-            grid=grid,
-            u=np.ones(grid.shape),
-            v=np.ones(grid.shape),
-            transform=Affine2D(),
-            step_px=1.0,
-            speed_scale=1.0,
-            viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-            trace_ncl_direction_fn=lambda *args, **kwargs: np.array(
-                [[0.0, 0.0], [1.0, 0.0]]
-            ),
-        )
-        np.testing.assert_allclose(backward_only, np.array([[1.0, 0.0], [0.0, 0.0]]))
-
-        trace_fn = Mock(side_effect=[None, None])
-        assert (
-            _trace_ncl_curve(
-                start_point=np.array([0.0, 0.0]),
-                total_length_px=4.0,
-                anchor="center",
-                grid=grid,
-                u=np.ones(grid.shape),
-                v=np.ones(grid.shape),
-                transform=Affine2D(),
-                step_px=1.0,
-                speed_scale=1.0,
-                viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-                trace_ncl_direction_fn=trace_fn,
-            )
-            is None
-        )
-
-        trace_fn = Mock(
-            side_effect=[
-                np.array([[0.0, 0.0], [-1.0, 0.0]]),
-                np.array([[0.0, 0.0], [1.0, 0.0]]),
-            ]
-        )
-        centered = _trace_ncl_curve(
-            start_point=np.array([0.0, 0.0]),
-            total_length_px=4.0,
-            anchor="center",
-            grid=grid,
-            u=np.ones(grid.shape),
-            v=np.ones(grid.shape),
-            transform=Affine2D(),
-            step_px=1.0,
-            speed_scale=1.0,
-            viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-            trace_ncl_direction_fn=trace_fn,
-        )
-        np.testing.assert_allclose(
-            centered,
-            np.array([[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]]),
-        )
-
-        tail_curve = _trace_ncl_curve(
-            start_point=np.array([0.0, 0.0]),
-            total_length_px=4.0,
-            anchor="tail",
-            grid=grid,
-            u=np.ones(grid.shape),
-            v=np.ones(grid.shape),
-            transform=Affine2D(),
-            step_px=1.0,
-            speed_scale=1.0,
-            viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-            trace_ncl_direction_fn=lambda *args, **kwargs: np.array(
-                [[0.0, 0.0], [1.0, 0.0]]
-            ),
-        )
-        np.testing.assert_allclose(tail_curve, np.array([[0.0, 0.0], [1.0, 0.0]]))
-
-        assert (
-            _trace_ncl_curve(
-                start_point=np.array([0.0, 0.0]),
-                total_length_px=4.0,
-                anchor="head",
-                grid=grid,
-                u=np.ones(grid.shape),
-                v=np.ones(grid.shape),
-                transform=Affine2D(),
-                step_px=1.0,
-                speed_scale=1.0,
-                viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-                trace_ncl_direction_fn=lambda *args, **kwargs: None,
-            )
-            is None
-        )
-
-        assert (
-            _trace_ncl_curve(
-                start_point=np.array([0.0, 0.0]),
-                total_length_px=0.0,
-                anchor="tail",
-                grid=grid,
-                u=np.ones(grid.shape),
-                v=np.ones(grid.shape),
-                transform=Affine2D(),
-                step_px=1.0,
-                speed_scale=1.0,
-                viewport=Bbox.from_bounds(0.0, 0.0, 10.0, 10.0),
-                trace_ncl_direction_fn=lambda *args, **kwargs: np.array(
-                    [[0.0, 0.0], [1.0, 0.0]]
-                ),
-            )
-            is None
-        )
-
         calls = {"count": 0}
 
         def _trace_curve(**kwargs):
@@ -2134,107 +1789,6 @@ class TestVectorEngineHelpers:
                     _ for _ in ()
                 ).throw(TypeError("unexpected failure")),
             )
-
-    def test_tip_display_geometry_uses_explicit_display_curve(self):
-        curve = np.array([[0.0, 0.0], [1.0, 0.0]], dtype=float)
-        display_curve = np.array([[10.0, 10.0], [20.0, 10.0]], dtype=float)
-        tip, direction = _tip_display_geometry(
-            curve,
-            Affine2D(),
-            2.0,
-            display_curve=display_curve,
-        )
-        np.testing.assert_allclose(tip, np.array([20.0, 10.0]))
-        np.testing.assert_allclose(direction, np.array([1.0, 0.0]))
-
-    def test_sample_local_vector_state_handles_sampler_transform_and_norm_failures(
-        self,
-    ):
-        grid = _make_test_grid()
-        point = np.array([0.5, 0.5])
-        transform = Affine2D()
-
-        assert (
-            _sample_local_vector_state(
-                grid,
-                np.ones(grid.shape),
-                np.ones(grid.shape),
-                transform,
-                point,
-                sample_grid_field_fn=lambda grid, field, x, y: None,
-                local_display_jacobian_fn=lambda transform, point, grid: np.eye(2),
-            )
-            is None
-        )
-        assert (
-            _sample_local_vector_state(
-                grid,
-                np.ones(grid.shape),
-                np.ones(grid.shape),
-                transform,
-                point,
-                display_sampler=SimpleNamespace(sample=lambda point: None),
-                sample_grid_field_fn=lambda grid, field, x, y: 1.0,
-                local_display_jacobian_fn=lambda transform, point, grid: np.eye(2),
-            )
-            is None
-        )
-        assert (
-            _sample_local_vector_state(
-                grid,
-                np.ones(grid.shape),
-                np.ones(grid.shape),
-                transform,
-                point,
-                sample_grid_field_fn=lambda grid, field, x, y: 1.0,
-                local_display_jacobian_fn=lambda transform, point, grid: None,
-            )
-            is None
-        )
-
-        class BadPointTransform:
-            def transform(self, values):
-                return np.array([[np.nan, np.nan]])
-
-        assert (
-            _sample_local_vector_state(
-                grid,
-                np.ones(grid.shape),
-                np.ones(grid.shape),
-                BadPointTransform(),
-                point,
-                sample_grid_field_fn=lambda grid, field, x, y: 1.0,
-                local_display_jacobian_fn=lambda transform, point, grid: np.eye(2),
-            )
-            is None
-        )
-        assert (
-            _sample_local_vector_state(
-                grid,
-                np.ones(grid.shape),
-                np.ones(grid.shape),
-                transform,
-                point,
-                sample_grid_field_fn=lambda grid, field, x, y: 0.0,
-                local_display_jacobian_fn=lambda transform, point, grid: np.eye(2),
-            )
-            is None
-        )
-
-        state = _sample_local_vector_state(
-            grid,
-            np.ones(grid.shape),
-            np.ones(grid.shape),
-            transform,
-            point,
-            display_sampler=SimpleNamespace(
-                sample=lambda point: (np.array([1.0, 2.0]), np.eye(2))
-            ),
-            sample_grid_field_fn=lambda grid, field, x, y: 2.0,
-            local_display_jacobian_fn=lambda transform, point, grid: np.eye(2),
-        )
-        assert state[0].tolist() == [1.0, 2.0]
-        assert state[3] == pytest.approx(np.hypot(2.0, 2.0))
 
     def test_grid_validation_covers_remaining_error_paths(self):
         with pytest.raises(ValueError, match="'x' can have at maximum 2 dimensions"):
@@ -2735,24 +2289,6 @@ class TestScatterCoverage:
 
 class TestStyleAndGeometryCoverage:
     def test_geometry_style_and_thinning_helpers_cover_remaining_branches(self):
-        curve = np.array([[0.0, 0.0], [1.0, 1.0]])
-
-        class _NonfiniteTransform:
-            def transform(self, values):
-                del values
-                return np.array([[0.0, 0.0], [np.nan, 1.0]])
-
-        assert _tip_display_geometry(curve, _NonfiniteTransform(), 1.0) is None
-        assert (
-            _tip_display_geometry(
-                curve,
-                Affine2D(),
-                1.0,
-                display_curve=np.array([[0.0, 0.0], [np.nan, 1.0]]),
-            )
-            is None
-        )
-
         fig, ax = plt.subplots(figsize=(4, 3))
         try:
             head_length, head_width = _curly_head_axes_dimensions(
@@ -2770,21 +2306,6 @@ class TestStyleAndGeometryCoverage:
             _normalize_curly_pivot("corner")
 
         assert _resolve_curly_anchor_alias("center", "mid") == "center"
-
-
-class TestLegacyStreamCoverage:
-    def test_domain_map_rejects_out_of_grid_trajectory_updates(self):
-        grid = SimpleNamespace(nx=3, ny=3, dx=1.0, dy=1.0)
-        grid.within_grid = lambda xg, yg: 0.0 <= xg <= 2.0 and 0.0 <= yg <= 2.0
-        mask = SimpleNamespace(
-            nx=3,
-            ny=3,
-            _update_trajectory=Mock(),
-        )
-
-        domain = DomainMap(grid, mask)
-        with pytest.raises(InvalidIndexError):
-            domain.update_trajectory(3.0, 1.0)
 
 
 class TestVectorArtistCoverage:
@@ -3539,21 +3060,6 @@ class TestVectorWrapperCoverage:
         display_curve = np.array([[2.0, 2.0], [3.0, 2.0]])
         original_trace_with_display = vector_module._trace_ncl_direction_with_display
 
-        wrapped = _trace_ncl_curve(
-            start_point=np.array([0.0, 0.0]),
-            total_length_px=4.0,
-            anchor="tail",
-            grid=grid,
-            u=np.ones(grid.shape),
-            v=np.ones(grid.shape),
-            transform=Affine2D(),
-            step_px=1.0,
-            speed_scale=1.0,
-            viewport=viewport,
-            trace_ncl_direction_fn=lambda *args, **kwargs: curve,
-        )
-        np.testing.assert_allclose(wrapped, curve)
-
         assert (
             vector_module._trace_ncl_curve_with_display(
                 start_point=np.array([0.0, 0.0]),
@@ -3768,42 +3274,6 @@ class TestVectorWrapperCoverage:
 
 class TestPlotGeometryAndBugFixRegressions:
     def test_geometry_helpers_cover_edge_branches(self):
-        from matplotlib.transforms import IdentityTransform
-
-        # Non-finite display_step in _display_step_to_data
-        assert _display_step_to_data(np.eye(2), np.array([np.inf, 1.0])) is None
-
-        # Zero chord_length in _evaluate_ncl_display_curve
-        closed_zero_chord = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 0.0]])
-        assert _evaluate_ncl_display_curve(closed_zero_chord, IdentityTransform()) == (
-            None,
-            False,
-        )
-
-        # High total_turn (> 120 deg) with low tortuosity and no sign changes
-        headings_deg = [0.0, 42.0, 84.0, 126.0]
-        lengths = [10.0, 1.0, 1.0, 1.0]
-        pts = [np.array([0.0, 0.0])]
-        for h_deg, seg_len in zip(headings_deg, lengths):
-            rad = np.deg2rad(h_deg)
-            pts.append(pts[-1] + seg_len * np.array([np.cos(rad), np.sin(rad)]))
-        assert _evaluate_ncl_display_curve(np.asarray(pts), IdentityTransform()) == (
-            None,
-            False,
-        )
-
-        # S-curve sign_changes > 0 and total_turn > 70 deg
-        s_headings = [0.0, 40.0, 0.0]
-        s_lengths = [10.0, 1.0, 1.0]
-        s_pts = [np.array([0.0, 0.0])]
-        for h_deg, seg_len in zip(s_headings, s_lengths):
-            rad = np.deg2rad(h_deg)
-            s_pts.append(s_pts[-1] + seg_len * np.array([np.cos(rad), np.sin(rad)]))
-        assert _evaluate_ncl_display_curve(np.asarray(s_pts), IdentityTransform()) == (
-            None,
-            False,
-        )
-
         # _local_display_jacobian error and non-finite shifted transform branches
         grid = Grid(np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0, 2.0]))
         failing_shift = Mock()
@@ -3820,22 +3290,6 @@ class TestPlotGeometryAndBugFixRegressions:
             np.array([[0.0, 1.0]]),
         ]
         assert _local_display_jacobian(nonfinite_shift, [1.0, 1.0], grid) is None
-
-        # _trim_display_curve_from_end short/zero-distance/zero-segment branches
-        single = np.array([[1.0, 2.0]])
-        assert _trim_display_curve_from_end(single, 3.0) is single
-        line = np.array([[0.0, 0.0], [10.0, 0.0]])
-        assert _trim_display_curve_from_end(line, 0.0) is line
-
-        with_zero_tail = np.array([[0.0, 0.0], [10.0, 0.0], [11.0, 0.0], [11.0, 0.0]])
-        trimmed = _trim_display_curve_from_end(with_zero_tail, 2.0)
-        np.testing.assert_allclose(trimmed[-1], [9.0, 0.0])
-
-        # _point_at_arc_distance_from_end traversing multiple segments
-        l_shape = np.array([[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]])
-        np.testing.assert_allclose(
-            _point_at_arc_distance_from_end(l_shape, 2.0), [1.0, 0.0]
-        )
 
     def test_curly_vector_ref_length_px_masked_array_and_transposed_dataset(self):
         from skybornplot import (
