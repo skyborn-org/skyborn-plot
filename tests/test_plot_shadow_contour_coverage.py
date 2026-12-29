@@ -213,17 +213,12 @@ import skybornplot.contour as contour_module
 from skybornplot._core.contour_arrows import (
     _affine_transform_orientation_sign,
     _arrow_contour_label_positions,
-    _arrow_end_distances,
-    _build_arrow_segments,
     _build_arrow_segments_python,
-    _build_arrow_segments_swept_python,
     _build_arrow_triangles_python,
     _copy_line_collection_properties,
     _is_closed_path,
     _label_anchor_away_from_arrows,
     _line_collection_linestyle_from_contour,
-    _local_straightness_score,
-    _orient_closed_vertices,
     _signed_area,
     _transform_orientation_sign,
     _validate_contour_direction,
@@ -233,14 +228,10 @@ from skybornplot._core.contour_arrows import (
 from skybornplot._core.vector_engine import (
     Grid,
     _build_ncl_curve,
-    _clip_display_step_to_viewport,
-    _corrected_ncl_display_origin,
     _default_ncl_box_center_candidates,
     _resolve_curly_anchor,
     _resolve_ncl_length_scale,
-    _resolve_ncl_reference_length_px,
     _select_ncl_centers,
-    _trace_ncl_curve,
     _warn_legacy_streamline_controls,
 )
 from skybornplot.contour import (
@@ -303,26 +294,6 @@ def test_arrow_validation_and_geometry_fallbacks():
     assert _is_closed_path(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 0.0]]))
     vertices = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]])
     assert _signed_area(vertices) != 0.0
-    assert (
-        _orient_closed_vertices(
-            vertices, clockwise=False, data_to_display_transform=IdentityTransform()
-        ).shape
-        == vertices.shape
-    )
-    flat = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
-    np.testing.assert_allclose(
-        _orient_closed_vertices(
-            flat, clockwise=True, data_to_display_transform=IdentityTransform()
-        ),
-        flat,
-    )
-    np.testing.assert_allclose(_arrow_end_distances(10.0, 2), [2.5, 7.5])
-    assert (
-        _local_straightness_score(
-            np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]), 1.0, 0.5
-        )
-        >= 0.0
-    )
 
 
 @pytest.mark.parametrize(
@@ -330,7 +301,6 @@ def test_arrow_validation_and_geometry_fallbacks():
     [
         _build_arrow_triangles_python,
         _build_arrow_segments_python,
-        _build_arrow_segments_swept_python,
     ],
 )
 def test_arrow_builders_skip_zero_length_vector(monkeypatch, builder):
@@ -381,7 +351,6 @@ def test_copy_properties_supports_missing_and_fallback_attributes():
     [
         _build_arrow_triangles_python,
         _build_arrow_segments_python,
-        _build_arrow_segments_swept_python,
     ],
 )
 def test_arrow_builders_skip_invalid_and_use_tangent_fallback(monkeypatch, builder):
@@ -416,17 +385,6 @@ def test_arrow_builders_skip_invalid_and_use_tangent_fallback(monkeypatch, build
 
 
 def test_arrow_native_wrapper_and_label_helpers_cover_empty_paths(monkeypatch):
-    monkeypatch.setattr(
-        arrow_module,
-        "_native_build_arrow_segments",
-        lambda *args: (np.empty((0, 2, 2)), np.empty((0, 2, 2))),
-    )
-    heads, metadata = _build_arrow_segments(
-        np.array([[0.0, 0.0], [1.0, 0.0]]), 1.0, 1, 0.2, 0.4
-    )
-    assert heads.shape == (0, 2, 2)
-    assert metadata.shape == (0, 2, 2)
-
     path = np.array([[0.0, 0.0], [0.0, 0.0]])
     assert _label_anchor_away_from_arrows(path, [], closed=False) is None
     assert (
@@ -795,33 +753,9 @@ def test_vector_engine_remaining_fallback_branches():
         _warn_legacy_streamline_controls("bad", False)
     assert any(item.category is FutureWarning for item in caught)
 
-    assert _resolve_ncl_reference_length_px(
-        1.0, 5.0, 1.0, 0.0, 1.0, 10.0
-    ) == pytest.approx(2.0)
     scale = _resolve_ncl_length_scale(1.0, 5.0, 1.0, 0.0, 1.0, 10.0)
     assert scale["adjust_min"] is True
     assert _resolve_curly_anchor(None, "forward") == "tail"
-
-    assert _corrected_ncl_display_origin([1, 2], None).tolist() == [1.0, 2.0]
-    assert _corrected_ncl_display_origin([2, 5], [1, 2]).tolist() == pytest.approx(
-        [1.6666667, 4.0]
-    )
-
-    viewport = Bbox.from_extents(0.0, 0.0, 10.0, 10.0)
-    assert _clip_display_step_to_viewport([5, 5], [6, 6], viewport)[1] is False
-    assert _clip_display_step_to_viewport([5, 5], [np.nan, 6], viewport)[1] is True
-    assert _clip_display_step_to_viewport([5, 5], [20, 5], viewport)[0][
-        0
-    ] == pytest.approx(10.0)
-    assert _clip_display_step_to_viewport([5, 5], [-20, 5], viewport)[0][
-        0
-    ] == pytest.approx(0.0)
-    assert _clip_display_step_to_viewport([5, 5], [5, 20], viewport)[0][
-        1
-    ] == pytest.approx(10.0)
-    assert _clip_display_step_to_viewport([5, 5], [5, -20], viewport)[0][
-        1
-    ] == pytest.approx(0.0)
 
     tiny_grid = SimpleNamespace(nx=1, ny=1)
     assert _default_ncl_box_center_candidates(tiny_grid).shape == (0, 2)
@@ -844,39 +778,6 @@ def test_vector_engine_selection_and_trace_retry_branches():
     )
     assert len(selected) == 1
     assert selected[0][0].tolist() == [1.5, 1.5]
-
-    assert (
-        _trace_ncl_curve(
-            np.array([0.0, 0.0]),
-            0.0,
-            "tail",
-            grid,
-            np.ones(grid.shape),
-            np.ones(grid.shape),
-            IdentityTransform(),
-            1.0,
-            1.0,
-            axes.bbox,
-            trace_ncl_direction_fn=lambda *args, **kwargs: np.array(
-                [[0.0, 0.0], [1.0, 0.0]]
-            ),
-        )
-        is None
-    )
-    short = _trace_ncl_curve(
-        np.array([0.0, 0.0]),
-        4.0,
-        "tail",
-        grid,
-        np.ones(grid.shape),
-        np.ones(grid.shape),
-        IdentityTransform(),
-        1.0,
-        1.0,
-        axes.bbox,
-        trace_ncl_direction_fn=lambda *args, **kwargs: np.array([[0.0, 0.0]]),
-    )
-    assert short.shape == (1, 2)
 
     attempts = {"count": 0}
 

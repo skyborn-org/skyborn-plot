@@ -53,12 +53,122 @@ class _PlotSetBase:
                 artist.set_zorder(z_val)
 
 
-class _VectorPlotSetBase(_PlotSetBase):
+class _ScalarMappablePlotSetBase(_PlotSetBase):
+    """Shared ScalarMappable forwarding for plot sets backed by a Matplotlib mappable."""
+
+    _cmap_fallback: Any = None
+    _norm_fallback: Any = None
+
+    @property
+    def _mappable(self) -> Any:
+        return None
+
+    def _on_mappable_changed(self) -> None:
+        pass
+
+    @property
+    def cmap(self) -> Any:
+        mappable = self._mappable
+        if mappable is None:
+            return self._cmap_fallback
+        return mappable.cmap
+
+    @cmap.setter
+    def cmap(self, value: Any) -> None:
+        self.set_cmap(value)
+
+    @property
+    def norm(self) -> Any:
+        mappable = self._mappable
+        if mappable is None:
+            return self._norm_fallback
+        return mappable.norm
+
+    @norm.setter
+    def norm(self, value: Any) -> None:
+        self.set_norm(value)
+
+    @property
+    def colorbar(self) -> Any:
+        mappable = self._mappable
+        return getattr(mappable, "colorbar", None) if mappable is not None else None
+
+    @colorbar.setter
+    def colorbar(self, value: Any) -> None:
+        self._mappable.colorbar = value
+
+    @property
+    def callbacks(self) -> Any:
+        return self._mappable.callbacks
+
+    @property
+    def callbacksSM(self) -> Any:
+        return self._mappable.callbacks
+
+    def get_array(self) -> Any:
+        return self._mappable.get_array()
+
+    def set_array(self, array: Any) -> None:
+        self._mappable.set_array(array)
+
+    def get_cmap(self) -> Any:
+        mappable = self._mappable
+        if mappable is None:
+            return self._cmap_fallback
+        return mappable.get_cmap()
+
+    def set_cmap(self, cmap: Any) -> None:
+        self._cmap_fallback = cmap
+        mappable = self._mappable
+        if mappable is not None:
+            mappable.set_cmap(cmap)
+            self._on_mappable_changed()
+
+    def get_clim(self) -> tuple[float | None, float | None]:
+        return self._mappable.get_clim()
+
+    def set_clim(self, vmin: Any = None, vmax: Any = None) -> None:
+        self._mappable.set_clim(vmin, vmax)
+        self._on_mappable_changed()
+
+    def get_norm(self) -> Any:
+        return self.norm
+
+    def set_norm(self, norm: Any) -> None:
+        self._norm_fallback = norm
+        mappable = self._mappable
+        if mappable is not None:
+            mappable.set_norm(norm)
+            self._on_mappable_changed()
+
+    def to_rgba(
+        self, x: Any, alpha: Any = None, bytes: bool = False, norm: bool = True
+    ) -> Any:
+        return self._mappable.to_rgba(x, alpha=alpha, bytes=bytes, norm=norm)
+
+    def autoscale(self) -> None:
+        self._mappable.autoscale()
+        self._on_mappable_changed()
+
+    def autoscale_None(self) -> None:
+        self._mappable.autoscale_None()
+        self._on_mappable_changed()
+
+    def changed(self) -> None:
+        self._mappable.changed()
+        self._on_mappable_changed()
+
+
+class _VectorPlotSetBase(_ScalarMappablePlotSetBase):
     """Shared lifecycle and cleanup methods for Skyborn vector/streamline plot sets."""
 
     lines: Any
     arrows: tuple[Any, ...]
     zero_field_text: Any
+
+    @property
+    def _mappable(self) -> Any:
+        return self.lines
 
     def _iter_artists(self) -> Iterable[Any]:
         yield self.lines
@@ -116,7 +226,8 @@ class CurlyVectorPlotSet(_VectorPlotSetBase):
         self.axes = axes
         self.linewidth = linewidth
         self.color = color
-        self.cmap = cmap
+        self._cmap_fallback = cmap
+        self._norm_fallback = None
         self.arrowsize = arrowsize
         self.arrowstyle = arrowstyle
         self.start_points = start_points
@@ -215,8 +326,8 @@ class StreamlinePlotSet(_VectorPlotSetBase):
         self.axes = axes
         self.linewidth = linewidth
         self.color = color
-        self.cmap = cmap
-        self.norm = norm
+        self._cmap_fallback = cmap
+        self._norm_fallback = norm
         self.arrowsize = arrowsize
         self.arrowstyle = arrowstyle
         self.start_points = start_points
@@ -304,7 +415,7 @@ class RepelLabelSet(_PlotSetBase):
             self._geometry.refresh(renderer=renderer)
 
 
-class _ImagePlotSetBase(_PlotSetBase):
+class _ImagePlotSetBase(_ScalarMappablePlotSetBase):
     """Shared container for AxesImage-backed raster and flow plots supporting colorbar & lifecycle."""
 
     def __init__(
@@ -327,83 +438,6 @@ class _ImagePlotSetBase(_PlotSetBase):
     @property
     def _mappable(self) -> Any:
         return self.image
-
-    def _on_mappable_changed(self) -> None:
-        pass
-
-    @property
-    def cmap(self) -> Any:
-        return self._mappable.cmap
-
-    @cmap.setter
-    def cmap(self, value: Any) -> None:
-        self.set_cmap(value)
-
-    @property
-    def norm(self) -> Any:
-        return self._mappable.norm
-
-    @norm.setter
-    def norm(self, value: Any) -> None:
-        self.set_norm(value)
-
-    @property
-    def colorbar(self) -> Any:
-        return getattr(self._mappable, "colorbar", None)
-
-    @colorbar.setter
-    def colorbar(self, value: Any) -> None:
-        self._mappable.colorbar = value
-
-    @property
-    def callbacks(self) -> Any:
-        return self._mappable.callbacks
-
-    @property
-    def callbacksSM(self) -> Any:
-        return self._mappable.callbacks
-
-    def get_array(self) -> Any:
-        return self._mappable.get_array()
-
-    def set_array(self, array: Any) -> None:
-        self._mappable.set_array(array)
-
-    def get_cmap(self) -> Any:
-        return self._mappable.get_cmap()
-
-    def set_cmap(self, cmap: Any) -> None:
-        self._mappable.set_cmap(cmap)
-        self._on_mappable_changed()
-
-    def get_clim(self) -> tuple[float | None, float | None]:
-        return self._mappable.get_clim()
-
-    def set_clim(self, vmin: Any = None, vmax: Any = None) -> None:
-        self._mappable.set_clim(vmin, vmax)
-        self._on_mappable_changed()
-
-    def get_norm(self) -> Any:
-        return self._mappable.norm
-
-    def set_norm(self, norm: Any) -> None:
-        self._mappable.set_norm(norm)
-        self._on_mappable_changed()
-
-    def to_rgba(self, x: Any, alpha: Any = None, bytes: bool = False, norm: bool = True) -> Any:
-        return self._mappable.to_rgba(x, alpha=alpha, bytes=bytes, norm=norm)
-
-    def autoscale(self) -> None:
-        self._mappable.autoscale()
-        self._on_mappable_changed()
-
-    def autoscale_None(self) -> None:
-        self._mappable.autoscale_None()
-        self._on_mappable_changed()
-
-    def changed(self) -> None:
-        self._mappable.changed()
-        self._on_mappable_changed()
 
     def get_alpha(self) -> float | None:
         return self.image.get_alpha()

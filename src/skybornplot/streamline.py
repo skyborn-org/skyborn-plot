@@ -37,10 +37,10 @@ _STYLE_ALIAS_NAMES = (
 
 def _streamline_from_dataset(
     ds: xr.Dataset,
-    x: Hashable,
-    y: Hashable,
-    u: Hashable,
-    v: Hashable,
+    x: Hashable | None = None,
+    y: Hashable | None = None,
+    u: Hashable | None = None,
+    v: Hashable | None = None,
     ax: Axes | None = None,
     density: Any = 1,
     linewidth: Any = None,
@@ -333,6 +333,10 @@ def streamline(*args: Any, **kwargs: Any) -> StreamlinePlotSet:
     - ``streamline(ax, x, y, u, v, ...)``
     - ``streamline(x, y, u, v, ..., ax=ax)``
     - ``streamline(x, y, u, v, ...)``
+    - ``streamline(ax, u_da, v_da, ...)``
+    - ``streamline(u_da, v_da, ..., ax=ax)``
+    - ``streamline(u=u_da, v=v_da, ...)``
+    - ``streamline(ds, u="u", v="v", ax=ax, ...)``
     - ``streamline(ds, x="lon", y="lat", u="u", v="v", ax=ax, ...)``
     """
     return _entry_adapter._dispatch_grid_plot(
