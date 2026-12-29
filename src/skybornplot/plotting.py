@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
-from collections.abc import Iterable
+from typing import Any, Literal, overload
+import warnings
 
 import matplotlib as mpl
 import matplotlib.dates as mdates
@@ -10,10 +11,12 @@ import matplotlib.pyplot as plt
 import matplotlib.transforms as mtransforms
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from matplotlib.image import AxesImage
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path
 
+from ._shared.axes import _looks_like_axes
 from ._split_axes import SplitVerticalAxes, split_vertical_axes
 
 __all__ = [
@@ -23,6 +26,7 @@ __all__ = [
     "add_equal_axes",
     "add_centered_axes",
     "createFigure",
+    "create_figure",
     "gradient_fill_between",
 ]
 
@@ -41,6 +45,36 @@ class GradientFillBetween:
                 artist.remove()
             except ValueError:
                 pass
+
+    def _repr_spec(self) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        from ._repr import cmap_name
+
+        badges = [f"images={len(self.images)}", f"clip_paths={len(self.clip_paths)}"]
+        fields: list[tuple[str, Any]] = [
+            ("images", len(self.images)),
+            ("clip_paths", len(self.clip_paths)),
+        ]
+        if self.images:
+            first = self.images[0]
+            cm = cmap_name(getattr(first, "cmap", None))
+            if cm is not None:
+                fields.append(("cmap", cm))
+            alpha = first.get_alpha() if hasattr(first, "get_alpha") else None
+            if alpha is not None:
+                fields.append(("alpha", alpha))
+        return "skybornplot.GradientFillBetween", badges, fields
+
+    def __repr__(self) -> str:
+        from ._repr import render_text_card
+
+        title, badges, fields = self._repr_spec()
+        return render_text_card(title, badges=badges, fields=fields)
+
+    def _repr_html_(self) -> str:
+        from ._repr import render_html_card
+
+        title, badges, fields = self._repr_spec()
+        return render_html_card(title, badges=badges, fields=fields)
 
 
 def add_equal_axes(ax, loc, pad, width):
@@ -210,12 +244,51 @@ def add_centered_axes(
     return fig.add_axes(bbox_new.bounds)
 
 
-def createFigure(figsize=(12, 8), dpi=300, subplotAdj=None, **kwargs):
-    figsize = figsize
+def create_figure(
+    figsize: tuple[float, float] = (12, 8),
+    dpi: float = 300,
+    subplot_adj: Mapping[str, float] | None = None,
+    **kwargs: Any,
+) -> Figure:
+    """Create a Matplotlib figure with optional subplot-layout adjustments.
+
+    Parameters
+    ----------
+    figsize : tuple[float, float], default: (12, 8)
+        Width and height of the figure in inches.
+    dpi : float, default: 300
+        Resolution of the figure in dots per inch.
+    subplot_adj : Mapping[str, float], optional
+        Keyword arguments forwarded to ``figure.subplots_adjust`` on the
+        newly created figure (such as ``left``, ``right``, ``top``,
+        ``bottom``, ``wspace``, and ``hspace``).
+    **kwargs
+        Additional keyword arguments forwarded to :func:`matplotlib.pyplot.figure`.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The newly created figure instance.
+    """
     figure = plt.figure(figsize=figsize, dpi=dpi, **kwargs)
-    if subplotAdj is not None:
-        plt.subplots_adjust(**subplotAdj)
+    if subplot_adj is not None:
+        figure.subplots_adjust(**subplot_adj)
     return figure
+
+
+def createFigure(
+    figsize: tuple[float, float] = (12, 8),
+    dpi: float = 300,
+    subplotAdj: Mapping[str, float] | None = None,
+    **kwargs: Any,
+) -> Figure:
+    """Deprecated alias for :func:`create_figure`."""
+    warnings.warn(
+        "createFigure is deprecated; use create_figure instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return create_figure(figsize=figsize, dpi=dpi, subplot_adj=subplotAdj, **kwargs)
 
 
 def _filled_float64_array(values: Any) -> np.ndarray:
@@ -418,12 +491,44 @@ def _gradient_segment(
     return image, patch
 
 
+@overload
 def gradient_fill_between(
     ax: Axes,
     x: Any,
     y1: Any,
     y2: Any = 0,
+    /,
     *,
+    cmap: Any = "YlOrBr",
+    alpha: float = 1.0,
+    resolution: Any = "auto",
+    interpolation: str = "bicubic",
+    zorder: float | None = None,
+    edge_mode: Literal["auto", "y1", "y2"] = "auto",
+) -> GradientFillBetween: ...
+
+
+@overload
+def gradient_fill_between(
+    x: Any,
+    y1: Any,
+    y2: Any = 0,
+    /,
+    *,
+    ax: Axes | None = None,
+    cmap: Any = "YlOrBr",
+    alpha: float = 1.0,
+    resolution: Any = "auto",
+    interpolation: str = "bicubic",
+    zorder: float | None = None,
+    edge_mode: Literal["auto", "y1", "y2"] = "auto",
+) -> GradientFillBetween: ...
+
+
+def gradient_fill_between(
+    *args: Any,
+    ax: Axes | None = None,
+    y2: Any = 0,
     cmap: Any = "YlOrBr",
     alpha: float = 1.0,
     resolution: Any = "auto",
@@ -439,10 +544,16 @@ def gradient_fill_between(
     position: one boundary is mapped to the low end of the colormap and the
     other boundary to the high end.
 
+    Supported call styles
+    ---------------------
+    - ``gradient_fill_between(ax, x, y1, y2=0, ...)``
+    - ``gradient_fill_between(x, y1, y2=0, ..., ax=ax)``
+    - ``gradient_fill_between(x, y1, y2=0, ...)``
+
     Parameters
     ----------
-    ax : matplotlib.axes.Axes
-        Target axes.
+    ax : matplotlib.axes.Axes, optional
+        Target axes. Defaults to ``matplotlib.pyplot.gca()`` when omitted.
     x, y1, y2 : array-like
         Coordinates of the two bounding curves. Datetime-like x values are
         supported.
@@ -468,8 +579,36 @@ def gradient_fill_between(
     GradientFillBetween
         Container with the created image and clipping-patch artists.
     """
-    if not isinstance(ax, Axes):
+    axes: Any = ax
+    rest = args
+    if args and _looks_like_axes(args[0]):
+        if axes is not None:
+            raise TypeError("gradient_fill_between() received axes both positionally and via ax=")
+        axes = args[0]
+        rest = args[1:]
+    elif (
+        axes is None
+        and len(args) >= 3
+        and not isinstance(args[0], (int, float, np.number, str, bytes))
+        and np.ndim(args[0]) == 0
+    ):
         raise TypeError("ax must be a matplotlib.axes.Axes instance")
+
+    if len(rest) < 2 or len(rest) > 3:
+        raise TypeError(
+            f"gradient_fill_between() expects 2..=3 positional data arguments after optional ax, "
+            f"got {len(rest)}"
+        )
+
+    x, y1 = rest[0], rest[1]
+    if len(rest) == 3:
+        y2 = rest[2]
+
+    if axes is None:
+        axes = plt.gca()
+    if not isinstance(axes, Axes):
+        raise TypeError("ax must be a matplotlib.axes.Axes instance")
+    ax = axes
     if edge_mode not in {"auto", "y1", "y2"}:
         raise ValueError("edge_mode must be one of: 'auto', 'y1', or 'y2'")
 

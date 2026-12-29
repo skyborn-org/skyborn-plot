@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from .._repr import cmap_name as _cmap_name, render_html_card, render_text_card
 from .vector_engine import _curve_length_from_magnitude
 
 _UNSET = object()
@@ -51,6 +52,17 @@ class _PlotSetBase:
         for artist in self._iter_artists():
             if artist is not None and hasattr(artist, "set_zorder"):
                 artist.set_zorder(z_val)
+
+    def _repr_spec(self) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        return f"skybornplot.{type(self).__name__}", [], []
+
+    def __repr__(self) -> str:
+        title, badges, fields = self._repr_spec()
+        return render_text_card(title, badges=badges, fields=fields)
+
+    def _repr_html_(self) -> str:
+        title, badges, fields = self._repr_spec()
+        return render_html_card(title, badges=badges, fields=fields)
 
 
 class _ScalarMappablePlotSetBase(_PlotSetBase):
@@ -283,6 +295,33 @@ class CurlyVectorPlotSet(_VectorPlotSetBase):
 
         return 0.0
 
+    def _repr_spec(
+        self,
+    ) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        cmap = _cmap_name(self.cmap)
+        badges = [f"mode={self.render_mode}", f"arrows={len(self.arrows)}"]
+        fields: list[tuple[str, Any]] = [
+            ("render_mode", self.render_mode),
+            ("arrows", len(self.arrows)),
+            ("resolution", self.resolution),
+            ("integration_direction", self.integration_direction),
+            ("arrowstyle", self.arrowstyle),
+            ("arrowsize", self.arrowsize),
+        ]
+        if self.density is not None:
+            fields.append(("density", self.density))
+        if self.anchor is not None:
+            fields.append(("anchor", self.anchor))
+        if self.ncl_preset is not None:
+            fields.append(("ncl_preset", self.ncl_preset))
+        if self.min_magnitude is not None or self.max_magnitude is not None:
+            fields.append(("magnitude_range", (self.min_magnitude, self.max_magnitude)))
+        if cmap is not None:
+            fields.append(("cmap", cmap))
+        if self.rasterized is not None:
+            fields.append(("rasterized", self.rasterized))
+        return "skybornplot.CurlyVectorPlotSet", badges, fields
+
 
 class StreamlinePlotSet(_VectorPlotSetBase):
     """Container returned by :func:`skybornplot.streamline`."""
@@ -339,6 +378,31 @@ class StreamlinePlotSet(_VectorPlotSetBase):
         self.min_magnitude = None if min_magnitude is None else float(min_magnitude)
         self.zero_field_text = zero_field_text
         self.max_magnitude = self._resolve_max_magnitude(magnitude, max_magnitude)
+
+    def _repr_spec(
+        self,
+    ) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        cmap = _cmap_name(self.cmap)
+        badges = [f"mode={self.render_mode}", f"arrows={len(self.arrows)}"]
+        fields: list[tuple[str, Any]] = [
+            ("render_mode", self.render_mode),
+            ("arrows", len(self.arrows)),
+            ("resolution", self.resolution),
+            ("integration_direction", self.integration_direction),
+            ("density", self.density),
+            ("interpolation", self.interpolation),
+            ("map_direction", self.map_direction),
+            ("cyclic", self.cyclic),
+        ]
+        if self.ncl_preset is not None:
+            fields.append(("ncl_preset", self.ncl_preset))
+        if self.min_magnitude is not None or self.max_magnitude is not None:
+            fields.append(("magnitude_range", (self.min_magnitude, self.max_magnitude)))
+        if cmap is not None:
+            fields.append(("cmap", cmap))
+        if self.rasterized is not None:
+            fields.append(("rasterized", self.rasterized))
+        return "skybornplot.StreamlinePlotSet", badges, fields
 
 
 class RepelLabelSet(_PlotSetBase):
@@ -406,6 +470,21 @@ class RepelLabelSet(_PlotSetBase):
         """Re-solve label positions if axes bounds, limits, or DPI have changed."""
         if self._geometry is not None:
             self._geometry.refresh(renderer=renderer)
+
+    def _repr_spec(
+        self,
+    ) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        active = sum(1 for flag in self._active_mask if flag)
+        badges = [f"labels={len(self.texts)}", f"overlaps={self.overlaps}"]
+        fields: list[tuple[str, Any]] = [
+            ("labels", len(self.texts)),
+            ("active_labels", active),
+            ("overlaps", self.overlaps),
+            ("point_overlaps", self.point_overlaps),
+            ("iterations", self.iterations),
+            ("leaders", self.leaders is not None),
+        ]
+        return "skybornplot.RepelLabelSet", badges, fields
 
 
 class _ImagePlotSetBase(_ScalarMappablePlotSetBase):
@@ -475,6 +554,23 @@ class ProjectedRasterPlotSet(_ImagePlotSetBase):
         self.uses_builtin_projection = bool(uses_builtin_projection)
         self.projection_name = projection_name
 
+    def _repr_spec(
+        self,
+    ) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        cmap = _cmap_name(self.cmap)
+        badges = [self.grid_kind, f"{self.resolution[0]}x{self.resolution[1]}"]
+        fields: list[tuple[str, Any]] = [
+            ("grid_kind", self.grid_kind),
+            ("sampling", self.sampling),
+            ("resolution", self.resolution),
+            ("projection", self.projection_name),
+            ("builtin_projection", self.uses_builtin_projection),
+            ("show_edges", self.show_edges),
+        ]
+        if cmap is not None:
+            fields.append(("cmap", cmap))
+        return "skybornplot.ProjectedRasterPlotSet", badges, fields
+
 
 class LicPlotSet(_ImagePlotSetBase):
     """Container returned by :func:`skybornplot.lic_plot` with fast Rust re-blending."""
@@ -534,3 +630,22 @@ class LicPlotSet(_ImagePlotSetBase):
         val = _normalize_artist_alpha(alpha)
         self._alpha_value = 1.0 if val is None else val
         self._on_mappable_changed()
+
+    def _repr_spec(
+        self,
+    ) -> tuple[str, list[str], list[tuple[str, Any]]]:
+        cmap = _cmap_name(self.cmap)
+        badges = [f"blend={self.blend_mode}", f"{self.resolution[0]}x{self.resolution[1]}"]
+        fields: list[tuple[str, Any]] = [
+            ("blend_mode", self.blend_mode),
+            ("blend_strength", self.blend_strength),
+            ("grayscale", self.grayscale),
+            ("contrast", self.contrast),
+            ("alpha", self._alpha_value),
+            ("resolution", self.resolution),
+            ("projection", self.projection_name),
+            ("builtin_projection", self.uses_builtin_projection),
+        ]
+        if cmap is not None:
+            fields.append(("cmap", cmap))
+        return "skybornplot.LicPlotSet", badges, fields

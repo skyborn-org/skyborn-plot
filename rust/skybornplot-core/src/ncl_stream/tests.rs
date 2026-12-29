@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use crate::ncl_curly::compute_display_cell_valid;
 
 use super::grid::{
@@ -5,6 +7,7 @@ use super::grid::{
     RectilinearDisplayGrid, SeamDetectionConfig,
 };
 use super::interp::{fbesl, fquad, VectorField2D};
+use super::trace::{LineSpatialHash, PendingSelfHash};
 use super::{
     build_streamline_arrow_geometry, trace_ncl_streamlines, IntegrationDirection,
     InterpolationMode, StreamArrowStyle, StreamlineConfig,
@@ -1776,4 +1779,486 @@ fn open_wrap_cell_nx_minus_2_sees_right_wrap_neighbor() {
         compute_rectilinear_display_cell_valid(&display_grid, &x_coords, &y_coords, true, 360.0)
             .unwrap();
     assert_eq!(valid, vec![false, false]);
+}
+
+#[test]
+fn pending_self_hash_matches_linear_scan_across_buckets_overflow_and_clear() {
+    // Exercise flat-grid buckets, out-of-grid overflow buckets, sub-pixel spacing,
+    // grid_side == 0 (all overflow), box-seq vs arc-length exclusion, and repeated clear().
+    let scenarios: &[(f64, f64, f64, f64, f64)] = &[
+        (0.0, 0.0, 400.0, 400.0, 12.0),   // standard flat grid + overflow
+        (10.0, 20.0, 100.0, 100.0, 0.5),  // sub-pixel spacing (bucket_size = 1.0 > spacing_px)
+        (0.0, 0.0, 5000.0, 5000.0, 10.0), // max_dim / spacing > MAX_FLAT_GRID_SIDE => grid_side == 0
+    ];
+
+    for &(ox, oy, vw, vh, spacing_px) in scenarios {
+        let lh = LineSpatialHash::new(ox, oy, vw, vh, spacing_px);
+        let mut pending = PendingSelfHash::new(vw, vh, spacing_px);
+
+        for cycle in 0..3u32 {
+            pending.clear();
+            assert!(
+                pending.is_overflow_empty(),
+                "overflow buckets must be empty after clear() on cycle {cycle}"
+            );
+
+            let shift = cycle as f64 * 17.3;
+            let pts: Vec<(f64, f64, i32, f64)> = vec![
+                (ox + 25.0 + shift, oy + 30.0, 0, 0.0),
+                (
+                    ox + 25.0 + shift + spacing_px * 0.4,
+                    oy + 30.0,
+                    1,
+                    spacing_px * 0.4,
+                ),
+                (
+                    ox + 25.0 + shift + spacing_px * 1.1,
+                    oy + 30.0 + spacing_px * 0.3,
+                    2,
+                    spacing_px * 1.2,
+                ),
+                // Out-of-grid negative & far-positive coordinates exercising OverflowBuckets.
+                (ox - 45.0 - shift, oy - 35.0, 6, spacing_px * 4.0),
+                (
+                    ox + vw + 120.0 + shift,
+                    oy + vh + 80.0,
+                    10,
+                    spacing_px * 8.0,
+                ),
+                (
+                    ox + 25.0 + shift + spacing_px * 0.2,
+                    oy + 30.0 + spacing_px * 0.1,
+                    12,
+                    spacing_px * 10.0,
+                ),
+            ];
+
+            for (i, &(x, y, box_seq, arc_px)) in pts.iter().enumerate() {
+                for &(excl_boxes, excl_arc) in &[(5, spacing_px * 2.5), (3, 0.0)] {
+                    let indexed = lh.point_collides(
+                        x,
+                        y,
+                        cycle,
+                        box_seq,
+                        arc_px,
+                        excl_boxes,
+                        excl_arc,
+                        Some(&pending),
+                    );
+                    let linear = lh.point_collides_linear(
+                        x,
+                        y,
+                        cycle,
+                        box_seq,
+                        arc_px,
+                        excl_boxes,
+                        excl_arc,
+                        pending.points(),
+                    );
+                    assert_eq!(
+                        indexed, linear,
+                        "point_collides mismatch at cycle={cycle}, pt={i}, excl=({excl_boxes}, {excl_arc})"
+                    );
+                }
+
+                if i > 0 {
+                    let (px, py, _, parc) = pts[i - 1];
+                    let indexed_seg = lh.segment_collides(
+                        px,
+                        py,
+                        parc,
+                        x,
+                        y,
+                        arc_px,
+                        cycle,
+                        box_seq,
+                        5,
+                        spacing_px * 2.5,
+                        Some(&pending),
+                        spacing_px,
+                        0.45,
+                    );
+                    let linear_seg = lh.segment_collides_linear(
+                        px,
+                        py,
+                        parc,
+                        x,
+                        y,
+                        arc_px,
+                        cycle,
+                        box_seq,
+                        5,
+                        spacing_px * 2.5,
+                        pending.points(),
+                        spacing_px,
+                        0.45,
+                    );
+                    assert_eq!(
+                        indexed_seg, linear_seg,
+                        "segment_collides mismatch at cycle={cycle}, seg={i}"
+                    );
+                }
+
+                pending.insert(lh.bucket_coords(x, y), x, y, cycle, box_seq, arc_px);
+            }
+
+            // After clearing, queries at previous coordinates must not see stale points.
+            pending.clear();
+            assert!(pending.is_overflow_empty());
+            for &(x, y, _, _) in &pts {
+                assert!(!lh.point_collides(x, y, cycle, 999, 1e6, 1, 1.0, Some(&pending)));
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_self_hash_bit_identical_on_vortex_fine_grid_and_long_bidirectional() {
+    let assert_result_bit_identical =
+        |label: &str, a: &super::NclStreamResult, b: &super::NclStreamResult| {
+            assert_eq!(a.curve_offsets, b.curve_offsets, "{label}: curve_offsets");
+            assert_eq!(
+                a.arrow_curve_idx, b.arrow_curve_idx,
+                "{label}: arrow_curve_idx"
+            );
+            assert_eq!(
+                a.data_points
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                b.data_points
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                "{label}: data_points bits"
+            );
+            assert_eq!(
+                a.display_points
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                b.display_points
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                "{label}: display_points bits"
+            );
+            assert_eq!(
+                a.arrow_disp.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                b.arrow_disp.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "{label}: arrow_disp bits"
+            );
+        };
+
+    // Helper: replay every traced curve through PendingSelfHash vs linear scan and verify exact parity.
+    let verify_curves_against_linear =
+        |label: &str, res: &super::NclStreamResult, bounds: [f64; 4], cfg: StreamlineConfig| {
+            let [vx0, vy0, vx1, vy1] = bounds;
+            let lh = LineSpatialHash::new(vx0, vy0, vx1 - vx0, vy1 - vy0, cfg.min_line_spacing_px);
+            let mut pending = PendingSelfHash::new(vx1 - vx0, vy1 - vy0, cfg.min_line_spacing_px);
+            let self_excl = cfg.self_exclusion_boxes.min(i32::MAX as usize) as i32;
+            let self_excl_arc = cfg.self_exclusion_arc_factor * cfg.min_line_spacing_px;
+            let n_curves = res.curve_offsets.len().saturating_sub(1);
+            assert!(n_curves >= 1, "{label}: expected at least 1 curve");
+
+            for c in 0..n_curves {
+                pending.clear();
+                let start = res.curve_offsets[c];
+                let end = res.curve_offsets[c + 1];
+                let mut arc = 0.0;
+                for idx in start..end {
+                    let x = res.display_points[idx * 2];
+                    let y = res.display_points[idx * 2 + 1];
+                    let seq = (idx - start) as i32;
+                    if idx > start {
+                        let px = res.display_points[(idx - 1) * 2];
+                        let py = res.display_points[(idx - 1) * 2 + 1];
+                        let prev_arc = arc;
+                        arc += (x - px).hypot(y - py);
+                        let indexed = lh.segment_collides(
+                            px,
+                            py,
+                            prev_arc,
+                            x,
+                            y,
+                            arc,
+                            c as u32,
+                            seq,
+                            self_excl,
+                            self_excl_arc,
+                            Some(&pending),
+                            cfg.min_line_spacing_px,
+                            cfg.subsample_ratio,
+                        );
+                        let linear = lh.segment_collides_linear(
+                            px,
+                            py,
+                            prev_arc,
+                            x,
+                            y,
+                            arc,
+                            c as u32,
+                            seq,
+                            self_excl,
+                            self_excl_arc,
+                            pending.points(),
+                            cfg.min_line_spacing_px,
+                            cfg.subsample_ratio,
+                        );
+                        assert_eq!(
+                            indexed, linear,
+                            "{label}: curve {c} vertex {idx} indexed != linear"
+                        );
+                    }
+                    pending.insert(lh.bucket_coords(x, y), x, y, c as u32, seq, arc);
+                }
+            }
+        };
+
+    // 1. Tight inward-spiraling vortex where self-crossover triggers frequently.
+    {
+        let nx = 33usize;
+        let ny = 33usize;
+        let gx: Vec<f64> = (0..nx).map(|i| -8.0 + i as f64 * 0.5).collect();
+        let gy: Vec<f64> = (0..ny).map(|j| -8.0 + j as f64 * 0.5).collect();
+        let bounds = [0.0, 0.0, 480.0, 480.0];
+        let disp = build_rectilinear_display_grid(&gx, &gy, bounds, false, false);
+        let valid = vec![true; (ny - 1) * (nx - 1)];
+        let mut u = Vec::with_capacity(ny * nx);
+        let mut v = Vec::with_capacity(ny * nx);
+        for &y in &gy {
+            for &x in &gx {
+                u.push(-y - 0.12 * x);
+                v.push(x - 0.12 * y);
+            }
+        }
+        let cfg = StreamlineConfig {
+            step_px: 2.0,
+            min_line_spacing_px: 12.0,
+            integration_direction: IntegrationDirection::Both,
+            ..StreamlineConfig::default()
+        };
+        let r1 = trace_ncl_streamlines(
+            &u, &v, &gx, &gy, &disp, &valid, 0.0, 0.0, 480.0, 480.0, None, cfg,
+        )
+        .unwrap();
+        let r2 = trace_ncl_streamlines(
+            &u, &v, &gx, &gy, &disp, &valid, 0.0, 0.0, 480.0, 480.0, None, cfg,
+        )
+        .unwrap();
+        assert_result_bit_identical("vortex", &r1, &r2);
+        verify_curves_against_linear("vortex", &r1, bounds, cfg);
+    }
+
+    // 2. Fine 180x90 grid where self_exclusion_arc_factor is active across meandering flow.
+    {
+        let nx = 180usize;
+        let ny = 90usize;
+        let gx: Vec<f64> = (0..nx).map(|i| i as f64).collect();
+        let gy: Vec<f64> = (0..ny).map(|j| j as f64).collect();
+        let bounds = [0.0, 0.0, 540.0, 270.0];
+        let disp = build_rectilinear_display_grid(&gx, &gy, bounds, false, false);
+        let valid = vec![true; (ny - 1) * (nx - 1)];
+        let mut u = Vec::with_capacity(ny * nx);
+        let mut v = Vec::with_capacity(ny * nx);
+        for &y in &gy {
+            for &x in &gx {
+                u.push(2.0 + 0.5 * (y * 0.08).cos());
+                v.push(0.9 * (x * 0.07).sin());
+            }
+        }
+        let cfg = StreamlineConfig {
+            step_px: 1.5,
+            min_line_spacing_px: 20.0,
+            line_start_stride: 10,
+            ..StreamlineConfig::default()
+        };
+        let r1 = trace_ncl_streamlines(
+            &u, &v, &gx, &gy, &disp, &valid, 0.0, 0.0, 540.0, 270.0, None, cfg,
+        )
+        .unwrap();
+        let r2 = trace_ncl_streamlines(
+            &u, &v, &gx, &gy, &disp, &valid, 0.0, 0.0, 540.0, 270.0, None, cfg,
+        )
+        .unwrap();
+        assert_result_bit_identical("fine_grid", &r1, &r2);
+        verify_curves_against_linear("fine_grid", &r1, bounds, cfg);
+    }
+
+    // 3. Long bidirectional curve reaching > 1,500 vertices across a wide gently-spiraling vortex.
+    {
+        let nx = 65usize;
+        let ny = 65usize;
+        let gx: Vec<f64> = (0..nx).map(|i| -32.0 + i as f64).collect();
+        let gy: Vec<f64> = (0..ny).map(|j| -32.0 + j as f64).collect();
+        let bounds = [0.0, 0.0, 1200.0, 1200.0];
+        let disp = build_rectilinear_display_grid(&gx, &gy, bounds, false, false);
+        let valid = vec![true; (ny - 1) * (nx - 1)];
+        let mut u = Vec::with_capacity(ny * nx);
+        let mut v = Vec::with_capacity(ny * nx);
+        for &y in &gy {
+            for &x in &gx {
+                u.push(-y - 0.05 * x);
+                v.push(x - 0.05 * y);
+            }
+        }
+        let cfg = StreamlineConfig {
+            step_px: 1.5,
+            min_line_spacing_px: 10.0,
+            max_steps_per_direction: 4096,
+            integration_direction: IntegrationDirection::Both,
+            ..StreamlineConfig::default()
+        };
+        let r1 = trace_ncl_streamlines(
+            &u,
+            &v,
+            &gx,
+            &gy,
+            &disp,
+            &valid,
+            0.0,
+            0.0,
+            1200.0,
+            1200.0,
+            Some(&[18.0, 0.0]),
+            cfg,
+        )
+        .unwrap();
+        let r2 = trace_ncl_streamlines(
+            &u,
+            &v,
+            &gx,
+            &gy,
+            &disp,
+            &valid,
+            0.0,
+            0.0,
+            1200.0,
+            1200.0,
+            Some(&[18.0, 0.0]),
+            cfg,
+        )
+        .unwrap();
+        assert_result_bit_identical("long_bidirectional", &r1, &r2);
+        let n_pts = r1.curve_offsets[1];
+        assert!(
+            n_pts > 1500,
+            "expected long bidirectional streamline (> 1500 pts), got {n_pts}"
+        );
+        verify_curves_against_linear("long_bidirectional", &r1, bounds, cfg);
+    }
+}
+
+#[test]
+fn pending_self_hash_outperforms_linear_scan_on_long_streamline() {
+    // Construct a 4,096-vertex bidirectional Archimedean spiral (2,048 forward + 2,048 backward)
+    // with segment lengths > 0.5 * spacing_px so segment_collides exercises interior sub-samples.
+    let spacing_px = 10.0;
+    let subsample_ratio = 0.45;
+    let self_excl_boxes = 5;
+    let self_excl_arc = 2.5 * spacing_px;
+    let vp = 2000.0;
+    let lh = LineSpatialHash::new(0.0, 0.0, vp, vp, spacing_px);
+
+    let half_n = 2048usize;
+    let build_branch = |sign: f64| -> Vec<(f64, f64, i32, f64)> {
+        let mut pts = Vec::with_capacity(half_n);
+        let mut theta = 0.0_f64;
+        let mut arc = 0.0_f64;
+        let mut prev_x = 1000.0;
+        let mut prev_y = 1000.0;
+        for k in 1..=half_n {
+            let r = 80.0 + 0.18 * (k as f64) * spacing_px;
+            let dtheta = (spacing_px * 0.9) / r;
+            theta += sign * dtheta;
+            let x = 1000.0 + r * theta.cos();
+            let y = 1000.0 + r * theta.sin();
+            arc += sign * (x - prev_x).hypot(y - prev_y);
+            pts.push((x, y, (sign as i32) * (k as i32), arc));
+            prev_x = x;
+            prev_y = y;
+        }
+        pts
+    };
+    let fwd = build_branch(1.0);
+    let bwd = build_branch(-1.0);
+
+    // Run indexed PendingSelfHash pass.
+    let mut pending_indexed = PendingSelfHash::new(vp, vp, spacing_px);
+    let t_idx_start = Instant::now();
+    pending_indexed.insert(lh.bucket_coords(1000.0, 1000.0), 1000.0, 1000.0, 0, 0, 0.0);
+    let mut indexed_hits = 0usize;
+    for branch in [&fwd, &bwd] {
+        let mut prev_x = 1000.0;
+        let mut prev_y = 1000.0;
+        let mut prev_arc = 0.0;
+        for &(x, y, seq, arc) in branch {
+            if lh.segment_collides(
+                prev_x,
+                prev_y,
+                prev_arc,
+                x,
+                y,
+                arc,
+                0,
+                seq,
+                self_excl_boxes,
+                self_excl_arc,
+                Some(&pending_indexed),
+                spacing_px,
+                subsample_ratio,
+            ) {
+                indexed_hits += 1;
+            }
+            pending_indexed.insert(lh.bucket_coords(x, y), x, y, 0, seq, arc);
+            prev_x = x;
+            prev_y = y;
+            prev_arc = arc;
+        }
+    }
+    let indexed_elapsed = t_idx_start.elapsed();
+
+    // Run baseline linear-scan pass over the exact same vertex sequence.
+    let linear_pts = pending_indexed.points();
+    let t_lin_start = Instant::now();
+    let mut linear_hits = 0usize;
+    let mut prefix_len = 1usize; // starts with seed
+    for branch in [&fwd, &bwd] {
+        let mut prev_x = 1000.0;
+        let mut prev_y = 1000.0;
+        let mut prev_arc = 0.0;
+        for &(x, y, seq, arc) in branch {
+            if lh.segment_collides_linear(
+                prev_x,
+                prev_y,
+                prev_arc,
+                x,
+                y,
+                arc,
+                0,
+                seq,
+                self_excl_boxes,
+                self_excl_arc,
+                &linear_pts[..prefix_len],
+                spacing_px,
+                subsample_ratio,
+            ) {
+                linear_hits += 1;
+            }
+            prefix_len += 1;
+            prev_x = x;
+            prev_y = y;
+            prev_arc = arc;
+        }
+    }
+    let linear_elapsed = t_lin_start.elapsed();
+
+    assert_eq!(
+        indexed_hits, linear_hits,
+        "indexed and linear self-collision hit counts must match exactly"
+    );
+    assert!(
+        indexed_elapsed < linear_elapsed,
+        "expected PendingSelfHash ({indexed_elapsed:?}) to beat linear scan ({linear_elapsed:?})"
+    );
 }
