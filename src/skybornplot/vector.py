@@ -35,6 +35,7 @@ from ._shared.coords import (
     _filled_float_array,
     _normalize_regular_grid_orientation,
 )
+from ._shared.optional import GEO_INSTALL_COMMAND, import_optional_dependency
 from ._shared.style import (
     _collect_named_kwargs,
     _normalize_artist_alpha,
@@ -233,12 +234,12 @@ def _apply_ncl_preset_defaults(
 def _regrid_non_uniform_vectors_to_uniform(
     x: Any, y: Any, u: Any, v: Any, *scalars: Any
 ) -> tuple[np.ndarray, ...]:
-    try:
-        from scipy.interpolate import RegularGridInterpolator
-    except ImportError as err:
-        raise ImportError(
-            "scipy is required for non-uniform grid support. Please install scipy."
-        ) from err
+    RegularGridInterpolator = import_optional_dependency(
+        "scipy.interpolate",
+        attr="RegularGridInterpolator",
+        feature="non-uniform grid support",
+        install_command=GEO_INSTALL_COMMAND,
+    )
 
     x_axis, y_axis = _extract_meshgrid_axes(x, y)
     u_values = _filled_float_array(u)

@@ -12,6 +12,7 @@ from .._shared.coords import (
     _filled_float_array,
     _maybe_squeezed_dataarray,
 )
+from .._shared.optional import GEO_INSTALL_COMMAND, import_optional_dependency
 from .._shared.style import _is_bool_like
 
 _WGS84_A = 6378137.0
@@ -214,7 +215,11 @@ def _compute_lonlat_grid_cartopy(
     target_crs: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute `(height, width)` target-CRS pixel centers using Cartopy fallback."""
-    import cartopy.crs as ccrs
+    ccrs = import_optional_dependency(
+        "cartopy.crs",
+        feature="Cartopy coordinate grid projection support",
+        install_command=GEO_INSTALL_COMMAND,
+    )
 
     dst_crs = ccrs.PlateCarree() if target_crs is None else target_crs
     x0, y0, x1, y1 = extent
