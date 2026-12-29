@@ -24,21 +24,21 @@ pre-commit run --all-files
 Before opening a pull request, run the canonical verification gates with bytecode disabled and no on-disk caches:
 
 ```bash
-# 1. Diff-aware local verification (auto-selects Python/Rust checks from git diff)
-PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py
+# 1. Diff-aware local static verification (auto-selects Python/Rust lints without local pytest/SSD builds)
+PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --skip-rust --no-pytest
 
-# 2. Full CI-parity hygiene gate (Ruff on src tests tools, Mypy 3.10 & 3.12 on tools,
-#    actionlint, check_ci_guardrails.py --self-test, guardrails & CPD <= 1.5%)
+# 2. Full CI-parity hygiene gate (direct ruff check --no-cache on src tests tools,
+#    mypy --cache-dir=/dev/null on Python 3.10 & 3.12, actionlint, guardrails & CPD <= 1.5%)
 PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --hygiene
+ruff check --no-cache src tests tools
+mypy --config-file pyproject.toml --python-version 3.12 --no-incremental --cache-dir /dev/null tools
 
-# 3. Full CI-parity Rust quality gate (cargo fmt --all -- --check,
-#    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude skybornplot-py --all-features --no-deps,
-#    and Clippy Tier 1 & 2 across default, --all-features, and --no-default-features)
-PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --rust-quality
+# 3. Rust quality & tests (use --ramdisk / ./tools/with_ramdisk.sh on macOS, or run on Linux/CI/compute-node)
+PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --rust-quality --ramdisk
+./tools/with_ramdisk.sh env RUSTFLAGS="-D warnings" cargo test --profile fast-test --workspace --exclude skybornplot-py
 
-# 4. Rust workspace tests & Python pytest suite (zero bytecode, no cacheprovider)
-RUSTFLAGS="-D warnings" cargo test --profile fast-test --workspace --exclude skybornplot-py
+# 4. Full pytest / numerical validation: run in Linux CI or on a remote compute node (avoid local SSD wheel/test caches)
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m pytest -o addopts= -p no:cacheprovider -q
 ```
 
-On macOS, pass `--ramdisk` to `tools/fast_verify.py` or use `./tools/with_ramdisk.sh` to avoid SSD write amplification.
+On macOS, pass `--ramdisk` to `tools/fast_verify.py` or wrap Rust commands with `./tools/with_ramdisk.sh` (and avoid writing temporary wheels to `/tmp/wheels`; use `$TMPDIR/wheels` or the ramdisk) to prevent SSD write amplification.
