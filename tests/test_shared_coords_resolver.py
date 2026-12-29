@@ -10,7 +10,15 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from skybornplot import curly_vector, scatter, streamline
+from skybornplot import (
+    arrow_contour,
+    curly_vector,
+    lic_plot,
+    raster_pcolormesh,
+    scatter,
+    shadow_contourf,
+    streamline,
+)
 from skybornplot._adapters import geo_grid as _geo_grid
 from skybornplot._shared.coords import (
     _resolve_da_axis_kind,
@@ -612,10 +620,422 @@ class TestErrorHandlingAndLazyImport:
             [
                 sys.executable,
                 "-c",
-                "import sys, skybornplot; assert 'xarray' not in sys.modules",
+                "import sys, skybornplot; "
+                "from skybornplot import lic, raster, contour; "
+                "assert 'xarray' not in sys.modules",
             ],
             check=True,
             capture_output=True,
             text=True,
         )
         assert proc.returncode == 0
+
+    def test_import_succeeds_without_xarray_installed(self):
+        code = (
+            "import sys\n"
+            "class _BlockXarray:\n"
+            "    def find_spec(self, fullname, path, target=None):\n"
+            "        if fullname == 'xarray' or fullname.startswith('xarray.'):\n"
+            "            raise ModuleNotFoundError('No module named xarray')\n"
+            "        return None\n"
+            "sys.meta_path.insert(0, _BlockXarray())\n"
+            "import skybornplot\n"
+            "from skybornplot import arrow_contour, lic_plot, raster_pcolormesh, shadow_contourf\n"
+            "assert callable(arrow_contour) and callable(lic_plot)\n"
+            "assert callable(raster_pcolormesh) and callable(shadow_contourf)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0
+
+
+def _sample_scalar_dataarray(
+    *,
+    transposed: bool = False,
+    singleton_time: bool = False,
+    curvilinear: bool = False,
+):
+    lon = np.linspace(100.0, 140.0, 13)
+    lat = np.linspace(10.0, 40.0, 11)
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    if curvilinear:
+        jj, ii = np.meshgrid(np.arange(lat.size), np.arange(lon.size), indexing="ij")
+        lon_grid = 100.0 + 3.0 * ii + 0.35 * jj
+        lat_grid = 10.0 + 2.5 * jj - 0.25 * ii
+        z_vals = np.sin(np.deg2rad((lon_grid - 100.0) * 4.0)) * np.cos(np.deg2rad((lat_grid - 10.0) * 4.0))
+        da = xr.DataArray(
+            z_vals,
+            dims=("j", "i"),
+            coords={"lon": (("j", "i"), lon_grid), "lat": (("j", "i"), lat_grid)},
+        )
+        if singleton_time:
+            da = da.expand_dims(time=[0])
+        return lon_grid, lat_grid, z_vals, da
+
+    z_vals = np.sin(np.deg2rad((lon2d - 100.0) * 4.0)) * np.cos(np.deg2rad((lat2d - 10.0) * 4.0))
+    if transposed:
+        da = xr.DataArray(z_vals.T, dims=("lon", "lat"), coords={"lon": lon, "lat": lat})
+    else:
+        da = xr.DataArray(z_vals, dims=("lat", "lon"), coords={"lat": lat, "lon": lon})
+    if singleton_time:
+        da = da.expand_dims(time=[0])
+    return lon, lat, z_vals, da
+
+
+def _contour_path_vertices(contour_set) -> list[np.ndarray]:
+    return [np.asarray(path.vertices, dtype=float) for path in contour_set.get_paths()]
+
+
+class TestRasterPcolormeshDataArrayEntry:
+    """Verify raster_pcolormesh single-DataArray shorthand matches explicit (lon, lat, data)."""
+
+    @pytest.mark.parametrize("transposed", [False, True])
+    @pytest.mark.parametrize("singleton_time", [False, True])
+    def test_raster_pcolormesh_dataarray_matches_explicit(self, transposed, singleton_time):
+        lon, lat, z_vals, da = _sample_scalar_dataarray(transposed=transposed, singleton_time=singleton_time)
+        fig, (ax_ref, ax_pos, ax_kw, ax_gca) = plt.subplots(1, 4, figsize=(10, 2.5), dpi=60)
+        try:
+            ref = raster_pcolormesh(ax_ref, lon, lat, z_vals, resolution=(48, 36), dynamic=False)
+            res_pos = raster_pcolormesh(ax_pos, da, resolution=(48, 36), dynamic=False)
+            res_kw = raster_pcolormesh(da, ax=ax_kw, resolution=(48, 36), dynamic=False)
+            plt.sca(ax_gca)
+            res_gca = raster_pcolormesh(da, resolution=(48, 36), dynamic=False)
+
+            ref_rgba = np.asarray(ref.image.get_array())
+            for res, target_ax in ((res_pos, ax_pos), (res_kw, ax_kw), (res_gca, ax_gca)):
+                np.testing.assert_array_equal(np.asarray(res.image.get_array()), ref_rgba)
+                assert target_ax.get_xlim() == pytest.approx(ax_ref.get_xlim())
+                assert target_ax.get_ylim() == pytest.approx(ax_ref.get_ylim())
+        finally:
+            plt.close(fig)
+
+    def test_raster_pcolormesh_invalid_inputs_raise_clear_errors(self):
+        lon, lat, _, _ = _sample_scalar_dataarray()
+        da_3d = xr.DataArray(
+            np.ones((2, 4, 5)),
+            dims=("time", "lat", "lon"),
+            coords={"time": [0, 1], "lat": np.arange(4.0), "lon": np.arange(5.0)},
+        )
+        da_no_coords = xr.DataArray(np.ones((4, 5)), dims=("row", "col"))
+
+        fig, ax = plt.subplots()
+        try:
+            with pytest.raises(TypeError, match="raster_pcolormesh\\(\\) expects"):
+                raster_pcolormesh(ax, lon, lat, resolution=(16, 12), dynamic=False)
+            with pytest.raises(ValueError, match="2D DataArray"):
+                raster_pcolormesh(ax, da_3d, resolution=(16, 12), dynamic=False)
+            with pytest.raises(ValueError, match="lon and lat coordinates"):
+                raster_pcolormesh(ax, da_no_coords, resolution=(16, 12), dynamic=False)
+        finally:
+            plt.close(fig)
+
+
+class TestContourDataArrayEntry:
+    """Verify arrow_contour and shadow_contourf DataArray coordinate extraction and parity."""
+
+    @pytest.mark.parametrize("transposed", [False, True])
+    @pytest.mark.parametrize("singleton_time", [False, True])
+    def test_arrow_contour_dataarray_matches_explicit_1d(self, transposed, singleton_time):
+        lon, lat, z_vals, da = _sample_scalar_dataarray(transposed=transposed, singleton_time=singleton_time)
+        levels = np.linspace(-0.8, 0.8, 7)
+        fig, (ax_ref, ax_da, ax_kw) = plt.subplots(1, 3, figsize=(9, 3), dpi=60)
+        try:
+            cs_ref = arrow_contour(ax_ref, lon, lat, z_vals, levels)
+            cs_da = arrow_contour(ax_da, da, levels)
+            cs_kw = arrow_contour(da, levels, ax=ax_kw)
+
+            ref_paths = _contour_path_vertices(cs_ref)
+            for cs, target_ax in ((cs_da, ax_da), (cs_kw, ax_kw)):
+                actual_paths = _contour_path_vertices(cs)
+                assert len(actual_paths) == len(ref_paths) > 0
+                for p_act, p_ref in zip(actual_paths, ref_paths):
+                    np.testing.assert_allclose(p_act, p_ref, rtol=1e-6, atol=1e-6)
+                assert target_ax.get_xlim() == pytest.approx(ax_ref.get_xlim())
+                assert target_ax.get_ylim() == pytest.approx(ax_ref.get_ylim())
+                assert target_ax.get_xlabel() == ""
+                assert target_ax.get_ylabel() == ""
+                assert target_ax.get_title() == ""
+        finally:
+            plt.close(fig)
+
+    def test_arrow_contour_dataarray_without_levels_and_curvilinear(self):
+        lon2d, lat2d, z_vals, da_curv = _sample_scalar_dataarray(curvilinear=True)
+        _, _, _, da_rect = _sample_scalar_dataarray()
+        fig, (ax_ref, ax_curv, ax_auto) = plt.subplots(1, 3, figsize=(9, 3), dpi=60)
+        try:
+            cs_ref = arrow_contour(ax_ref, lon2d, lat2d, z_vals)
+            cs_curv = arrow_contour(ax_curv, da_curv)
+            cs_auto = arrow_contour(ax_auto, da_rect)
+
+            ref_paths = _contour_path_vertices(cs_ref)
+            curv_paths = _contour_path_vertices(cs_curv)
+            assert len(curv_paths) == len(ref_paths) > 0
+            for p_act, p_ref in zip(curv_paths, ref_paths):
+                np.testing.assert_allclose(p_act, p_ref, rtol=1e-6, atol=1e-6)
+            assert ax_auto.get_xlim() == pytest.approx((100.0, 140.0))
+            assert ax_auto.get_ylim() == pytest.approx((10.0, 40.0))
+            assert len(_contour_path_vertices(cs_auto)) > 0
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("backend", ["standard", "fast"])
+    @pytest.mark.parametrize("transposed", [False, True])
+    def test_shadow_contourf_dataarray_matches_explicit_across_backends(self, backend, transposed):
+        lon, lat, z_vals, da = _sample_scalar_dataarray(transposed=transposed, singleton_time=True)
+        levels = np.linspace(-0.9, 0.9, 7)
+        fig, (ax_ref, ax_da, ax_auto_lvl) = plt.subplots(1, 3, figsize=(9, 3), dpi=60)
+        try:
+            cs_ref = shadow_contourf(ax_ref, lon, lat, z_vals, levels, shadow_backend=backend)
+            cs_da = shadow_contourf(ax_da, da, levels, shadow_backend=backend)
+            cs_auto = shadow_contourf(ax_auto_lvl, da, shadow_backend=backend)
+
+            assert getattr(cs_da, "_skyborn_shadow_backend") == backend
+            assert getattr(cs_auto, "_skyborn_shadow_backend") == backend
+            ref_paths = _contour_path_vertices(cs_ref)
+            actual_paths = _contour_path_vertices(cs_da)
+            assert len(actual_paths) == len(ref_paths) > 0
+            for p_act, p_ref in zip(actual_paths, ref_paths):
+                np.testing.assert_allclose(p_act, p_ref, rtol=1e-6, atol=1e-6)
+            assert ax_da.get_xlim() == pytest.approx(ax_ref.get_xlim())
+            assert ax_da.get_ylim() == pytest.approx(ax_ref.get_ylim())
+            assert ax_auto_lvl.get_xlim() == pytest.approx((100.0, 140.0))
+            assert ax_auto_lvl.get_ylim() == pytest.approx((10.0, 40.0))
+            assert ax_da.get_xlabel() == ""
+            assert ax_da.get_ylabel() == ""
+        finally:
+            plt.close(fig)
+
+    @pytest.mark.parametrize("backend", ["standard", "fast"])
+    def test_shadow_contourf_curvilinear_dataarray_matches_explicit(self, backend):
+        lon2d, lat2d, z_vals, da_curv = _sample_scalar_dataarray(curvilinear=True)
+        levels = np.linspace(-0.9, 0.9, 7)
+        fig, (ax_ref, ax_da) = plt.subplots(1, 2, figsize=(6, 3), dpi=60)
+        try:
+            cs_ref = shadow_contourf(ax_ref, lon2d, lat2d, z_vals, levels, shadow_backend=backend)
+            cs_da = shadow_contourf(ax_da, da_curv, levels, shadow_backend=backend)
+
+            ref_paths = _contour_path_vertices(cs_ref)
+            actual_paths = _contour_path_vertices(cs_da)
+            assert len(actual_paths) == len(ref_paths) > 0
+            for p_act, p_ref in zip(actual_paths, ref_paths):
+                np.testing.assert_allclose(p_act, p_ref, rtol=1e-6, atol=1e-6)
+        finally:
+            plt.close(fig)
+
+    def test_contour_invalid_dataarray_inputs_raise_value_error(self):
+        da_3d = xr.DataArray(
+            np.ones((2, 4, 5)),
+            dims=("time", "lat", "lon"),
+            coords={"time": [0, 1], "lat": np.arange(4.0), "lon": np.arange(5.0)},
+        )
+        da_no_coords = xr.DataArray(np.ones((4, 5)), dims=("row", "col"))
+        fig, ax = plt.subplots()
+        try:
+            with pytest.raises(ValueError, match="time"):
+                arrow_contour(ax, da_3d)
+            with pytest.raises(ValueError, match="row"):
+                arrow_contour(ax, da_no_coords)
+            with pytest.raises(ValueError, match="time"):
+                shadow_contourf(ax, da_3d)
+            with pytest.raises(ValueError, match="row"):
+                shadow_contourf(ax, da_no_coords)
+        finally:
+            plt.close(fig)
+
+
+class TestLicPlotDataArrayAndDatasetEntry:
+    """Verify lic_plot DataArray pair and Dataset call styles and rectilinear guards."""
+
+    @pytest.mark.parametrize("transposed", [False, True])
+    @pytest.mark.parametrize("descending_lat", [False, True])
+    def test_lic_plot_dataarray_pair_matches_explicit_arrays(self, transposed, descending_lat):
+        lon, lat, u_vals, v_vals, u_da, v_da = _sample_wind_dataarrays(
+            transposed=transposed,
+            descending_lat=descending_lat,
+            singleton_time=True,
+        )
+        speed_vals = np.hypot(u_vals, v_vals)
+        speed_da = xr.DataArray(
+            speed_vals.T if transposed else speed_vals,
+            dims=("lon", "lat") if transposed else ("lat", "lon"),
+            coords={"lon": lon, "lat": lat},
+        ).expand_dims(time=[0])
+
+        fig, (ax_ref, ax_pos, ax_kw, ax_gca) = plt.subplots(1, 4, figsize=(10, 2.5), dpi=60)
+        try:
+            ref = lic_plot(
+                ax_ref,
+                lon,
+                lat,
+                u_vals,
+                v_vals,
+                scalar=speed_vals,
+                seed=5,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+            res_pos = lic_plot(
+                ax_pos,
+                u_da,
+                v_da,
+                scalar=speed_da,
+                seed=5,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+            res_kw = lic_plot(
+                u_da,
+                v_da,
+                ax=ax_kw,
+                scalar=speed_da,
+                seed=5,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+            plt.sca(ax_gca)
+            res_gca = lic_plot(
+                u_da,
+                v_da,
+                scalar=speed_da,
+                seed=5,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+
+            ref_rgba = np.asarray(ref.image.get_array())
+            for res, target_ax in ((res_pos, ax_pos), (res_kw, ax_kw), (res_gca, ax_gca)):
+                np.testing.assert_array_equal(np.asarray(res.image.get_array()), ref_rgba)
+                assert target_ax.get_xlim() == pytest.approx(ax_ref.get_xlim())
+                assert target_ax.get_ylim() == pytest.approx(ax_ref.get_ylim())
+        finally:
+            plt.close(fig)
+
+    def test_lic_plot_dataset_with_scalar_name_and_isel_matches_explicit(self):
+        lon, lat, u_vals, v_vals, u_da, v_da = _sample_wind_dataarrays(descending_lat=True)
+        speed_vals = np.hypot(u_vals, v_vals)
+        u_3d = xr.concat([u_da, u_da * 2.0], dim="time").assign_coords(time=[0, 1])
+        v_3d = xr.concat([v_da, v_da * 2.0], dim="time").assign_coords(time=[0, 1])
+        speed_3d = xr.DataArray(
+            np.stack([speed_vals, speed_vals * 2.0], axis=0),
+            dims=("time", "lat", "lon"),
+            coords={"time": [0, 1], "lat": lat, "lon": lon},
+        )
+        ds = xr.Dataset({"u": u_3d, "v": v_3d, "speed": speed_3d})
+
+        fig, (ax_ref, ax_ds_inferred, ax_ds_explicit, ax_ds_kw) = plt.subplots(
+            1, 4, figsize=(10, 2.5), dpi=60
+        )
+        try:
+            ref = lic_plot(
+                ax_ref,
+                lon,
+                lat,
+                u_vals,
+                v_vals,
+                scalar=speed_vals,
+                seed=11,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+            res_inferred = lic_plot(
+                ds,
+                u="u",
+                v="v",
+                scalar="speed",
+                isel={"time": 0},
+                ax=ax_ds_inferred,
+                seed=11,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+            res_explicit = lic_plot(
+                ds,
+                x="lon",
+                y="lat",
+                u="u",
+                v="v",
+                scalar=speed_3d,
+                isel={"time": 0},
+                ax=ax_ds_explicit,
+                seed=11,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+            res_kw = lic_plot(
+                ds=ds,
+                u="u",
+                v="v",
+                scalar="speed",
+                isel={"time": 0},
+                ax=ax_ds_kw,
+                seed=11,
+                kernel_length=15,
+                resolution=(48, 36),
+                dynamic=False,
+            )
+
+            ref_rgba = np.asarray(ref.image.get_array())
+            for res in (res_inferred, res_explicit, res_kw):
+                np.testing.assert_array_equal(np.asarray(res.image.get_array()), ref_rgba)
+        finally:
+            plt.close(fig)
+
+    def test_lic_plot_rejects_curvilinear_and_invalid_inputs(self):
+        lon2d, lat2d, z_vals, da_curv = _sample_scalar_dataarray(curvilinear=True)
+        ds_curv = xr.Dataset(
+            {
+                "u": (("j", "i"), z_vals),
+                "v": (("j", "i"), z_vals),
+            },
+            coords={"lon": (("j", "i"), lon2d), "lat": (("j", "i"), lat2d)},
+        )
+        _, _, u_vals, v_vals, u_da, _ = _sample_wind_dataarrays()
+        v_wrong_dims = xr.DataArray(
+            np.ones((7, 9)),
+            dims=("y_other", "x_other"),
+            coords={"y_other": np.arange(7.0), "x_other": np.arange(9.0)},
+        )
+        da_3d = xr.DataArray(
+            np.ones((2, 4, 5)),
+            dims=("time", "lat", "lon"),
+            coords={"time": [0, 1], "lat": np.arange(4.0), "lon": np.arange(5.0)},
+        )
+        ds_rect = xr.Dataset({"u": u_da, "v": u_da})
+
+        fig, ax = plt.subplots()
+        try:
+            with pytest.raises(ValueError, match="1D rectilinear"):
+                lic_plot(ax, da_curv, da_curv, resolution=(24, 18), dynamic=False)
+            with pytest.raises(ValueError, match="1D rectilinear"):
+                lic_plot(ds_curv, u="u", v="v", ax=ax, resolution=(24, 18), dynamic=False)
+            with pytest.raises(ValueError, match="y_other"):
+                lic_plot(ax, u_da, v_wrong_dims, resolution=(24, 18), dynamic=False)
+            with pytest.raises(ValueError, match="time"):
+                lic_plot(ax, da_3d, da_3d, resolution=(24, 18), dynamic=False)
+            with pytest.raises(KeyError, match="missing_scalar"):
+                lic_plot(
+                    ds_rect,
+                    u="u",
+                    v="v",
+                    scalar="missing_scalar",
+                    ax=ax,
+                    resolution=(24, 18),
+                    dynamic=False,
+                )
+            with pytest.raises(TypeError, match="xarray.DataArray"):
+                lic_plot(ax, u_vals, v_vals, resolution=(24, 18), dynamic=False)
+            with pytest.raises(TypeError, match="isel"):
+                lic_plot(ax, u_da, u_da, isel={"time": 0}, resolution=(24, 18), dynamic=False)
+        finally:
+            plt.close(fig)

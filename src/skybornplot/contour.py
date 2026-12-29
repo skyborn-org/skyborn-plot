@@ -30,8 +30,10 @@ from ._core.contour_arrows import (
     _validate_positive_int,
 )
 from ._shared.axes import _looks_like_axes
+from ._shared.coords import _is_xarray_dataarray, _resolve_dataarray_2d_coords
 
 if TYPE_CHECKING:  # pragma: no cover
+    import xarray as xr  # pragma: no cover
     from matplotlib.axes import Axes  # pragma: no cover
     from matplotlib.text import Text  # pragma: no cover
 
@@ -837,6 +839,73 @@ def _infer_contour_grid_orientation_sign(
     return 0.0
 
 
+def _normalize_contour_dataarray_args(
+    remaining_args: list[Any],
+    *,
+    role: str = "data",
+) -> list[Any]:
+    """Expand ``[da]`` or ``[da, levels]`` DataArray shorthand to ``[x, y, aligned_da, *tail]``."""
+    if len(remaining_args) in (1, 2) and _is_xarray_dataarray(remaining_args[0]):
+        x_coord, y_coord, aligned_da, _, _ = _resolve_dataarray_2d_coords(
+            remaining_args[0],
+            role=role,
+        )
+        return [x_coord, y_coord, aligned_da, *remaining_args[1:]]
+    return remaining_args
+
+
+@overload
+def arrow_contour(
+    ax: Axes,
+    data: xr.DataArray,
+    levels: Any = ...,
+    /,
+    *,
+    arrows: bool = True,
+    arrow_count: int = 1,
+    arrow_size: float = 0.45,
+    arrow_length_fraction: float = 0.035,
+    arrow_length_points: float | None = None,
+    arrow_max_length: float = 10.0,
+    positive_direction: Literal["clockwise", "counterclockwise"] = "clockwise",
+    arrow_color: Any = None,
+    arrow_linewidth: float | None = None,
+    arrow_zorder: float | None = None,
+    arrowstyle: Literal["swept", "line", "filled"] | None = None,
+    arrow_style: Literal["swept", "line", "filled"] | None = None,
+    arrow_angle: float = 22.5,
+    arrow_min_spacing: float | None = None,
+    arrow_min_path_length: float | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
+@overload
+def arrow_contour(
+    data: xr.DataArray,
+    levels: Any = ...,
+    /,
+    *,
+    ax: Axes | None = None,
+    arrows: bool = True,
+    arrow_count: int = 1,
+    arrow_size: float = 0.45,
+    arrow_length_fraction: float = 0.035,
+    arrow_length_points: float | None = None,
+    arrow_max_length: float = 10.0,
+    positive_direction: Literal["clockwise", "counterclockwise"] = "clockwise",
+    arrow_color: Any = None,
+    arrow_linewidth: float | None = None,
+    arrow_zorder: float | None = None,
+    arrowstyle: Literal["swept", "line", "filled"] | None = None,
+    arrow_style: Literal["swept", "line", "filled"] | None = None,
+    arrow_angle: float = 22.5,
+    arrow_min_spacing: float | None = None,
+    arrow_min_path_length: float | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
 @overload
 def arrow_contour(
     ax: Axes,
@@ -906,6 +975,11 @@ def arrow_contour(
     """Draw contour lines with directional arrowheads along each line.
 
     Ordinary positional and keyword arguments are forwarded to ``Axes.contour``.
+    When a single 2D ``xarray.DataArray`` (optionally followed by ``levels``) is
+    passed without explicit ``x`` and ``y`` arrays, 1D CF or 2D auxiliary
+    curvilinear coordinates are automatically extracted and aligned to
+    ``(y, x)`` order before contouring (e.g., ``arrow_contour(ax, da)`` or
+    ``arrow_contour(ax, da, levels)``).
     Both closed contour paths and boundary-clipped open contour segments are
     oriented consistently with ``positive_direction`` in the current displayed
     axes coordinates before arrowheads are placed (closed contours orient
@@ -1029,6 +1103,7 @@ def arrow_contour(
     if ax is None:
         ax = plt.gca()
 
+    remaining_args = _normalize_contour_dataarray_args(remaining_args)
     contour_set = ax.contour(*remaining_args, **kwargs)
     arrow_artists: list[Any] = []
     if arrows_enabled:
@@ -1155,6 +1230,44 @@ def arrow_contour_clabel(
 @overload
 def shadow_contourf(
     ax: Axes,
+    data: xr.DataArray,
+    levels: Any = ...,
+    /,
+    *,
+    shadow: bool = True,
+    shadow_offset: tuple[float, float] = (2.0, -2.0),
+    shadow_alpha: float = 0.35,
+    shadow_color: Any = "black",
+    shadow_blur: float = 1.2,
+    shadow_boundary_margin: float = 0.1,
+    shadow_backend: Literal["standard", "fast", "auto"] | None = None,
+    shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
+@overload
+def shadow_contourf(
+    data: xr.DataArray,
+    levels: Any = ...,
+    /,
+    *,
+    ax: Axes | None = None,
+    shadow: bool = True,
+    shadow_offset: tuple[float, float] = (2.0, -2.0),
+    shadow_alpha: float = 0.35,
+    shadow_color: Any = "black",
+    shadow_blur: float = 1.2,
+    shadow_boundary_margin: float = 0.1,
+    shadow_backend: Literal["standard", "fast", "auto"] | None = None,
+    shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    **kwargs: Any,
+) -> QuadContourSet: ...
+
+
+@overload
+def shadow_contourf(
+    ax: Axes,
     *args: Any,
     shadow: bool = True,
     shadow_offset: tuple[float, float] = (2.0, -2.0),
@@ -1200,7 +1313,12 @@ def shadow_contourf(
     """Draw a filled contour plot with an efficient drop-shadow effect.
 
     The positional and ordinary keyword arguments are forwarded to
-    ``Axes.contourf``. The returned object is the main Matplotlib contour set,
+    ``Axes.contourf``. When a single 2D ``xarray.DataArray`` (optionally
+    followed by ``levels``) is passed without explicit ``x`` and ``y`` arrays,
+    1D CF or 2D auxiliary curvilinear coordinates are automatically extracted
+    and aligned to ``(y, x)`` order across all ``shadow_backend`` modes
+    (e.g., ``shadow_contourf(ax, da)`` or ``shadow_contourf(ax, da, levels)``).
+    The returned object is the main Matplotlib contour set,
     so it can still be passed to ``colorbar`` or adjusted like a normal
     ``contourf`` result.
 
@@ -1269,6 +1387,7 @@ def shadow_contourf(
     if ax is None:
         ax = plt.gca()
 
+    remaining_args = _normalize_contour_dataarray_args(remaining_args)
     contour_kwargs = dict(kwargs)
     contour_set = None
     if resolved_shadow_backend in {"fast", "auto"}:
