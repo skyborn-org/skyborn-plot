@@ -8,6 +8,8 @@ from typing import Any
 
 _STYLE = """<style>
 .sbp-card {
+  color-scheme: light dark;
+  --sbp-muted: #525252;
   font-family: var(--jp-ui-font-family, system-ui, -apple-system, sans-serif);
   font-size: 13px;
   line-height: 1.45;
@@ -19,6 +21,16 @@ _STYLE = """<style>
   margin: 6px 0;
   max-width: 780px;
   overflow: hidden;
+}
+@media (prefers-color-scheme: dark) {
+  .sbp-card {
+    --sbp-muted: #b8b8b8;
+  }
+}
+@supports (color: light-dark(#000, #fff)) {
+  .sbp-card {
+    --sbp-muted: light-dark(#525252, #b8b8b8);
+  }
 }
 .sbp-header {
   display: flex;
@@ -53,7 +65,7 @@ _STYLE = """<style>
 }
 .sbp-kv dt {
   font-weight: 600;
-  color: var(--jp-ui-font-color2, rgba(128, 128, 128, 0.9));
+  color: var(--jp-ui-font-color2, var(--sbp-muted));
 }
 .sbp-kv dd {
   margin: 0;
@@ -66,13 +78,23 @@ _STYLE = """<style>
 .sbp-section summary {
   cursor: pointer;
   font-weight: 600;
-  color: var(--jp-ui-font-color2, rgba(128, 128, 128, 0.9));
+  color: var(--jp-ui-font-color2, var(--sbp-muted));
   user-select: none;
+}
+.sbp-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  margin-top: 4px;
+}
+.sbp-table-wrap:focus-visible {
+  outline: 2px solid var(--jp-brand-color1, #2b6cb0);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .sbp-table {
   width: 100%;
   border-collapse: collapse;
-  margin-top: 4px;
+  margin-top: 0;
   font-size: 12px;
 }
 .sbp-table th,
@@ -84,10 +106,10 @@ _STYLE = """<style>
 }
 .sbp-table th {
   font-weight: 600;
-  color: var(--jp-ui-font-color2, rgba(128, 128, 128, 0.9));
+  color: var(--jp-ui-font-color2, var(--sbp-muted));
 }
 .sbp-muted {
-  color: var(--jp-ui-font-color2, rgba(128, 128, 128, 0.85));
+  color: var(--jp-ui-font-color2, var(--sbp-muted));
   font-style: italic;
 }
 </style>"""
@@ -177,7 +199,7 @@ def render_html_card(
         if not rows:
             parts.append("<div class='sbp-muted'>(empty)</div>")
         else:
-            head_cells = "".join(f"<th>{esc(c)}</th>" for c in cols)
+            head_cells = "".join(f"<th scope='col'>{esc(c)}</th>" for c in cols)
             body_rows = []
             for row in rows:
                 cells = "".join(f"<td>{esc(format_scalar(c, max_len=60))}</td>" for c in row)
@@ -188,8 +210,9 @@ def render_html_card(
                     f"... ({total - len(rows)} more)</td></tr>"
                 )
             parts.append(
+                f"<div class='sbp-table-wrap' tabindex='0' role='region' aria-label='{esc(heading)}'>"
                 f"<table class='sbp-table'><thead><tr>{head_cells}</tr></thead>"
-                f"<tbody>{''.join(body_rows)}</tbody></table>"
+                f"<tbody>{''.join(body_rows)}</tbody></table></div>"
             )
         parts.append("</details>")
     parts.append("</div></div>")
