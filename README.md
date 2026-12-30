@@ -64,10 +64,13 @@
 
 ## Why `skyborn-plot`?
 
-- **Pure-Rust `_plot_rs` Core**: Unified PyO3 native extension (`rust/skybornplot-core` + `rust/skybornplot-py`) covering `ncl_stream`, `ncl_curly`, `contour_arrows`, and `scatter` spatial hashing, backed by `rayon` multithreading with zero C, Cython, or Fortran runtime dependencies.
+- **Pure-Rust `_plot_rs` Core**: Unified PyO3 native extension (`rust/skybornplot-core` + `rust/skybornplot-py`) covering `ncl_stream`, `ncl_curly`, `contour_arrows`, `contour`, `lic`, `raster`, and `repel` backed by `rayon` multithreading and spatial hashing, with zero C, Cython, or Fortran runtime dependencies.
 - **Zero-Copy C-Order Buffers &amp; GIL Release**: Borrows contiguous `float64`/`bool` slices directly across the PyO3 boundary and automatically releases the Python GIL (`py.detach`) for workloads with `>= 2,048` elements.
-- **Cross-Subplot `ref_length_px` &amp; `plt.quiver` Compatibility**: Calibrate curved vector glyph lengths in absolute display pixels across panels of different widths or aspect ratios, with automatic `CurlyVectorKey` synchronization and `plt.quiver`-style aliases (`ax=`, `c=`, `linewidths=`, `facecolors=`, `edgecolors=`, `pivot=`, `vmin`/`vmax`).
-- **Swept &amp; Straight Contour Arrowheads**: `O(log N)` cumulative arc-length `PathProfile` queries, local straightness scoring, and automatic label-avoiding placement via `arrow_contour` and `arrow_contour_clabel`.
+- **Cross-Subplot `ref_length_px`, `plt.quiver` &amp; `quiverkey` Compatibility**: Calibrate curved vector glyph lengths in absolute display pixels across panels of different widths or aspect ratios, with automatic `CurlyVectorKey` synchronization, `plt.quiver`-style aliases (`ax=`, `c=`, `linewidths=`, `facecolors=`, `edgecolors=`, `pivot=`, `vmin`/`vmax`), and `plt.quiverkey`-style positioning (`x`, `y`, `coordinates`, `labelpos`, `labelsep`, `color`, `labelcolor`, `fontproperties`, `angle`, `zorder`, `transform`, `clip_on`) on `curly_vector_key`.
+- **CF-Aware `xarray` Parity &amp; Cartopy Guardrails**: Shared CF-aware coordinate resolver (`_shared/coords.py`) providing native `xarray.DataArray` and `xarray.Dataset` input parity across 2D plotting entry points (including `isel` selection and automatic dimension alignment), alongside a shared `GeoAxes` missing-`transform` warning guardrail to catch unprojected degree coordinates early.
+- **Pure-Rust LIC, Projected Rasters &amp; Label Repulsion**: Parallel Line Integral Convolution (`lic_plot`) and comet-tail streamlines with live re-blending, inverse screen-space projected rasterizers (`geo_raster`, `raster_pcolormesh`, `reduced_gg_plot`, `healpix_plot`) for rectilinear, reduced/octahedral Gaussian, and HEALPix grids, and display-space force-directed label repulsion (`repel_labels`).
+- **Swept Contour Arrowheads &amp; Dependency-Light Shadows**: `O(log N)` cumulative arc-length `PathProfile` queries, spatial-hash cyclic stitching, and automatic label-avoiding placement via `arrow_contour` and `arrow_contour_clabel`, plus a pure-NumPy separable Gaussian blur fallback in `shadow_contourf` when `scipy` is absent.
+- **`ScalarMappable` Forwarding, Notebook Inspection &amp; Static Typing**: Full Matplotlib `ScalarMappable` method forwarding (`cmap`, `norm`, `set_cmap`, `set_clim`, `to_rgba`, `autoscale`, `colorbar`) on vector and streamline plot sets, unified plain-text (`__repr__`) and HTML-escaped (`_repr_html_`) notebook inspection views across containers and `SplitVerticalAxes`, and full PEP 561 static typing (`py.typed`, typed `@overload` signatures, and `_plot_rs.pyi`).
 - **Broad Platform &amp; Python Support**: **Python 3.10+** and NumPy, with prebuilt wheels for Linux (`manylinux2014_x86_64` &amp; `manylinux2014_aarch64`), macOS (`arm64` &amp; `x86_64`), and Windows (`win_amd64`).
 
 ---
@@ -77,20 +80,30 @@
 | Public Export | Category | Summary |
 | --- | --- | --- |
 | `streamline` | Streamlines | NCL-faithful streamlines on regular, non-uniform (`ncl_preset="profile"`), curvilinear, and Cartopy grids with Bessel interpolation and `"->"` / `"-|>"` / `"swept"` heads |
-| `StreamlinePlotSet` | Streamlines | Artist container returned by `streamline` (`.lines`, `.arrows`, `.zero_field_text`, `.remove()`) |
-| `curly_vector` | Vectors | Adaptive NCL-style curved vector glyphs with `ref_length_px`, `plt.quiver` aliases, and `xarray.Dataset` support |
-| `curly_vector_key` | Vectors | Reference-vector key artist synchronized with `curly_vector` scaling |
-| `arrow_contour` | Contours | Directional contour lines with `"swept"`, `"line"`, or `"filled"` arrowheads aligned to circulation sense |
+| `StreamlinePlotSet` | Streamlines | `ScalarMappable`-compatible artist container returned by `streamline` (`.lines`, `.arrows`, `.zero_field_text`, `.set_cmap()`, `.set_clim()`, `.remove()`) |
+| `curly_vector` | Vectors | Adaptive NCL-style curved vector glyphs with `ref_length_px`, `plt.quiver` aliases, and `xarray.DataArray` / `xarray.Dataset` support |
+| `curly_vector_key` | Vectors | Reference-vector key artist synchronized with `curly_vector` scaling, supporting `plt.quiverkey` kwargs and `"axes"` / `"figure"` / `"data"` / `"inches"` transforms |
+| `lic_plot` | Flow | Pure-Rust parallel Line Integral Convolution (LIC) texture synthesis with scalar color blending and Cartopy projection support |
+| `LicPlotSet` | Flow | Image-backed container returned by `lic_plot` with fast Rust re-blending on `set_cmap()`, `set_clim()`, and `set_alpha()` updates |
+| `arrow_contour` | Contours | Directional contour lines with `"swept"`, `"line"`, or `"filled"` arrowheads aligned to circulation sense and spatial-hash cyclic stitching |
 | `arrow_contour_clabel` | Contours | `Axes.clabel` wrapper that routes contour labels away from `arrow_contour` arrowheads |
-| `shadow_contourf` | Contours | Filled or hatched contour overlays with configurable drop-shadow blur and offset (`"standard"`, `"fast"`, `"auto"` backends) |
+| `shadow_contourf` | Contours | Filled or hatched contour overlays with configurable drop-shadow blur and offset (`"standard"`, `"fast"`, `"auto"` backends) and pure-NumPy blur fallback |
 | `scatter` | Stippling | Isotropic display-space-thinned stippling (`placement="pattern"` with `"hex"`, `"ncl"`, `"poisson"` / `"blue_noise"`, `thin_method="hexbin"`, and `priority=` station thinning) |
+| `geo_raster` | Rasters | Unified inverse screen-space rasterizer auto-dispatching rectilinear, reduced Gaussian, and HEALPix grids |
+| `raster_pcolormesh` | Rasters | Rectilinear lon-lat inverse screen-space lookup rasterizer with `xarray.DataArray` CF coordinate resolution and cyclic wrapping |
+| `reduced_gg_plot` | Rasters | Direct ECMWF reduced and octahedral Gaussian grid rasterizer (`pl`, `latitudes`, or `grid_spec`) via inverse screen-space lookup |
+| `healpix_plot` | Rasters | Direct HEALPix (`ring` or `nested`) grid rasterizer with optional cell-edge overlays (`show_edges=True`) |
+| `ProjectedRasterPlotSet` | Rasters | `ScalarMappable`-compatible container returned by `geo_raster`, `raster_pcolormesh`, `reduced_gg_plot`, and `healpix_plot` (`.refresh()`, `.remove()`) |
+| `repel_labels` | Labels | Pure-Rust force-directed display-space label repulsion solver with leader lines and obstacle avoidance on Cartesian, polar, and Cartopy axes |
+| `RepelLabelSet` | Labels | Container returned by `repel_labels` exposing `.texts`, `.leaders`, `.overlaps`, `.point_overlaps`, `.iterations`, `.positions`, and `.refresh()` |
 | `gradient_fill_between` | Profiles | Smooth clipped relative-gradient fill between two curves (numeric or datetime x-axes) |
 | `GradientFillBetween` | Profiles | Artist container returned by `gradient_fill_between` (`.images`, `.clip_paths`, `.remove()`) |
-| `createFigure` | Layout | Convenience figure factory for publication multi-panel grids |
+| `create_figure` | Layout | Convenience figure factory for publication multi-panel grids with optional `subplot_adj` layout presets |
+| `createFigure` | Layout | Deprecated camelCase alias forwarding to `create_figure` |
 | `add_equal_axes` | Layout | Attach a companion axes (e.g., colorbar) matching the exact height or width of one or more axes |
 | `add_centered_axes` | Layout | Attach an axes centered across the combined outer span of two axes |
-| `split_vertical_axes` | Layout | Stack vertical profile segments with independent linear/log scales, common plot helpers and a full-height colorbar |
-| `SplitVerticalAxes` | Layout | Container with `.upper`, `.lower`, `.axes`, `.plot_both()` and shared plotting helpers |
+| `split_vertical_axes` | Layout | Stack vertical profile segments with independent linear/log scales, common plot helpers, and a full-height colorbar |
+| `SplitVerticalAxes` | Layout | Container with `.upper`, `.lower`, `.axes`, `.plot_both()`, `lic_plot()`, and shared plotting helpers |
 
 ---
 
@@ -240,7 +253,7 @@ constrained layout may reserve additional padding.
 
 <p align="center"><img src="https://raw.githubusercontent.com/skyborn-org/skyborn-plot/main/assets/skyborn_plot_pipeline.svg" alt="Pure-Rust Streamline, Curly-Vector and Contour Kernel Architecture" width="880"/></p>
 
-`streamline` (`ncl_stream::trace_ncl_streamlines`) and `curly_vector` (`ncl_curly::trace_ncl_glyphs_batch`) normalize regular, non-uniform (`ncl_preset="profile"`), curvilinear, and Cartopy-projected grids into display-space coordinates, apply `O(1)` spatial-hash thinning (`thin_display_candidates`) and NCL crossover/stagnation checks in Rust, integrate trajectories with Bessel or bilinear interpolation across `rayon` threads, and emit batched Matplotlib `LineCollection` (closed-apex open `"->"` heads) and `PolyCollection` (`"-|>"` / `"swept"` filled heads) artists. Display-thinned `scatter` stippling and `arrow_contour` / `arrow_contour_clabel` reuse the same Pure-Rust spatial-hashing and `PathProfile` kernels.
+`streamline` (`ncl_stream::trace_ncl_streamlines`) and `curly_vector` (`ncl_curly::trace_ncl_glyphs_batch`) normalize regular, non-uniform (`ncl_preset="profile"`), curvilinear, and Cartopy-projected grids into display-space coordinates, apply `O(1)` spatial-hash thinning (`thin_display_candidates`), pending-point spatial hashing (`ncl_stream`), and NCL crossover/stagnation checks in Rust, integrate trajectories with Bessel or bilinear interpolation across `rayon` threads, and emit collected Matplotlib `LineCollection` (closed-apex open `"->"` heads) and `PolyCollection` (`"-|>"` / `"swept"` filled heads) artists. Display-thinned `scatter` stippling and `arrow_contour` / `arrow_contour_clabel` reuse the same Pure-Rust spatial-hashing (`common::spatial_hash`) and `PathProfile` kernels, alongside dedicated Pure-Rust modules for parallel Line Integral Convolution (`lic`), inverse screen-space projection rasterization (`raster` for rectilinear, reduced Gaussian, and HEALPix grids), and force-directed label repulsion (`repel`).
 
 ### 2. Cross-Subplot `ref_length_px` &amp; `plt.quiver`-Compatible Key Scaling
 
