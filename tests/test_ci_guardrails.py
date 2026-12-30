@@ -169,6 +169,21 @@ def test_fast_verify_docs_only_and_python_only_plans() -> None:
     assert not docs_plan.type_check
     assert not docs_plan.python_test
 
+    for script_path in ("tools/check_contrast.py", "tools/generate_themed_svgs.py"):
+        for event_name in ("pull_request", "push"):
+            script_plan = fast_verify.build_verification_plan(
+                [script_path],
+                event_name=event_name,
+                repo_private=False,
+                input_full_matrix=False,
+                pr_has_full_ci_label=False,
+            )
+            assert script_plan.tier == "docs"
+            assert not script_plan.rust_quality
+            assert not script_plan.rust_test
+            assert not script_plan.type_check
+            assert not script_plan.python_test
+
     py_plan = fast_verify.build_verification_plan(
         [
             "src/skybornplot/contour.py",
@@ -187,6 +202,24 @@ def test_fast_verify_docs_only_and_python_only_plans() -> None:
     assert py_plan.python_test
     assert py_plan.rust_os_matrix == fast_verify.FAST_RUST_OS_MATRIX
     assert py_plan.python_matrix == fast_verify.FAST_PYTHON_MATRIX
+
+
+def test_ci_workflow_gates_macos_verify_and_cancels_stale_pushes() -> None:
+    ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert 'cron: "59 5 * * *"' in ci_text
+    assert (
+        "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}"
+        in (ci_text)
+    )
+    macos_section = ci_text.split("  macos-verify:\n", 1)[1].split("  hygiene-check:\n", 1)[0]
+    assert "github.event_name == 'schedule'" in macos_section
+    assert "github.event_name == 'workflow_dispatch' && inputs.full_matrix" in macos_section
+    assert (
+        "github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')"
+        in (macos_section)
+    )
+    assert "continue-on-error" not in macos_section
+    assert 'check_job "macos-verify" "conditional" "$RESULT_MACOS_VERIFY"' in ci_text
 
 
 def test_fast_verify_rust_crate_dag_and_full_ci_triggers() -> None:

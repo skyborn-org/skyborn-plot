@@ -44,6 +44,8 @@ DOCS_ONLY_GLOBS: tuple[str, ...] = (
     ".github/ISSUE_TEMPLATE/*",
     ".github/ISSUE_TEMPLATE/**",
     ".github/PULL_REQUEST_TEMPLATE.md",
+    "tools/check_contrast.py",
+    "tools/generate_themed_svgs.py",
 )
 
 GLOBAL_TRIGGER_GLOBS: tuple[str, ...] = (
