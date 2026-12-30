@@ -87,6 +87,35 @@ def _safe_transform_points(transform: Any, points: np.ndarray) -> np.ndarray:
     return out
 
 
+def _safe_transform_grouped(
+    transforms: list[Any],
+    coords: list[tuple[float, float]],
+) -> np.ndarray:
+    """Batch-transform `(x, y)` coordinates grouped by transform object identity."""
+    n = len(transforms)
+    out = np.full((n, 2), np.nan, dtype=np.float64)
+    if n == 0:
+        return out
+
+    groups: dict[int, tuple[Any, list[int], list[tuple[float, float]]]] = {}
+    for idx, (transform_obj, xy) in enumerate(zip(transforms, coords)):
+        tid = id(transform_obj)
+        group = groups.get(tid)
+        if group is None:
+            groups[tid] = (transform_obj, [idx], [xy])
+        else:
+            group[1].append(idx)
+            group[2].append(xy)
+
+    for transform_obj, group_indices, group_coords in groups.values():
+        pts_out = _safe_transform_points(
+            transform_obj,
+            np.asarray(group_coords, dtype=np.float64),
+        )
+        out[group_indices] = pts_out
+    return out
+
+
 def _coerce_obstacle_points(avoid_xy: Any) -> np.ndarray:
     """Normalize optional `avoid_xy` obstacle coordinates into an `(M, 2)` float64 array."""
     if avoid_xy is None:
@@ -117,26 +146,39 @@ def _coerce_obstacle_points(avoid_xy: Any) -> np.ndarray:
     raise ValueError("avoid_xy must have shape (M, 2) or be a tuple (x, y) of matching 1D arrays")
 
 
-def _measure_text_box_and_offset(axes: Any, text: Text, renderer: Any) -> tuple[float, float, float, float]:
+def _measure_text_box_and_offset(
+    axes: Any,
+    text: Text,
+    renderer: Any,
+    *,
+    pos_disp: np.ndarray | None = None,
+    fallback_center_disp: np.ndarray | None = None,
+) -> tuple[float, float, float, float]:
     """Return `(width_px, height_px, anchor_offset_x_px, anchor_offset_y_px)` for *text*."""
     orig_transform = text.get_transform()
     orig_pos = text.get_position()
-    try:
-        pos_disp = np.asarray(
-            orig_transform.transform(np.asarray([orig_pos], dtype=np.float64)),
-            dtype=np.float64,
-        )[0]
-    except Exception:
-        pos_disp = np.array([np.nan, np.nan], dtype=np.float64)
+    if pos_disp is None:
+        try:
+            resolved_pos_disp = np.asarray(
+                orig_transform.transform(np.asarray([orig_pos], dtype=np.float64)),
+                dtype=np.float64,
+            )[0]
+        except Exception:
+            resolved_pos_disp = np.array([np.nan, np.nan], dtype=np.float64)
+    else:
+        resolved_pos_disp = np.asarray(pos_disp, dtype=np.float64)
 
     moved_temp = False
-    if not np.all(np.isfinite(pos_disp)):
+    if not np.all(np.isfinite(resolved_pos_disp)):
         text.set_transform(axes.transAxes)
         text.set_position((0.5, 0.5))
-        pos_disp = np.asarray(
-            axes.transAxes.transform(np.asarray([[0.5, 0.5]], dtype=np.float64)),
-            dtype=np.float64,
-        )[0]
+        if fallback_center_disp is not None:
+            resolved_pos_disp = np.asarray(fallback_center_disp, dtype=np.float64)
+        else:
+            resolved_pos_disp = np.asarray(
+                axes.transAxes.transform(np.asarray([[0.5, 0.5]], dtype=np.float64)),
+                dtype=np.float64,
+            )[0]
         moved_temp = True
 
     try:
@@ -149,8 +191,8 @@ def _measure_text_box_and_offset(axes: Any, text: Text, renderer: Any) -> tuple[
         height_px = max(float(bbox.height), 0.0)
         center_x = 0.5 * (float(bbox.x0) + float(bbox.x1))
         center_y = 0.5 * (float(bbox.y0) + float(bbox.y1))
-        off_x = float(pos_disp[0]) - center_x
-        off_y = float(pos_disp[1]) - center_y
+        off_x = float(resolved_pos_disp[0]) - center_x
+        off_y = float(resolved_pos_disp[1]) - center_y
         if not (np.isfinite(off_x) and np.isfinite(off_y)):
             off_x, off_y = 0.0, 0.0
     finally:
@@ -381,13 +423,10 @@ def _solve_and_update_layout(
     px_per_pt = dpi * _PT_TO_IN
 
     n_total = len(specs)
-    anchor_disp = np.full((n_total, 2), np.nan, dtype=np.float64)
-    for idx, spec in enumerate(specs):
-        pts = _safe_transform_points(
-            spec.anchor_transform,
-            np.array([[spec.anchor_x, spec.anchor_y]], dtype=np.float64),
-        )
-        anchor_disp[idx] = pts[0]
+    anchor_disp = _safe_transform_grouped(
+        [spec.anchor_transform for spec in specs],
+        [(spec.anchor_x, spec.anchor_y) for spec in specs],
+    )
 
     active_indices: list[int] = []
     active_mask: list[bool] = []
@@ -421,10 +460,33 @@ def _solve_and_update_layout(
     if n_active > 0 and viewport_valid:
         active_specs = [specs[idx] for idx in active_indices]
         active_anchors = np.ascontiguousarray(anchor_disp[active_indices], dtype=np.float64)
+        active_text_transforms: list[Any] = []
+        active_text_coords: list[tuple[float, float]] = []
+        for spec in active_specs:
+            active_text_transforms.append(spec.artist.get_transform())
+            pos = spec.artist.get_position()
+            try:
+                active_text_coords.append((float(pos[0]), float(pos[1])))
+            except Exception:
+                active_text_coords.append((np.nan, np.nan))
+        active_text_pos_disp = _safe_transform_grouped(active_text_transforms, active_text_coords)
+        fallback_center_disp: np.ndarray | None = None
+        if not np.all(np.isfinite(active_text_pos_disp)):
+            fallback_center_disp = np.asarray(
+                axes.transAxes.transform(np.asarray([[0.5, 0.5]], dtype=np.float64)),
+                dtype=np.float64,
+            )[0]
+
         box_sizes = np.empty((n_active, 2), dtype=np.float64)
         offsets = np.empty((n_active, 2), dtype=np.float64)
         for local_i, spec in enumerate(active_specs):
-            bw, bh, ox, oy = _measure_text_box_and_offset(axes, spec.artist, active_renderer)
+            bw, bh, ox, oy = _measure_text_box_and_offset(
+                axes,
+                spec.artist,
+                active_renderer,
+                pos_disp=active_text_pos_disp[local_i],
+                fallback_center_disp=fallback_center_disp,
+            )
             box_sizes[local_i, 0] = bw
             box_sizes[local_i, 1] = bh
             offsets[local_i, 0] = ox
