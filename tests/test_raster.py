@@ -471,3 +471,328 @@ def test_raster_edge_cases_xarray_ellipsoids_clip_and_bool_guards() -> None:
         _rs_raster.healpix_ang2pix(4, np.zeros((2, 3)), np.zeros((2, 3)))
     with pytest.raises(ValueError, match="same length"):
         _rs_raster.healpix_ang2pix(4, [0.0, 1.0], [0.0])
+
+
+def test_transform_plate_carree_default_matches_none_bit_for_bit() -> None:
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    lon = np.linspace(-180.0, 180.0, 73)
+    lat = np.linspace(-90.0, 90.0, 37)
+    llon, llat = np.meshgrid(lon, lat)
+    field = np.sin(np.deg2rad(llon)) * np.cos(np.deg2rad(llat))
+
+    # Reduced Gaussian grid
+    pl = np.array([16, 24, 32, 32, 24, 16], dtype=np.int64)
+    nodes, _ = np.polynomial.legendre.leggauss(int(pl.size))
+    rgg_lats = np.degrees(np.arcsin(nodes))[::-1]
+    rgg_vals = np.concatenate(
+        [
+            np.cos(np.deg2rad(np.linspace(0.0, 360.0, int(n), endpoint=False))) * np.cos(np.deg2rad(lv))
+            for lv, n in zip(rgg_lats, pl)
+        ]
+    )
+
+    # HEALPix grid
+    nside = 4
+    pix = np.arange(12 * nside * nside, dtype=np.int64)
+    hp_lons, hp_lats = _rs_raster.healpix_pix2ang(nside, pix, ordering="ring")
+    hp_vals = np.sin(np.deg2rad(hp_lons)) + 0.5 * np.sin(np.deg2rad(hp_lats))
+
+    for proj in (ccrs.PlateCarree(), ccrs.Robinson()):
+        fig = plt.figure(figsize=(4.0, 3.0), dpi=80)
+        ax1 = fig.add_subplot(1, 2, 1, projection=proj)
+        ax2 = fig.add_subplot(1, 2, 2, projection=proj)
+        ax1.set_global()
+        ax2.set_global()
+
+        # 1. raster_pcolormesh
+        r0 = splt.raster_pcolormesh(ax1, lon, lat, field, resolution=(64, 48), dynamic=False)
+        r1 = splt.raster_pcolormesh(
+            ax2, lon, lat, field, resolution=(64, 48), dynamic=False, transform=ccrs.PlateCarree()
+        )
+        assert r0.uses_builtin_projection is True
+        assert r1.uses_builtin_projection is True
+        np.testing.assert_array_equal(np.asarray(r0.get_array()), np.asarray(r1.get_array()))
+
+        # 2. geo_raster (rectilinear)
+        g0 = splt.geo_raster(ax1, lon, lat, field, resolution=(64, 48), dynamic=False)
+        g1 = splt.geo_raster(
+            ax2, lon, lat, field, resolution=(64, 48), dynamic=False, transform=ccrs.PlateCarree()
+        )
+        assert g1.uses_builtin_projection is True
+        np.testing.assert_array_equal(np.asarray(g0.get_array()), np.asarray(g1.get_array()))
+
+        # 3. reduced_gg_plot
+        rg0 = splt.reduced_gg_plot(
+            ax1, rgg_vals, pl=pl, latitudes=rgg_lats, resolution=(64, 48), dynamic=False
+        )
+        rg1 = splt.reduced_gg_plot(
+            ax2,
+            rgg_vals,
+            pl=pl,
+            latitudes=rgg_lats,
+            resolution=(64, 48),
+            dynamic=False,
+            transform=ccrs.PlateCarree(),
+        )
+        assert rg0.uses_builtin_projection is True
+        assert rg1.uses_builtin_projection is True
+        np.testing.assert_array_equal(np.asarray(rg0.get_array()), np.asarray(rg1.get_array()))
+
+        # 4. healpix_plot
+        hp0 = splt.healpix_plot(
+            ax1, hp_vals, nside=nside, ordering="ring", resolution=(64, 48), dynamic=False
+        )
+        hp1 = splt.healpix_plot(
+            ax2,
+            hp_vals,
+            nside=nside,
+            ordering="ring",
+            resolution=(64, 48),
+            dynamic=False,
+            transform=ccrs.PlateCarree(),
+        )
+        assert hp0.uses_builtin_projection is True
+        assert hp1.uses_builtin_projection is True
+        np.testing.assert_array_equal(np.asarray(hp0.get_array()), np.asarray(hp1.get_array()))
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("case", ["rotated_pole", "lambert_conformal", "utm", "plate_carree_180"])
+def test_transform_regional_and_shifted_crs_parity_with_cartopy(case: str) -> None:
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    if case == "rotated_pole":
+        src_crs = ccrs.RotatedPole(pole_longitude=-162.0, pole_latitude=39.25)
+        ax_proj = ccrs.PlateCarree()
+        xs = np.linspace(-20.0, 20.0, 41)
+        ys = np.linspace(-15.0, 15.0, 31)
+        extent = [-25.0, 45.0, 30.0, 72.0]
+
+        def field_fn(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+            return np.sin(np.deg2rad(3.0 * x)) + 0.5 * np.cos(np.deg2rad(4.0 * y))
+    elif case == "lambert_conformal":
+        src_crs = ccrs.LambertConformal(
+            central_longitude=-96.0, central_latitude=39.0, standard_parallels=(33.0, 45.0)
+        )
+        ax_proj = ccrs.PlateCarree()
+        xs = np.linspace(-800_000.0, 800_000.0, 41)
+        ys = np.linspace(-600_000.0, 600_000.0, 31)
+        extent = [-120.0, -70.0, 25.0, 52.0]
+
+        def field_fn(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+            return np.sin(x / 300_000.0) * np.cos(y / 250_000.0)
+    elif case == "utm":
+        src_crs = ccrs.UTM(32)
+        ax_proj = ccrs.PlateCarree()
+        xs = np.linspace(300_000.0, 700_000.0, 33)
+        ys = np.linspace(5_100_000.0, 5_600_000.0, 33)
+        extent = [2.0, 16.0, 44.0, 53.0]
+
+        def field_fn(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+            return (x - 500_000.0) / 200_000.0 + (y - 5_350_000.0) / 250_000.0
+    else:
+        src_crs = ccrs.PlateCarree(central_longitude=180.0)
+        ax_proj = ccrs.PlateCarree()
+        xs = np.linspace(-180.0, 180.0, 73)
+        ys = np.linspace(-80.0, 80.0, 33)
+        extent = [-180.0, 180.0, -80.0, 80.0]
+
+        def field_fn(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+            return np.cos(np.deg2rad(x)) * np.cos(np.deg2rad(y))
+
+    xx, yy = np.meshgrid(xs, ys)
+    data = field_fn(xx, yy)
+
+    fig = plt.figure(figsize=(5.0, 3.5), dpi=80)
+    ax = fig.add_subplot(1, 1, 1, projection=ax_proj)
+    ax.set_extent(extent, crs=ccrs.PlateCarree())
+
+    res = splt.raster_pcolormesh(
+        ax, xs, ys, data, sampling="bilinear", resolution=(80, 60), dynamic=False, transform=src_crs
+    )
+    assert res.uses_builtin_projection is False
+    arr = np.asarray(res.get_array())
+    assert arr.shape == (60, 80)
+
+    # Also verify geo_raster matches raster_pcolormesh bit-for-bit
+    res_geo = splt.geo_raster(
+        ax, xs, ys, data, sampling="bilinear", resolution=(80, 60), dynamic=False, transform=src_crs
+    )
+    assert res_geo.uses_builtin_projection is False
+    np.testing.assert_array_equal(arr, np.asarray(res_geo.get_array()))
+
+    # Verify sampled values match Cartopy inverse projection of pixel centers into src_crs
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    px = x0 + (np.arange(80, dtype=np.float64) + 0.5) * ((x1 - x0) / 80.0)
+    py = y0 + (np.arange(60, dtype=np.float64) + 0.5) * ((y1 - y0) / 60.0)
+    gxx, gyy = np.meshgrid(px, py)
+    pts = src_crs.transform_points(ax_proj, gxx, gyy)
+    sx, sy = pts[..., 0], pts[..., 1]
+
+    in_interior = (
+        np.isfinite(sx) & np.isfinite(sy) & (sx > xs[1]) & (sx < xs[-2]) & (sy > ys[1]) & (sy < ys[-2])
+    )
+    assert np.count_nonzero(in_interior) > 50
+    expected = field_fn(sx[in_interior], sy[in_interior])
+    np.testing.assert_allclose(arr[in_interior], expected, atol=0.05)
+
+    # Projected regional grids in meters must NOT wrap horizontally across the 360-unit period
+    if case in {"lambert_conformal", "utm"}:
+        far_outside = np.isfinite(sx) & ((sx < xs[0] - 50_000.0) | (sx > xs[-1] + 50_000.0))
+        assert np.count_nonzero(far_outside) > 20
+        assert np.all(np.isnan(arr[far_outside]))
+
+    plt.close(fig)
+
+
+def test_transform_shifted_plate_carree_on_spherical_grids_and_dynamic_zoom() -> None:
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    # 1. Shifted PlateCarree(central_longitude=180) on reduced_gg_plot and healpix_plot
+    pl = np.array([16, 24, 32, 32, 24, 16], dtype=np.int64)
+    nodes, _ = np.polynomial.legendre.leggauss(int(pl.size))
+    rgg_lats = np.degrees(np.arcsin(nodes))[::-1]
+    rgg_vals = np.concatenate(
+        [
+            np.cos(np.deg2rad(np.linspace(0.0, 360.0, int(n), endpoint=False))) * np.cos(np.deg2rad(lv))
+            for lv, n in zip(rgg_lats, pl)
+        ]
+    )
+    nside = 4
+    pix = np.arange(12 * nside * nside, dtype=np.int64)
+    hp_lons, hp_lats = _rs_raster.healpix_pix2ang(nside, pix, ordering="ring")
+    hp_vals = np.cos(np.deg2rad(hp_lons)) * np.cos(np.deg2rad(hp_lats))
+
+    fig = plt.figure(figsize=(5.0, 3.0), dpi=80)
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+    ax.set_global()
+    rg0 = splt.reduced_gg_plot(ax, rgg_vals, pl=pl, latitudes=rgg_lats, resolution=(60, 30), dynamic=False)
+    rg180 = splt.reduced_gg_plot(
+        ax,
+        rgg_vals,
+        pl=pl,
+        latitudes=rgg_lats,
+        resolution=(60, 30),
+        dynamic=False,
+        transform=ccrs.PlateCarree(central_longitude=180.0),
+    )
+    assert rg180.uses_builtin_projection is False
+    # cos(lon - 180) == -cos(lon) at interior pixels
+    a0, a180 = np.asarray(rg0.get_array()), np.asarray(rg180.get_array())
+    finite = np.isfinite(a0) & np.isfinite(a180)
+    assert np.count_nonzero(finite) > 100
+    np.testing.assert_allclose(a180[finite], -a0[finite], atol=0.15)
+
+    hp0 = splt.healpix_plot(ax, hp_vals, nside=nside, ordering="ring", resolution=(60, 30), dynamic=False)
+    hp180 = splt.healpix_plot(
+        ax,
+        hp_vals,
+        nside=nside,
+        ordering="ring",
+        resolution=(60, 30),
+        dynamic=False,
+        transform=ccrs.PlateCarree(central_longitude=180.0),
+    )
+    assert hp180.uses_builtin_projection is False
+    h0, h180 = np.asarray(hp0.get_array()), np.asarray(hp180.get_array())
+    hfinite = np.isfinite(h0) & np.isfinite(h180)
+    assert np.count_nonzero(hfinite) > 100
+    np.testing.assert_allclose(h180[hfinite], -h0[hfinite], atol=0.25)
+    plt.close(fig)
+
+    # 2. Dynamic zoom on GeoAxes preserves stored non-default transform
+    src_crs = ccrs.LambertConformal(
+        central_longitude=-96.0, central_latitude=39.0, standard_parallels=(33.0, 45.0)
+    )
+    xs = np.linspace(-600_000.0, 600_000.0, 31)
+    ys = np.linspace(-400_000.0, 400_000.0, 25)
+    xx, yy = np.meshgrid(xs, ys)
+    data = xx / 600_000.0 + 0.5 * (yy / 400_000.0)
+
+    fig_z = plt.figure(figsize=(4.0, 3.0), dpi=80)
+    ax_z = fig_z.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+    ax_z.set_extent([-115.0, -75.0, 28.0, 50.0], crs=ccrs.PlateCarree())
+    res_z = splt.raster_pcolormesh(
+        ax_z, xs, ys, data, sampling="bilinear", resolution=(40, 30), dynamic=True, transform=src_crs
+    )
+    assert res_z._geometry is not None
+    calls = 0
+    orig_rebuild = res_z._geometry.rebuild
+
+    def spy_rebuild(*, existing_result=None):
+        nonlocal calls
+        calls += 1
+        return orig_rebuild(existing_result=existing_result)
+
+    res_z._geometry.rebuild = spy_rebuild
+    fig_z.canvas.draw()
+    assert calls == 0
+
+    # Zoom to eastern half of CONUS domain -> re-rasterizes with LambertConformal transform
+    ax_z.set_extent([-96.0, -90.0, 36.0, 42.0], crs=ccrs.PlateCarree())
+    fig_z.canvas.draw()
+    assert calls == 1
+    zoomed = np.asarray(res_z.get_array())
+    assert np.all(np.isfinite(zoomed))
+    # Eastern half of central_longitude=-96 has positive x_m -> positive values
+    assert float(np.nanmean(zoomed)) > 0.1
+    plt.close(fig_z)
+
+
+def test_transform_validation_cartesian_and_geo_errors() -> None:
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    x = np.linspace(0.0, 10.0, 11)
+    y = np.linspace(-5.0, 5.0, 9)
+    xx, yy = np.meshgrid(x, y)
+    field = xx + yy
+
+    # Cartesian Axes: transform=None and transform=ax.transData both work and match
+    fig_c, ax_c = plt.subplots(figsize=(3.0, 2.5), dpi=80)
+    r_none = splt.raster_pcolormesh(ax_c, x, y, field, resolution=(20, 16), dynamic=False)
+    r_data = splt.raster_pcolormesh(
+        ax_c, x, y, field, resolution=(20, 16), dynamic=False, transform=ax_c.transData
+    )
+    assert r_data.uses_builtin_projection is True
+    np.testing.assert_array_equal(np.asarray(r_none.get_array()), np.asarray(r_data.get_array()))
+
+    with pytest.raises(ValueError, match="GeoAxes"):
+        splt.raster_pcolormesh(ax_c, x, y, field, transform=ccrs.PlateCarree())
+    with pytest.raises(NotImplementedError, match="transData"):
+        splt.raster_pcolormesh(ax_c, x, y, field, transform=ax_c.transAxes)
+    for bad in ("PlateCarree", 123, True, object()):
+        with pytest.raises(TypeError, match="transform"):
+            splt.raster_pcolormesh(ax_c, x, y, field, transform=bad)
+    plt.close(fig_c)
+
+    # GeoAxes: invalid types raise TypeError; non-geographic CRSes on reduced_gg/healpix raise ValueError
+    pl = np.array([8, 12, 12, 8], dtype=np.int64)
+    rgg_vals = np.ones(int(pl.sum()), dtype=np.float64)
+    hp_vals = np.ones(12 * 4 * 4, dtype=np.float64)
+
+    fig_g = plt.figure(figsize=(3.0, 2.5), dpi=80)
+    ax_g = fig_g.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+    ax_g.set_global()
+
+    for bad in ("PlateCarree", 42, ax_g.transData, object()):
+        with pytest.raises(TypeError, match="transform"):
+            splt.raster_pcolormesh(ax_g, x, y, field, transform=bad)
+        with pytest.raises(TypeError, match="transform"):
+            splt.reduced_gg_plot(ax_g, rgg_vals, pl=pl, transform=bad)
+        with pytest.raises(TypeError, match="transform"):
+            splt.healpix_plot(ax_g, hp_vals, nside=4, transform=bad)
+
+    for non_pc in (
+        ccrs.LambertConformal(),
+        ccrs.UTM(32),
+        ccrs.RotatedPole(pole_longitude=180.0, pole_latitude=40.0),
+    ):
+        with pytest.raises(ValueError, match="PlateCarree"):
+            splt.reduced_gg_plot(ax_g, rgg_vals, pl=pl, transform=non_pc)
+        with pytest.raises(ValueError, match="PlateCarree"):
+            splt.healpix_plot(ax_g, hp_vals, nside=4, transform=non_pc)
+        with pytest.raises(ValueError, match="PlateCarree"):
+            splt.geo_raster(ax_g, hp_vals, nside=4, transform=non_pc)
+    plt.close(fig_g)

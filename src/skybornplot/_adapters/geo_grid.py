@@ -120,17 +120,20 @@ def _extract_projection_spec(axes: Any) -> tuple[str, list[float], str] | None:
     params = getattr(proj, "proj4_params", None)
     if not isinstance(params, Mapping):
         return None
+    proj_id = str(params.get("proj", "")).strip().lower()
+    if type(proj).__name__ == "PlateCarree":
+        if proj_id == "eqc" and params.get("pm") is None:
+            return "plate_carree", [float(params.get("lon_0", 0.0))], "PlateCarree"
+        if proj_id == "latlong" and params.get("lon_0") is None:
+            return "plate_carree", [float(params.get("pm", 0.0))], "PlateCarree"
+
     if params.get("pm") is not None:
         return None
 
-    proj_id = str(params.get("proj", "")).strip().lower()
     globe = getattr(proj, "globe", None)
     lon_0 = float(params.get("lon_0", 0.0))
     x_0 = float(params.get("x_0", 0.0))
     y_0 = float(params.get("y_0", 0.0))
-
-    if proj_id == "eqc" and type(proj).__name__ == "PlateCarree":
-        return "plate_carree", [lon_0], "PlateCarree"
 
     if proj_id == "merc":
         ellip = _extract_ellipsoid(params, globe, default_wgs84=True)
