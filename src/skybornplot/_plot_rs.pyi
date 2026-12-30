@@ -302,6 +302,14 @@ class contour:
         arrow_angle: float = 22.5,
         min_spacing_override: float | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    @staticmethod
+    def blur_shadow_rgba(
+        image: ArrayLike,
+        sigma_pixels: float,
+        color_rgb: tuple[float, float, float] | None = None,
+        truncate: float = 4.0,
+        cached_digest: int | None = None,
+    ) -> tuple[NDArray[np.float32] | None, int, int, int] | None: ...
 
 class nclstream:
     @staticmethod
