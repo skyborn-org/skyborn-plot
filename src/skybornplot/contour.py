@@ -19,6 +19,7 @@ from contourpy import FillType
 from matplotlib.collections import Collection, PathCollection
 from matplotlib.contour import ContourSet, QuadContourSet
 
+from ._adapters.grid_prepare import _append_cyclic_rectilinear_grid
 from ._core.contour_arrows import (
     _add_contour_arrows,
     _arrow_contour_label_positions,
@@ -29,7 +30,7 @@ from ._core.contour_arrows import (
     _validate_positive_float,
     _validate_positive_int,
 )
-from ._shared.axes import _looks_like_axes
+from ._shared.axes import _is_cartopy_crs_like, _looks_like_axes
 from ._shared.coords import _is_xarray_dataarray, _resolve_dataarray_2d_coords
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -854,6 +855,54 @@ def _normalize_contour_dataarray_args(
     return remaining_args
 
 
+def _validate_cyclic_mode(value: Any) -> bool | Literal["auto"]:
+    """Validate *cyclic* as ``True``, ``False``, or ``'auto'``."""
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, str) and value == "auto":
+        return "auto"
+    raise ValueError(f"cyclic must be True, False, or 'auto', got {value!r}")
+
+
+def _apply_cyclic_contour_wrap(
+    ax: Any,
+    remaining_args: list[Any],
+    kwargs: dict[str, Any],
+    *,
+    cyclic: bool | Literal["auto"],
+    period_x: float | None,
+) -> list[Any]:
+    """Apply optional cyclic longitude wrapping to normalized contour positional arguments."""
+    if cyclic is False or len(remaining_args) not in (3, 4):
+        return remaining_args
+
+    is_geographic = hasattr(ax, "projection") or _is_cartopy_crs_like(kwargs.get("transform"))
+    if cyclic == "auto" and not is_geographic:
+        return remaining_args
+
+    data = kwargs.get("data")
+    x_arg, y_arg, z_arg = remaining_args[0], remaining_args[1], remaining_args[2]
+    if data is not None:
+        if isinstance(x_arg, str) and x_arg in data:
+            x_arg = data[x_arg]
+        if isinstance(y_arg, str) and y_arg in data:
+            y_arg = data[y_arg]
+        if isinstance(z_arg, str) and z_arg in data:
+            z_arg = data[z_arg]
+
+    x_out, y_out, z_out = _append_cyclic_rectilinear_grid(
+        x_arg,
+        y_arg,
+        z_arg,
+        cyclic=cyclic,
+        period_x=period_x,
+        is_geographic=is_geographic,
+    )
+    if x_out is x_arg and y_out is y_arg and z_out is z_arg:
+        return remaining_args
+    return [x_out, y_out, z_out, *remaining_args[3:]]
+
+
 @overload
 def arrow_contour(
     ax: Axes,
@@ -876,6 +925,8 @@ def arrow_contour(
     arrow_angle: float = 22.5,
     arrow_min_spacing: float | None = None,
     arrow_min_path_length: float | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -902,6 +953,8 @@ def arrow_contour(
     arrow_angle: float = 22.5,
     arrow_min_spacing: float | None = None,
     arrow_min_path_length: float | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -925,6 +978,8 @@ def arrow_contour(
     arrow_angle: float = 22.5,
     arrow_min_spacing: float | None = None,
     arrow_min_path_length: float | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -948,6 +1003,8 @@ def arrow_contour(
     arrow_angle: float = 22.5,
     arrow_min_spacing: float | None = None,
     arrow_min_path_length: float | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -970,6 +1027,8 @@ def arrow_contour(
     arrow_angle: float = 22.5,
     arrow_min_spacing: float | None = None,
     arrow_min_path_length: float | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet:
     """Draw contour lines with directional arrowheads along each line.
@@ -1049,6 +1108,16 @@ def arrow_contour(
         setting. When ``None`` (default), arrowheads are automatically skipped
         on paths shorter than ``6.0 * local_arrow_length`` while keeping the
         contour line visible. Set to ``0.0`` to disable length-based skipping.
+    cyclic : bool or {"auto"}, default: "auto"
+        Whether to append a periodic longitude/x endpoint column before
+        contouring. When ``"auto"``, wraps automatically only on geographic
+        Cartopy axes or transforms when the x-coordinate spans a full 360-degree
+        longitude domain without an existing cyclic endpoint. ``True`` wraps
+        any open 1D or rectilinear 2D grid; ``False`` disables wrapping.
+    period_x : float, optional
+        Positive periodic domain length along the x-axis used when closing a
+        cyclic seam. When omitted, defaults to ``360.0`` under ``cyclic="auto"``
+        or is inferred automatically under ``cyclic=True``.
 
     Returns
     -------
@@ -1093,6 +1162,8 @@ def arrow_contour(
         arrow_min_spacing = _validate_positive_float(arrow_min_spacing, "arrow_min_spacing")
     if arrow_min_path_length is not None:
         arrow_min_path_length = _validate_non_negative_float(arrow_min_path_length, "arrow_min_path_length")
+    resolved_cyclic = _validate_cyclic_mode(cyclic)
+    resolved_period_x = None if period_x is None else _validate_positive_float(period_x, "period_x")
 
     remaining_args = list(args)
     if remaining_args and _looks_like_axes(remaining_args[0]):
@@ -1104,6 +1175,13 @@ def arrow_contour(
         ax = plt.gca()
 
     remaining_args = _normalize_contour_dataarray_args(remaining_args)
+    remaining_args = _apply_cyclic_contour_wrap(
+        ax,
+        remaining_args,
+        kwargs,
+        cyclic=resolved_cyclic,
+        period_x=resolved_period_x,
+    )
     contour_set = ax.contour(*remaining_args, **kwargs)
     arrow_artists: list[Any] = []
     if arrows_enabled:
@@ -1242,6 +1320,8 @@ def shadow_contourf(
     shadow_boundary_margin: float = 0.1,
     shadow_backend: Literal["standard", "fast", "auto"] | None = None,
     shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -1261,6 +1341,8 @@ def shadow_contourf(
     shadow_boundary_margin: float = 0.1,
     shadow_backend: Literal["standard", "fast", "auto"] | None = None,
     shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -1277,6 +1359,8 @@ def shadow_contourf(
     shadow_boundary_margin: float = 0.1,
     shadow_backend: Literal["standard", "fast", "auto"] | None = None,
     shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -1293,6 +1377,8 @@ def shadow_contourf(
     shadow_boundary_margin: float = 0.1,
     shadow_backend: Literal["standard", "fast", "auto"] | None = None,
     shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet: ...
 
@@ -1308,6 +1394,8 @@ def shadow_contourf(
     shadow_boundary_margin: float = 0.1,
     shadow_backend: Literal["standard", "fast", "auto"] | None = None,
     shadow_engine: Literal["standard", "fast", "auto"] | None = None,
+    cyclic: bool | Literal["auto"] = "auto",
+    period_x: float | None = None,
     **kwargs: Any,
 ) -> QuadContourSet:
     """Draw a filled contour plot with an efficient drop-shadow effect.
@@ -1349,6 +1437,16 @@ def shadow_contourf(
         the standard path.
     shadow_engine : {"standard", "fast", "auto"}, optional
         Deprecated alias for ``shadow_backend``. Emits a ``DeprecationWarning``.
+    cyclic : bool or {"auto"}, default: "auto"
+        Whether to append a periodic longitude/x endpoint column before
+        contouring. When ``"auto"``, wraps automatically only on geographic
+        Cartopy axes or transforms when the x-coordinate spans a full 360-degree
+        longitude domain without an existing cyclic endpoint. ``True`` wraps
+        any open 1D or rectilinear 2D grid; ``False`` disables wrapping.
+    period_x : float, optional
+        Positive periodic domain length along the x-axis used when closing a
+        cyclic seam. When omitted, defaults to ``360.0`` under ``cyclic="auto"``
+        or is inferred automatically under ``cyclic=True``.
 
     Returns
     -------
@@ -1377,6 +1475,8 @@ def shadow_contourf(
         raw_shadow_backend,
         shadow_backend_name,
     )
+    resolved_cyclic = _validate_cyclic_mode(cyclic)
+    resolved_period_x = None if period_x is None else _validate_positive_float(period_x, "period_x")
 
     remaining_args = list(args)
     if remaining_args and _looks_like_axes(remaining_args[0]):
@@ -1388,6 +1488,13 @@ def shadow_contourf(
         ax = plt.gca()
 
     remaining_args = _normalize_contour_dataarray_args(remaining_args)
+    remaining_args = _apply_cyclic_contour_wrap(
+        ax,
+        remaining_args,
+        kwargs,
+        cyclic=resolved_cyclic,
+        period_x=resolved_period_x,
+    )
     contour_kwargs = dict(kwargs)
     contour_set = None
     if resolved_shadow_backend in {"fast", "auto"}:

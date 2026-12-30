@@ -1231,3 +1231,135 @@ def test_arrow_contour_data_mapping_open_and_closed():
     _assert_dipole_circulation_in_display(ax, cs, pos_center, neg_center, "clockwise")
     fig.canvas.draw()
     plt.close(fig)
+
+
+@pytest.mark.parametrize("bad_cyclic", ["yes", "AUTO", 1, 0, None, 2.0])
+def test_contour_cyclic_rejects_invalid_mode(bad_cyclic):
+    x, y, z = _sample_field()
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="cyclic"):
+        arrow_contour(ax, x, y, z, cyclic=bad_cyclic)
+    with pytest.raises(ValueError, match="cyclic"):
+        shadow_contourf(ax, x, y, z, cyclic=bad_cyclic)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("bad_period", [0.0, -360.0, float("nan"), float("inf"), True])
+def test_contour_period_x_rejects_invalid_values(bad_period):
+    x, y, z = _sample_field()
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="period_x"):
+        arrow_contour(ax, x, y, z, cyclic=True, period_x=bad_period)
+    with pytest.raises(ValueError, match="period_x"):
+        shadow_contourf(ax, x, y, z, cyclic=True, period_x=bad_period)
+    plt.close(fig)
+
+
+def test_plain_axes_cyclic_auto_does_not_wrap_and_single_arg_z_skips():
+    lon = np.linspace(0.0, 355.0, 72)
+    lat = np.linspace(-60.0, 60.0, 25)
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    z = np.cos(np.deg2rad(lon2d)) * np.cos(np.deg2rad(lat2d))
+
+    # Plain Axes + cyclic="auto" must leave 0..355 unwrapped
+    fig, ax = plt.subplots()
+    seen_nx: list[int] = []
+    orig_contour = ax.contour
+
+    def spy_contour(*cargs, **ckwargs):
+        seen_nx.append(np.asarray(cargs[0]).shape[-1])
+        assert "cyclic" not in ckwargs
+        assert "period_x" not in ckwargs
+        return orig_contour(*cargs, **ckwargs)
+
+    ax.contour = spy_contour
+    arrow_contour(ax, lon, lat, z, levels=[-0.5, 0.5])
+    assert seen_nx == [72]
+    plt.close(fig)
+
+    # 1-arg (Z,) and 2-arg (Z, levels) skip wrapping without error under cyclic=True
+    fig, ax = plt.subplots()
+    cs1 = arrow_contour(ax, z, cyclic=True)
+    cs2 = arrow_contour(ax, z, [-0.5, 0.5], cyclic=True)
+    csf1 = shadow_contourf(ax, z, cyclic=True, shadow_backend="fast")
+    csf2 = shadow_contourf(ax, z, [-0.8, 0.0, 0.8], cyclic=True, shadow_backend="standard")
+    assert isinstance(cs1, QuadContourSet)
+    assert isinstance(cs2, QuadContourSet)
+    assert isinstance(csf1, QuadContourSet)
+    assert isinstance(csf2, QuadContourSet)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("shadow_backend", ["standard", "fast"])
+@pytest.mark.parametrize("use_2d_meshgrid", [False, True])
+def test_plain_axes_cyclic_true_wraps_with_masked_array_and_custom_period(
+    shadow_backend,
+    use_2d_meshgrid,
+):
+    x = np.linspace(0.0, 2.0 * np.pi, 36, endpoint=False)
+    y = np.linspace(-1.0, 1.0, 15)
+    xx, yy = np.meshgrid(x, y)
+    z_raw = np.cos(xx) * (1.0 - 0.5 * yy**2)
+    mask = np.zeros_like(z_raw, dtype=bool)
+    mask[5:8, 0] = True
+    z_masked = np.ma.masked_array(z_raw.copy(), mask=mask.copy())
+    x_in = xx.copy() if use_2d_meshgrid else x.copy()
+    y_in = yy.copy() if use_2d_meshgrid else y.copy()
+
+    # Verify shadow_contourf wraps across both standard and fast backends and preserves mask
+    fig, ax = plt.subplots()
+    csf = shadow_contourf(
+        ax,
+        x_in,
+        y_in,
+        z_masked,
+        levels=np.linspace(-1.0, 1.0, 9),
+        cyclic=True,
+        shadow_backend=shadow_backend,
+    )
+    assert csf._skyborn_shadow_backend == shadow_backend
+    all_x = np.concatenate([seg[:, 0] for level_segs in csf.allsegs for seg in level_segs if len(seg)])
+    assert float(np.max(all_x)) == pytest.approx(2.0 * np.pi, abs=1e-6)
+    fig.canvas.draw()
+    plt.close(fig)
+
+    # Verify arrow_contour wraps with explicit custom period_x and preserves mask without mutating inputs
+    x_custom = np.linspace(0.0, 9.0, 10)
+    xx_c, yy_c = np.meshgrid(x_custom, y)
+    z_custom = np.ma.masked_array(
+        np.cos(2.0 * np.pi * xx_c / 10.0) * np.cos(yy_c),
+        mask=np.zeros_like(xx_c, dtype=bool),
+    )
+    z_custom.mask[2, 0] = True
+    fig, ax = plt.subplots()
+    captured: list[tuple[np.ndarray, np.ndarray]] = []
+    orig_contour = ax.contour
+
+    def spy_contour(*cargs, **ckwargs):
+        captured.append((np.asarray(cargs[0]), cargs[2]))
+        assert "cyclic" not in ckwargs
+        assert "period_x" not in ckwargs
+        return orig_contour(*cargs, **ckwargs)
+
+    ax.contour = spy_contour
+    arrow_contour(
+        ax,
+        xx_c if use_2d_meshgrid else x_custom,
+        yy_c if use_2d_meshgrid else y,
+        z_custom,
+        levels=[-0.5, 0.5],
+        cyclic=True,
+        period_x=10.0,
+    )
+    assert len(captured) == 1
+    x_seen, z_seen = captured[0]
+    assert x_seen.shape[-1] == 11
+    assert float(x_seen.flat[-1]) == pytest.approx(10.0)
+    assert np.ma.isMaskedArray(z_seen)
+    assert z_seen.shape == (len(y), 11)
+    assert bool(z_seen.mask[2, -1]) is True
+    assert bool(z_seen.mask[0, -1]) is False
+    # Original caller arrays are unchanged
+    assert z_masked.shape == (len(y), 36)
+    assert z_custom.shape == (len(y), 10)
+    plt.close(fig)

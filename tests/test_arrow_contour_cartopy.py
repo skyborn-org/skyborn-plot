@@ -1089,3 +1089,186 @@ def test_prepare_projected_level_segments_constant_transform_calls_and_fallback(
     )
     assert tr_zero.calls == 0
     assert sum(1 for _, rc in prepared_zero if rc) == 65
+
+
+def test_arrow_contour_and_shadow_contourf_auto_cyclic_global_dataarray():
+    ccrs = pytest.importorskip("cartopy.crs")
+    xr = pytest.importorskip("xarray")
+
+    lon = np.linspace(0.0, 355.0, 72)
+    lat = np.linspace(-80.0, 80.0, 33)
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    z = _gaussian_blob(lon2d, lat2d, 0.0, 15.0, amp=1.0) - _gaussian_blob(lon2d, lat2d, 180.0, -20.0, amp=0.9)
+    da = xr.DataArray(z.copy(), dims=("lat", "lon"), coords={"lat": lat.copy(), "lon": lon.copy()})
+
+    # arrow_contour with unwrapped DataArray closes prime meridian seam automatically
+    fig = plt.figure(figsize=(8, 4), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=0))
+    ax.set_global()
+    cs_auto = arrow_contour(
+        ax,
+        da,
+        levels=[-0.5, 0.5],
+        transform=ccrs.PlateCarree(),
+        arrow_count=2,
+        colors="black",
+    )
+    truth_polylines = _projected_truth_polylines(cs_auto)
+    _assert_all_arrows_on_projected_contours(cs_auto, ax, truth_polylines)
+    # Positive blob at lon=0 must be reunited into a single closed loop (1 path)
+    pos_artist = next(
+        a for a in cs_auto._skyborn_arrow_contour_artists if a._skyborn_contour_level == pytest.approx(0.5)
+    )
+    assert pos_artist._skyborn_contour_path_count == 1
+    assert pos_artist._skyborn_contour_direction == "clockwise"
+    # Verify arrow_contour_clabel remains compatible with wrapped QuadContourSet
+    labels = arrow_contour_clabel(cs_auto, fontsize=8, inline=False)
+    assert len(labels) >= 2
+    fig.canvas.draw()
+    plt.close(fig)
+
+    # shadow_contourf with unwrapped DataArray closes prime meridian seam automatically
+    fig = plt.figure(figsize=(8, 4), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=0))
+    ax.set_global()
+    captured_shapes: list[tuple[int, ...]] = []
+    orig_contourf = ax.contourf
+
+    def spy_contourf(*cargs, **ckwargs):
+        captured_shapes.append(tuple(np.asarray(cargs[0]).shape))
+        captured_shapes.append(tuple(np.asarray(cargs[2]).shape))
+        assert "cyclic" not in ckwargs
+        assert "period_x" not in ckwargs
+        return orig_contourf(*cargs, **ckwargs)
+
+    ax.contourf = spy_contourf
+    csf_auto = shadow_contourf(
+        ax,
+        da,
+        levels=[-0.8, -0.4, 0.4, 0.8],
+        transform=ccrs.PlateCarree(),
+    )
+    assert captured_shapes == [(73,), (33, 73)]
+    assert len(csf_auto._skyborn_shadow_artists) > 0
+    fig.canvas.draw()
+    plt.close(fig)
+
+    # Caller-owned DataArray was not mutated in place
+    assert da.shape == (33, 72)
+    assert da.coords["lon"].shape == (72,)
+    np.testing.assert_array_equal(da.values, z)
+
+
+def test_cartopy_cyclic_already_closed_false_regional_descending_and_curvilinear():
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    lat = np.linspace(-80.0, 80.0, 17)
+
+    # 1. Already-closed 0..360 grid must not duplicate longitude column under "auto" or True
+    lon_closed = np.linspace(0.0, 360.0, 73)
+    lon2d_c, lat2d_c = np.meshgrid(lon_closed, lat)
+    z_closed = _gaussian_blob(lon2d_c, lat2d_c, 0.0, 10.0)
+    for cyclic_mode in ("auto", True):
+        fig = plt.figure(figsize=(6, 3))
+        ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+        seen_nx: list[int] = []
+        orig_contour = ax.contour
+
+        def spy_contour(*cargs, _orig=orig_contour, _seen=seen_nx, **ckwargs):
+            _seen.append(np.asarray(cargs[0]).shape[-1])
+            return _orig(*cargs, **ckwargs)
+
+        ax.contour = spy_contour
+        arrow_contour(
+            ax,
+            lon_closed,
+            lat,
+            z_closed,
+            levels=[0.3, 0.6],
+            transform=ccrs.PlateCarree(),
+            cyclic=cyclic_mode,
+        )
+        assert seen_nx == [73]
+        plt.close(fig)
+
+    # 2. cyclic=False disables wrapping on global unwrapped Cartopy grid
+    lon_open = np.linspace(0.0, 355.0, 72)
+    lon2d_o, lat2d_o = np.meshgrid(lon_open, lat)
+    z_open = _gaussian_blob(lon2d_o, lat2d_o, 0.0, 10.0)
+    fig = plt.figure(figsize=(6, 3))
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+    seen_nx_false: list[int] = []
+    orig_contourf = ax.contourf
+
+    def spy_contourf(*cargs, **ckwargs):
+        seen_nx_false.append(np.asarray(cargs[0]).shape[-1])
+        return orig_contourf(*cargs, **ckwargs)
+
+    ax.contourf = spy_contourf
+    shadow_contourf(
+        ax,
+        lon_open,
+        lat,
+        z_open,
+        levels=[0.2, 0.5, 0.8],
+        transform=ccrs.PlateCarree(),
+        cyclic=False,
+    )
+    assert seen_nx_false == [72]
+    plt.close(fig)
+
+    # 3. Regional Cartopy grid stays unwrapped under cyclic="auto"
+    lon_reg = np.linspace(70.0, 140.0, 29)
+    lat_reg = np.linspace(10.0, 55.0, 19)
+    lon2d_r, lat2d_r = np.meshgrid(lon_reg, lat_reg)
+    z_reg = _gaussian_blob(lon2d_r, lat2d_r, 105.0, 32.0)
+    fig = plt.figure(figsize=(6, 3))
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+    seen_nx_reg: list[int] = []
+    orig_contour = ax.contour
+
+    def spy_reg(*cargs, **ckwargs):
+        seen_nx_reg.append(np.asarray(cargs[0]).shape[-1])
+        return orig_contour(*cargs, **ckwargs)
+
+    ax.contour = spy_reg
+    arrow_contour(ax, lon_reg, lat_reg, z_reg, levels=[0.3, 0.6], transform=ccrs.PlateCarree())
+    assert seen_nx_reg == [29]
+    plt.close(fig)
+
+    # 4. Descending global longitude grid (355..0) wraps to append -5.0 under cyclic="auto"
+    lon_desc = lon_open[::-1].copy()
+    z_desc = z_open[:, ::-1].copy()
+    fig = plt.figure(figsize=(6, 3))
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Robinson(central_longitude=0))
+    ax.set_global()
+    seen_x_desc: list[np.ndarray] = []
+    orig_contour = ax.contour
+
+    def spy_desc(*cargs, **ckwargs):
+        seen_x_desc.append(np.asarray(cargs[0], dtype=float))
+        return orig_contour(*cargs, **ckwargs)
+
+    ax.contour = spy_desc
+    arrow_contour(ax, lon_desc, lat, z_desc, levels=[0.3, 0.6], transform=ccrs.PlateCarree())
+    assert len(seen_x_desc) == 1
+    assert seen_x_desc[0].shape == (73,)
+    assert seen_x_desc[0][-1] == pytest.approx(-5.0)
+    plt.close(fig)
+
+    # 5. Curvilinear 2D grid on Cartopy GeoAxes skips auto-wrapping without error
+    x_curv = lon2d_o + 2.0 * np.sin(np.deg2rad(lat2d_o))
+    y_curv = lat2d_o + 1.0 * np.cos(np.deg2rad(lon2d_o))
+    fig = plt.figure(figsize=(6, 3))
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+    seen_curv_shape: list[tuple[int, ...]] = []
+    orig_contour = ax.contour
+
+    def spy_curv(*cargs, **ckwargs):
+        seen_curv_shape.append(tuple(np.asarray(cargs[0]).shape))
+        return orig_contour(*cargs, **ckwargs)
+
+    ax.contour = spy_curv
+    arrow_contour(ax, x_curv, y_curv, z_open, levels=[0.3, 0.6], transform=ccrs.PlateCarree())
+    assert seen_curv_shape == [x_curv.shape]
+    plt.close(fig)
