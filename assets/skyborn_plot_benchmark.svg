@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="740" viewBox="0 0 880 740">
-  <title>skyborn-plot Pure-Rust (_plot_rs) vs. Legacy C/Python Benchmarks</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="740" viewBox="0 0 880 740" role="img" aria-labelledby="svg-title svg-desc">
+  <title id="svg-title">skyborn-plot Pure-Rust (_plot_rs) vs. Legacy C/Python Benchmarks</title>
+  <desc id="svg-desc">Three-panel benchmark chart comparing skyborn-plot Pure-Rust (_plot_rs) against legacy C and Python implementations on Apple M5: panel a compares native kernel median runtimes from 0.61× to 24.80× speedup (contour_build_arrow_segments 24.80×, trace_ncl_glyphs 5.92×, thin_display_candidates 2.63×, build_filled_arrow_polygons 1.15×); panel b compares end-to-end curly_vector Agg render speedups of 1.28× to 1.46× across 36×72, 73×144, and 181×360 grids; panel c summarizes swept contour arrowheads (0.0093 ms), ref_length_px 2-panel scaling (66.84 ms), and IEEE-754 numerical parity (max diff 2.8e-14).</desc>
   <style id="skyborn-theme">
-@media (prefers-color-scheme:dark){[fill="#f8fafc"]{fill:#161b22}[fill="#0f172a"]{fill:#f0f6fc}[fill="#475569"]{fill:#9fb0c4}[fill="#ecfdf5"]{fill:#0d2b1d}[fill="#117A5C"]{fill:#56d364}[fill="#fff7ed"]{fill:#311b08}[fill="#B34D00"]{fill:#ffa657}[fill="#000000"]{fill:#fff}[fill="#ffffff"]{fill:#1f2630}[fill="#1D4E89"]{fill:#79c0ff}[fill="#1F6B8C"]{fill:#7dd3fc}rect[x="0"][y="0"]{fill:#0d1117}[stroke="#cbd5e1"]{stroke:#30363d}[stroke="#1D4E89"]{stroke:#79c0ff}[stroke="#64748b"],[stroke="#94a3b8"]{stroke:#8b949e}[stroke="#117A5C"]{stroke:#56d364}[stroke="#B34D00"]{stroke:#ffa657}#rust-plot-grad stop[offset="0%"]{stop-color:#7dd3fc}#rust-plot-grad stop[offset="100%"]{stop-color:#58a6ff}#legacy-plot-grad stop[offset="0%"]{stop-color:#6e7681}#legacy-plot-grad stop[offset="100%"]{stop-color:#484f58}}
+@media (prefers-color-scheme:dark){[fill="#f8fafc"]{fill:#161b22}[fill="#0f172a"]{fill:#f0f6fc}[fill="#475569"]{fill:#9fb0c4}[fill="#ecfdf5"]{fill:#0d2b1d}[fill="#117A5C"]{fill:#56d364}[fill="#fff7ed"]{fill:#311b08}[fill="#B34D00"]{fill:#ffa657}[fill="#000000"]{fill:#fff}[fill="#ffffff"]{fill:#1f2630}[fill="#1D4E89"]{fill:#79c0ff}[fill="#1F6B8C"]{fill:#7dd3fc}rect[x="0"][y="0"]{fill:#0d1117}[stroke="#cbd5e1"]{stroke:#30363d}[stroke="#1D4E89"]{stroke:#79c0ff}[stroke="#64748b"],[stroke="#94a3b8"]{stroke:#8b949e}[stroke="#117A5C"]{stroke:#56d364}[stroke="#B34D00"]{stroke:#ffa657}#rust-plot-grad stop[offset="0%"]{stop-color:#7dd3fc}#rust-plot-grad stop[offset="100%"]{stop-color:#58a6ff}#legacy-plot-grad stop[offset="0%"]{stop-color:#94a3b8}#legacy-plot-grad stop[offset="100%"]{stop-color:#7d8590}}
 @media (prefers-contrast:more){[fill="#f8fafc"]{fill:#fff}[fill="#0f172a"]{fill:#000}[fill="#475569"]{fill:#333}[fill="#ecfdf5"]{fill:#e6f4ef}[fill="#117A5C"]{fill:#005a3c}[fill="#fff7ed"]{fill:#fff2e6}[fill="#B34D00"]{fill:#7a3000}[fill="#1D4E89"]{fill:#003366}[fill="#1F6B8C"]{fill:#004466}[stroke="#cbd5e1"],[stroke="#94a3b8"]{stroke:#000}[stroke="#1D4E89"]{stroke:#003366}[stroke="#64748b"]{stroke:#1a1a1a}[stroke="#117A5C"]{stroke:#005a3c}[stroke="#B34D00"]{stroke:#7a3000}#rust-plot-grad stop[offset="0%"]{stop-color:#004466}#rust-plot-grad stop[offset="100%"]{stop-color:#003366}#legacy-plot-grad stop[offset="0%"]{stop-color:#595959}#legacy-plot-grad stop[offset="100%"]{stop-color:#333}}
 @media (prefers-color-scheme:dark) and (prefers-contrast:more){[fill="#f8fafc"],rect[x="0"][y="0"]{fill:#000}[fill="#0f172a"],[fill="#000000"]{fill:#fff}[fill="#475569"]{fill:#d4d4d8}[fill="#ecfdf5"]{fill:#06281c}[fill="#117A5C"]{fill:#6ee7b7}[fill="#fff7ed"]{fill:#2e1500}[fill="#B34D00"]{fill:#fdba74}[fill="#ffffff"]{fill:#0a0a0a}[fill="#1D4E89"]{fill:#93c5fd}[fill="#1F6B8C"]{fill:#7dd3fc}[stroke="#cbd5e1"],[stroke="#94a3b8"]{stroke:#fff}[stroke="#1D4E89"]{stroke:#93c5fd}[stroke="#64748b"]{stroke:#d4d4d8}[stroke="#117A5C"]{stroke:#6ee7b7}[stroke="#B34D00"]{stroke:#fdba74}#rust-plot-grad stop[offset="0%"]{stop-color:#7dd3fc}#rust-plot-grad stop[offset="100%"]{stop-color:#93c5fd}#legacy-plot-grad stop[offset="0%"]{stop-color:#a1a1aa}#legacy-plot-grad stop[offset="100%"]{stop-color:#71717a}}
 </style>
@@ -12,8 +13,8 @@
       <stop offset="100%" stop-color="#1D4E89" />
     </linearGradient>
     <linearGradient id="legacy-plot-grad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#cbd5e1" />
-      <stop offset="100%" stop-color="#94a3b8" />
+      <stop offset="0%" stop-color="#64748b" />
+      <stop offset="100%" stop-color="#475569" />
     </linearGradient>
   </defs>
   <rect x="0" y="0" width="880" height="740" fill="#ffffff" />
