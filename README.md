@@ -9,7 +9,7 @@
   <a href="https://pypi.org/project/skyborn-plot/"><img src="https://img.shields.io/pypi/pyversions/skyborn-plot?style=flat-square" alt="Python versions"/></a>
   <a href="https://github.com/skyborn-org/skyborn-plot/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/skyborn-org/skyborn-plot/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI"/></a>
   <a href="https://github.com/skyborn-org/skyborn-plot/actions/workflows/build-wheels.yml"><img src="https://img.shields.io/github/actions/workflow/status/skyborn-org/skyborn-plot/build-wheels.yml?branch=main&amp;style=flat-square&amp;label=wheels" alt="Build Wheels"/></a>
-  <a href="https://skyborn.readthedocs.io/"><img src="https://img.shields.io/readthedocs/skyborn?style=flat-square&amp;label=docs" alt="Documentation"/></a>
+  <a href="https://skyborn-plot.readthedocs.io/en/latest/"><img src="https://img.shields.io/badge/docs-Read_the_Docs-0D4F8B?style=flat-square" alt="Documentation"/></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-blue?style=flat-square" alt="Platforms"/>
   <a href="https://github.com/skyborn-org/skyborn-plot/blob/main/LICENSE"><img src="https://img.shields.io/github/license/skyborn-org/skyborn-plot?style=flat-square" alt="License"/></a>
 </p>
@@ -114,7 +114,18 @@
 ```python
 import cartopy.crs as ccrs
 import matplotlib.pyplot as plt
+import numpy as np
 import skybornplot as splt
+
+# Synthetic 850 hPa horizontal wind field with a NaN-masked plateau
+lon = np.linspace(60.0, 140.0, 41)
+lat = np.linspace(10.0, 55.0, 31)
+lon2d, lat2d = np.meshgrid(lon, lat)
+u850 = 8.0 + 4.0 * np.cos(np.deg2rad(2.0 * (lat2d - 30.0)))
+v850 = 3.0 * np.sin(np.deg2rad(3.0 * (lon2d - 90.0)))
+plateau = (lon2d >= 80.0) & (lon2d <= 102.0) & (lat2d >= 28.0) & (lat2d <= 38.0)
+u850[plateau] = np.nan
+v850[plateau] = np.nan
 
 # Horizontal map with Cartopy projection and native NaN terrain masking
 fig = plt.figure(figsize=(10, 4))
@@ -131,12 +142,20 @@ splt.streamline(
     arrowstyle="->",
 )
 
+# Synthetic non-uniform pressure cross-section (lat, pressure_hpa)
+lat_prof = np.linspace(-60.0, 60.0, 49)
+pressure_hpa = np.array([1000, 925, 850, 700, 500, 400, 300, 200, 150, 100], dtype=float)
+lat_p, p_grid = np.meshgrid(lat_prof, pressure_hpa)
+p_norm = (p_grid - 100.0) / 900.0
+v_meridional = 4.0 * np.sin(np.deg2rad(3.0 * lat_p)) * np.cos(np.pi * p_norm)
+neg_omega_scaled = 2.0 * np.cos(np.deg2rad(3.0 * lat_p)) * np.sin(np.pi * p_norm)
+
 # Vertical (lat, pressure) cross-section traced natively on non-uniform pressure levels
 ax_prof = fig.add_subplot(1, 2, 2)
 ax_prof.set_ylim(1000.0, 100.0)
 splt.streamline(
     ax_prof,
-    lat,
+    lat_prof,
     pressure_hpa,
     v_meridional,
     neg_omega_scaled,
@@ -149,7 +168,23 @@ splt.streamline(
 
 ```python
 import matplotlib.pyplot as plt
+import numpy as np
 import skybornplot as splt
+
+# Synthetic global and regional wind fields
+lon_g = np.linspace(-180.0, 180.0, 49)
+lat_g = np.linspace(-60.0, 60.0, 31)
+lg2d, tg2d = np.meshgrid(lon_g, lat_g)
+u_g = 10.0 * np.cos(np.deg2rad(2.0 * tg2d))
+v_g = 4.0 * np.sin(np.deg2rad(2.0 * lg2d))
+speed_g = np.hypot(u_g, v_g)
+
+lon_r = np.linspace(100.0, 160.0, 31)
+lat_r = np.linspace(15.0, 50.0, 25)
+lr2d, tr2d = np.meshgrid(lon_r, lat_r)
+u_r = 10.0 * np.cos(np.deg2rad(2.0 * tr2d))
+v_r = 4.0 * np.sin(np.deg2rad(2.0 * lr2d))
+speed_r = np.hypot(u_r, v_r)
 
 fig, (ax_wide, ax_narrow) = plt.subplots(
     1, 2, figsize=(10, 4), gridspec_kw={"width_ratios": [2, 1]}
@@ -176,11 +211,18 @@ splt.curly_vector_key(ax_narrow, cv_narrow, U=10.0, label="10 m s⁻¹")
 ```python
 import cartopy.crs as ccrs
 import matplotlib.pyplot as plt
+import numpy as np
 import skybornplot as splt
+
+# Synthetic Hadley-cell meridional mass streamfunction
+lat = np.linspace(-60.0, 60.0, 49)
+pressure_hpa = np.linspace(1000.0, 50.0, 30)
+lat2d, p2d = np.meshgrid(lat, pressure_hpa)
+psi = 18.0 * np.sin(np.deg2rad(3.0 * lat2d)) * np.sin(np.pi * (1000.0 - p2d) / 950.0)
 
 # Hadley-cell streamfunction with swept directional arrowheads and label avoidance
 fig, ax = plt.subplots()
-ax.set_ylim(1000.0, 1.0)
+ax.set_ylim(1000.0, 50.0)
 cs = splt.arrow_contour(
     ax,
     lat,
@@ -192,13 +234,19 @@ cs = splt.arrow_contour(
 )
 splt.arrow_contour_clabel(cs, fmt="%g")
 
+# Synthetic global significance mask on a 5-degree grid
+lon_m = np.linspace(-180.0, 180.0, 73)
+lat_m = np.linspace(-85.0, 85.0, 35)
+lm2d, tm2d = np.meshgrid(lon_m, lat_m)
+significant_mask = (np.sin(np.deg2rad(2.0 * lm2d)) * np.cos(np.deg2rad(2.0 * tm2d))) > 0.25
+
 # Isotropic hexagonal stippling with zero polar clumping on a projected map
 fig, ax_map = plt.subplots(subplot_kw={"projection": ccrs.Robinson()})
 ax_map.coastlines()
 splt.scatter(
     ax_map,
-    lon,
-    lat,
+    lon_m,
+    lat_m,
     where=significant_mask,
     placement="pattern",
     pattern="hex",
@@ -306,7 +354,15 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Skyborn Ecosystem
 
-`skyborn-plot` is the standalone visualization engine of the [Skyborn (`skyborn-org`)](https://github.com/skyborn-org) climate and atmospheric science ecosystem. When using the umbrella `skyborn` package, `skyborn.plot` seamlessly re-exports the entire `skybornplot` public API.
+`skyborn-plot` (`import skybornplot`) is the standalone visualization engine of the [Skyborn (`skyborn-org`)](https://github.com/skyborn-org) climate and atmospheric science ecosystem. Each package is independently installable without requiring the umbrella `skyborn` package (when using the umbrella `skyborn` package, `skyborn.plot` re-exports the entire `skybornplot` public API).
+
+| Package / Repo | PyPI (`pip install`) | Python Import | Core Role | Links |
+| :--- | :--- | :--- | :--- | :--- |
+| **`gribx`** | `gribx` | `import gribx` | Pure-Rust GRIB1/GRIB2 reader, writer &amp; `xarray` backend | [GitHub](https://github.com/skyborn-org/gribx) · [Docs](https://gribx.readthedocs.io/en/latest/) |
+| **`netcdf-rust`** | `netcdf-rust` | `import netcdfrust` | Pure-Rust NetCDF-3/4 (HDF5) reader, writer &amp; `xarray` backend | [GitHub](https://github.com/skyborn-org/netcdf-rust) · [Docs](https://netcdf-rust.readthedocs.io/en/latest/) |
+| **`regionmaskx`** | `regionmaskx` | `import regionmaskx` | Pure-Rust spatial masking, fractional overlap &amp; zonal reductions | [GitHub](https://github.com/skyborn-org/regionmaskx) · [Docs](https://regionmaskx.readthedocs.io/en/latest/) |
+| **`skyborn-plot`** | `skyborn-plot` | `import skybornplot` | Pure-Rust NCL-style vector, streamline, LIC, raster &amp; contour plotting | [GitHub](https://github.com/skyborn-org/skyborn-plot) · [Docs](https://skyborn-plot.readthedocs.io/en/latest/) |
+| **`skyborn-tutorials`** | — *(tutorials)* | `skyborn_tutorials` | Executed end-to-end notebooks &amp; offline synthetic scientific workflows | [GitHub](https://github.com/skyborn-org/skyborn-tutorials) |
 
 ---
 
