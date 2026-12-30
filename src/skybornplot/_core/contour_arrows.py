@@ -43,6 +43,7 @@ _native_select_contour_label_anchors_batch = getattr(
 
 _PROJECTED_SUBPATH_STITCH_TOL_PX = 1e-2
 _MIN_PROJECTED_SUBPATH_LENGTH_PX = 0.5
+_PROJECTED_BATCH_MAX_VERTICES = 65536
 _CLOSED_PATH_ATOL = 1e-8
 _CLOSED_PATH_RTOL = 1e-5
 _ENDPOINT_TANGENT_MIN_NORM = 1e-9
@@ -963,12 +964,168 @@ def _prepare_projected_level_segments(
     return list(zip(raw_verts, raw_closed_flags))
 
 
+def _build_compound_path(runs: list[np.ndarray]) -> Path:
+    """Pack one or more finite 2D vertex runs into a compound Matplotlib ``Path``."""
+    if len(runs) == 1:
+        return Path(runs[0])
+    vertices = np.ascontiguousarray(np.concatenate(runs, axis=0), dtype=np.float64)
+    codes = np.full(vertices.shape[0], Path.LINETO, dtype=np.uint8)
+    offset = 0
+    for run in runs:
+        codes[offset] = Path.MOVETO
+        offset += run.shape[0]
+    path = Path(vertices, codes)
+    path.should_simplify = False
+    return path
+
+
+def _extract_projected_polygons(transformed_path: Path) -> list[np.ndarray]:
+    """Extract polygons from ``transformed_path`` without cross-run simplification."""
+    if getattr(transformed_path, "should_simplify", False):
+        verts = np.asarray(transformed_path.vertices, dtype=np.float64)
+        codes = transformed_path.codes
+        if codes is None:
+            return [verts] if verts.shape[0] > 0 else []
+        unsimplified = Path(verts, codes)
+        unsimplified.should_simplify = False
+        raw_polys = unsimplified.to_polygons(closed_only=False)
+    else:
+        raw_polys = transformed_path.to_polygons(closed_only=False)
+    return [np.asarray(poly, dtype=np.float64) for poly in raw_polys]
+
+
+def _chunk_runs_by_vertex_limit(
+    runs: list[np.ndarray],
+    max_vertices: int = _PROJECTED_BATCH_MAX_VERTICES,
+) -> list[list[np.ndarray]]:
+    """Split finite runs into chunks whose total vertex count stays within ``max_vertices``."""
+    if not runs:
+        return []
+    limit = max(2, int(max_vertices))
+    chunks: list[list[np.ndarray]] = []
+    current: list[np.ndarray] = []
+    current_verts = 0
+    for run in runs:
+        nverts = int(run.shape[0])
+        if current and current_verts + nverts > limit:
+            chunks.append(current)
+            current = [run]
+            current_verts = nverts
+        else:
+            current.append(run)
+            current_verts += nverts
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _quick_transform_x_domain(transform: Any) -> tuple[float, float, float | None] | None:
+    """Return ``(origin, period, split)`` when ``transform`` wraps a PlateCarree fast path."""
+    cur = transform
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        src_crs = getattr(cur, "source_projection", None)
+        tgt_crs = getattr(cur, "target_projection", None)
+        if src_crs is not None and tgt_crs is not None:
+            if type(src_crs).__name__ == "PlateCarree" and type(tgt_crs).__name__ == "PlateCarree":
+                src_xlim = getattr(src_crs, "x_limits", None)
+                if src_xlim is not None and len(src_xlim) == 2:
+                    origin = float(src_xlim[0])
+                    period = float(src_xlim[1]) - origin
+                    if np.isfinite(period) and period > 0.0:
+                        src_params = getattr(src_crs, "proj4_params", {})
+                        tgt_params = getattr(tgt_crs, "proj4_params", {})
+                        src_pm = float(src_params.get("pm", 0.0))
+                        tgt_pm = float(tgt_params.get("pm", 0.0))
+                        rem = (tgt_pm - src_pm) % period
+                        split = None if rem < 1e-9 or (period - rem) < 1e-9 else origin + rem
+                        return (origin, period, split)
+            return None
+        cur = getattr(cur, "_a", None)
+    return None
+
+
+def _partition_runs_for_projection(
+    runs: list[np.ndarray],
+    transform: Any,
+) -> list[list[np.ndarray]]:
+    """Keep runs in compatible fast-path wrap domains when projecting PlateCarree->PlateCarree."""
+    if len(runs) <= 1:
+        return [runs] if runs else []
+    domain = _quick_transform_x_domain(transform)
+    if domain is None:
+        return [runs]
+    origin, period, split = domain
+    buckets: dict[tuple[int, int] | None, list[np.ndarray]] = {}
+    for run in runs:
+        xs = run[:, 0]
+        xmin = float(np.min(xs))
+        xmax = float(np.max(xs))
+        rel_min = xmin - origin
+        rel_max = xmax - origin
+        b0 = math.floor(rel_min / period)
+        if rel_max > (b0 + 1) * period:
+            key: tuple[int, int] | None = None
+        elif split is None:
+            key = (b0, 0)
+        else:
+            cut = split + b0 * period
+            if xmax <= cut:
+                key = (b0, 0)
+            elif xmin >= cut:
+                key = (b0, 1)
+            else:
+                key = None
+        buckets.setdefault(key, []).append(run)
+    return list(buckets.values())
+
+
+def _project_runs_to_polygons(
+    runs: list[np.ndarray],
+    transform: Any,
+    max_vertices: int | None = None,
+) -> list[list[np.ndarray]]:
+    """Project finite runs via batched compound ``Path`` calls with per-run fallback."""
+    limit = _PROJECTED_BATCH_MAX_VERTICES if max_vertices is None else max_vertices
+    polygon_groups: list[list[np.ndarray]] = []
+    for bucket in _partition_runs_for_projection(runs, transform):
+        for chunk in _chunk_runs_by_vertex_limit(bucket, max_vertices=limit):
+            if len(chunk) == 1:
+                transformed_path = transform.transform_path(Path(chunk[0]))
+                polygon_groups.append(_extract_projected_polygons(transformed_path))
+                continue
+            try:
+                transformed_path = transform.transform_path(_build_compound_path(chunk))
+                polys = _extract_projected_polygons(transformed_path)
+            except Exception:
+                for run in chunk:
+                    transformed_path = transform.transform_path(Path(run))
+                    polygon_groups.append(_extract_projected_polygons(transformed_path))
+            else:
+                polygon_groups.append(polys)
+    return polygon_groups
+
+
+def _group_prepared_runs_by_closedness(
+    prepared_segments: list[tuple[np.ndarray, bool]],
+) -> list[tuple[bool, list[np.ndarray]]]:
+    """Group finite runs by ``raw_closed`` while preserving first-appearance group order."""
+    grouped: dict[bool, list[np.ndarray]] = {}
+    for vertices, raw_closed in prepared_segments:
+        runs = _split_finite_runs(vertices)
+        if runs:
+            grouped.setdefault(raw_closed, []).extend(runs)
+    return list(grouped.items())
+
+
 def _project_contour_segment_to_display(vertices: np.ndarray, transform: Any) -> list[np.ndarray]:
     """Project a contour segment via ``transform_path`` into display sub-paths."""
+    runs = _split_finite_runs(vertices)
+    if not runs:
+        return []
     projected: list[np.ndarray] = []
-    for run in _split_finite_runs(vertices):
-        transformed_path = transform.transform_path(Path(run))
-        polys = transformed_path.to_polygons(closed_only=False)
+    for polys in _project_runs_to_polygons(runs, transform):
         projected.extend(_stitch_contiguous_display_subpaths(polys))
     return projected
 
@@ -1272,10 +1429,9 @@ def _add_contour_arrows(
                     positive_clockwise=positive_clockwise,
                     grid_orientation_sign=grid_sign,
                 )
-                for vertices, raw_closed in prepared_segments:
-                    for run in _split_finite_runs(vertices):
-                        transformed_path = transform.transform_path(Path(run))
-                        for raw_poly in transformed_path.to_polygons(closed_only=False):
+                for raw_closed, runs in _group_prepared_runs_by_closedness(prepared_segments):
+                    for polys in _project_runs_to_polygons(runs, transform):
+                        for raw_poly in polys:
                             arr = np.asarray(raw_poly, dtype=np.float64)
                             if arr.ndim == 2 and arr.shape[0] >= 2 and arr.shape[1] >= 2:
                                 raw_polys.append(np.ascontiguousarray(arr[:, :2], dtype=np.float64))
@@ -1353,9 +1509,10 @@ def _add_contour_arrows(
                     positive_clockwise=positive_clockwise,
                     grid_orientation_sign=grid_sign,
                 )
-                for vertices, raw_closed in prepared_segments:
-                    for subpath in _project_contour_segment_to_display(vertices, transform):
-                        projected_items.append((subpath, raw_closed))
+                for raw_closed, runs in _group_prepared_runs_by_closedness(prepared_segments):
+                    for polys in _project_runs_to_polygons(runs, transform):
+                        for subpath in _stitch_contiguous_display_subpaths(polys):
+                            projected_items.append((subpath, raw_closed))
 
                 projected_items = _stitch_level_cyclic_subpaths(projected_items)
 
@@ -1410,44 +1567,54 @@ def _add_contour_arrows(
         )
         cached_disp_sign = 0.0
 
-        for level_index, level, segment in _iter_level_segments(contour_set):
-            vertices = segment
-            display_vertices = np.asarray(transform.transform(vertices), dtype=float)
-            if not bool(np.all(np.isfinite(display_vertices))):
-                continue
+        non_proj_segments = list(_iter_level_segments(contour_set))
+        if non_proj_segments:
+            seg_verts = [segment for _, _, segment in non_proj_segments]
+            seg_offsets = np.empty(len(seg_verts) + 1, dtype=np.intp)
+            seg_offsets[0] = 0
+            np.cumsum([verts.shape[0] for verts in seg_verts], out=seg_offsets[1:])
+            stacked_vertices = np.ascontiguousarray(np.concatenate(seg_verts, axis=0), dtype=float)
+            all_display_vertices = np.asarray(transform.transform(stacked_vertices), dtype=float)
 
-            closed = _is_closed_path(vertices)
-            direction = "forward"
-            if closed and level != 0.0:
-                clockwise = positive_clockwise if level > 0.0 else not positive_clockwise
-                area = _signed_area(display_vertices)
-                if area != 0.0 and (area < 0.0) != clockwise:
-                    vertices = vertices[::-1]
-                    display_vertices = display_vertices[::-1]
-                direction = "clockwise" if clockwise else "counterclockwise"
-            elif not closed and level != 0.0 and grid_sign != 0.0:
-                if affine_disp_sign != 0.0:
-                    disp_sign = affine_disp_sign
-                elif cached_disp_sign != 0.0:
-                    disp_sign = cached_disp_sign
-                else:
-                    disp_sign = _transform_orientation_sign(vertices, transform, is_projected=False)
-                    if monotonic_axes_transform and disp_sign != 0.0:
-                        cached_disp_sign = disp_sign
-                if disp_sign != 0.0 and ((grid_sign * disp_sign > 0.0) == positive_clockwise):
-                    vertices = vertices[::-1]
-                    display_vertices = display_vertices[::-1]
+            for seg_idx, (level_index, level, vertices) in enumerate(non_proj_segments):
+                v0 = int(seg_offsets[seg_idx])
+                v1 = int(seg_offsets[seg_idx + 1])
+                display_vertices = all_display_vertices[v0:v1]
+                if not bool(np.all(np.isfinite(display_vertices))):
+                    continue
 
-            total_length = _segment_total_length(display_vertices)
-            if not np.isfinite(total_length) or total_length <= 0.0:
-                continue
+                closed = _is_closed_path(vertices)
+                direction = "forward"
+                if closed and level != 0.0:
+                    clockwise = positive_clockwise if level > 0.0 else not positive_clockwise
+                    area = _signed_area(display_vertices)
+                    if area != 0.0 and (area < 0.0) != clockwise:
+                        vertices = vertices[::-1]
+                        display_vertices = display_vertices[::-1]
+                    direction = "clockwise" if clockwise else "counterclockwise"
+                elif not closed and level != 0.0 and grid_sign != 0.0:
+                    if affine_disp_sign != 0.0:
+                        disp_sign = affine_disp_sign
+                    elif cached_disp_sign != 0.0:
+                        disp_sign = cached_disp_sign
+                    else:
+                        disp_sign = _transform_orientation_sign(vertices, transform, is_projected=False)
+                        if monotonic_axes_transform and disp_sign != 0.0:
+                            cached_disp_sign = disp_sign
+                    if disp_sign != 0.0 and ((grid_sign * disp_sign > 0.0) == positive_clockwise):
+                        vertices = vertices[::-1]
+                        display_vertices = display_vertices[::-1]
 
-            path_level_indices.append(level_index)
-            path_levels.append(level)
-            path_directions.append(direction)
-            path_data_verts.append(vertices)
-            path_display_verts.append(np.ascontiguousarray(display_vertices, dtype=np.float64))
-            path_lengths.append(total_length)
+                total_length = _segment_total_length(display_vertices)
+                if not np.isfinite(total_length) or total_length <= 0.0:
+                    continue
+
+                path_level_indices.append(level_index)
+                path_levels.append(level)
+                path_directions.append(direction)
+                path_data_verts.append(vertices)
+                path_display_verts.append(np.ascontiguousarray(display_vertices, dtype=np.float64))
+                path_lengths.append(total_length)
 
     n_paths = len(path_data_verts)
     if n_paths == 0:
