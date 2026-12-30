@@ -7,7 +7,7 @@ use crate::common::prng::{hash_point_seed, splitmix64_f64};
 use crate::common::spatial_hash::{clamp_f64_to_i64, SpatialBuckets, EMPTY, NEIGHBOR_OFFSETS};
 
 use super::leader::build_leader_segments;
-use super::{safe_clamp, RepelConfig, RepelError, RepelResult};
+use super::{safe_clamp, MoveMask, RepelConfig, RepelError, RepelResult};
 
 const COINCIDENT_EPS: f64 = 1e-6;
 const SEED_MIX_SALT: u64 = 0x517C_C1B7_2722_0A95;
@@ -17,9 +17,10 @@ fn validate_inputs(
     anchors: &[f64],
     box_sizes: &[f64],
     obstacles: &[f64],
+    obstacle_boxes: &[f64],
     viewport: [f64; 4],
     config: &RepelConfig,
-) -> Result<(usize, usize), RepelError> {
+) -> Result<(usize, usize, usize), RepelError> {
     config.validate()?;
     if anchors.len() % 2 != 0 || box_sizes.len() % 2 != 0 {
         return Err(RepelError::new(
@@ -34,6 +35,9 @@ fn validate_inputs(
     if obstacles.len() % 2 != 0 {
         return Err(RepelError::new("obstacles must have shape (M, 2)"));
     }
+    if obstacle_boxes.len() % 4 != 0 {
+        return Err(RepelError::new("obstacle_boxes must have shape (K, 4)"));
+    }
     let [vx0, vy0, vx1, vy1] = viewport;
     if !vx0.is_finite() || !vy0.is_finite() || !vx1.is_finite() || !vy1.is_finite() {
         return Err(RepelError::new("viewport bounds must be finite"));
@@ -45,7 +49,8 @@ fn validate_inputs(
     }
     let n = anchors.len() / 2;
     let p_obs = obstacles.len() / 2;
-    if n >= u32::MAX as usize || p_obs >= u32::MAX as usize {
+    let k_box_obs = obstacle_boxes.len() / 4;
+    if n >= u32::MAX as usize || p_obs.saturating_add(k_box_obs) >= u32::MAX as usize {
         return Err(RepelError::new(
             "label or obstacle count exceeds u32 capacity",
         ));
@@ -71,7 +76,24 @@ fn validate_inputs(
             )));
         }
     }
-    Ok((n, p_obs))
+    for k in 0..k_box_obs {
+        let base = k * 4;
+        let x0 = obstacle_boxes[base];
+        let y0 = obstacle_boxes[base + 1];
+        let x1 = obstacle_boxes[base + 2];
+        let y1 = obstacle_boxes[base + 3];
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return Err(RepelError::new(format!(
+                "obstacle_boxes contains non-finite value at box index {k}"
+            )));
+        }
+        if x1 < x0 || y1 < y0 {
+            return Err(RepelError::new(format!(
+                "obstacle_boxes requires x0 <= x1 and y0 <= y1 (box index {k})"
+            )));
+        }
+    }
+    Ok((n, p_obs, k_box_obs))
 }
 
 struct SolverBuffers {
@@ -87,6 +109,9 @@ struct SolverBuffers {
     y_hi: Vec<f64>,
     obs_x: Vec<f64>,
     obs_y: Vec<f64>,
+    obs_hw: Vec<f64>,
+    obs_hh: Vec<f64>,
+    has_box_obstacles: bool,
 }
 
 struct SpatialIndex {
@@ -308,6 +333,33 @@ fn separation_impulse(
     (nx * inv_norm * mag, ny * inv_norm * mag)
 }
 
+#[inline]
+fn fallback_unit_dir(mask: MoveMask, seed_a: usize, seed_b: usize, seed: u64) -> (f64, f64) {
+    let mut dirs = [(0.0_f64, 0.0_f64); 4];
+    let mut count = 0usize;
+    if mask.allow_pos_x() {
+        dirs[count] = (1.0, 0.0);
+        count += 1;
+    }
+    if mask.allow_neg_x() {
+        dirs[count] = (-1.0, 0.0);
+        count += 1;
+    }
+    if mask.allow_pos_y() {
+        dirs[count] = (0.0, 1.0);
+        count += 1;
+    }
+    if mask.allow_neg_y() {
+        dirs[count] = (0.0, -1.0);
+        count += 1;
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    let h = hash_point_seed(seed_a as f64, seed_b as f64, seed);
+    dirs[(h as usize) % count]
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn accumulate_box_pair(
@@ -329,6 +381,10 @@ fn accumulate_box_pair(
     if ox > 0.0 && oy > 0.0 {
         colliding[i] = true;
         colliding[j] = true;
+        let mask = config.move_text;
+        if mask.is_empty() {
+            return;
+        }
         let (px, py) = separation_impulse(
             dx,
             dy,
@@ -342,10 +398,28 @@ fn accumulate_box_pair(
             config.seed,
             config,
         );
-        disp_x[i] += 0.5 * px;
-        disp_x[j] -= 0.5 * px;
-        disp_y[i] += 0.5 * py;
-        disp_y[j] -= 0.5 * py;
+        let (ix, iy) = mask.apply(0.5 * px, 0.5 * py);
+        let (jx, jy) = mask.apply(-0.5 * px, -0.5 * py);
+        if ix.hypot(iy) < COINCIDENT_EPS && jx.hypot(jy) < COINCIDENT_EPS {
+            let mag = px.hypot(py);
+            let (fx, fy) = fallback_unit_dir(mask, i, j, config.seed);
+            let (fb_ix, fb_iy) = mask.apply(0.5 * fx * mag, 0.5 * fy * mag);
+            let (fb_jx, fb_jy) = mask.apply(-0.5 * fx * mag, -0.5 * fy * mag);
+            if fb_jx == 0.0 && fb_jy == 0.0 {
+                disp_x[i] += fx * mag;
+                disp_y[i] += fy * mag;
+            } else {
+                disp_x[i] += fb_ix;
+                disp_y[i] += fb_iy;
+                disp_x[j] += fb_jx;
+                disp_y[j] += fb_jy;
+            }
+        } else {
+            disp_x[i] += ix;
+            disp_y[i] += iy;
+            disp_x[j] += jx;
+            disp_y[j] += jy;
+        }
     }
 }
 
@@ -363,12 +437,16 @@ fn accumulate_box_obstacle(
 ) {
     let dx = bufs.pos_x[i] - bufs.obs_x[k];
     let dy = bufs.pos_y[i] - bufs.obs_y[k];
-    let sum_hw = bufs.half_w[i] + config.point_padding_px;
-    let sum_hh = bufs.half_h[i] + config.point_padding_px;
+    let sum_hw = bufs.half_w[i] + bufs.obs_hw[k];
+    let sum_hh = bufs.half_h[i] + bufs.obs_hh[k];
     let ox = sum_hw - dx.abs();
     let oy = sum_hh - dy.abs();
     if ox > 0.0 && oy > 0.0 {
         colliding[i] = true;
+        let mask = config.move_static;
+        if mask.is_empty() {
+            return;
+        }
         let (px, py) = separation_impulse(
             dx,
             dy,
@@ -382,8 +460,16 @@ fn accumulate_box_obstacle(
             config.seed ^ SEED_MIX_SALT,
             config,
         );
-        disp_x[i] += px;
-        disp_y[i] += py;
+        let (mx, my) = mask.apply(px, py);
+        if mx.hypot(my) < COINCIDENT_EPS {
+            let mag = px.hypot(py);
+            let (fx, fy) = fallback_unit_dir(mask, i, k, config.seed ^ SEED_MIX_SALT);
+            disp_x[i] += fx * mag;
+            disp_y[i] += fy * mag;
+        } else {
+            disp_x[i] += mx;
+            disp_y[i] += my;
+        }
     }
 }
 
@@ -396,7 +482,12 @@ fn is_candidate_clear(
     box_index: &SpatialIndex,
     obs_index: &SpatialIndex,
 ) -> bool {
-    if cx < bufs.x_lo[idx] || cx > bufs.x_hi[idx] || cy < bufs.y_lo[idx] || cy > bufs.y_hi[idx] {
+    if config.ensure_inside_axes
+        && (cx < bufs.x_lo[idx]
+            || cx > bufs.x_hi[idx]
+            || cy < bufs.y_lo[idx]
+            || cy > bufs.y_hi[idx])
+    {
         return false;
     }
     let hw_i = bufs.half_w[idx];
@@ -431,8 +522,8 @@ fn is_candidate_clear(
             hh_i,
             bufs.obs_x[k],
             bufs.obs_y[k],
-            config.point_padding_px,
-            config.point_padding_px,
+            bufs.obs_hw[k],
+            bufs.obs_hh[k],
         )
     })
 }
@@ -444,6 +535,7 @@ fn find_clear_ring_candidate(
     center_y: f64,
     angle_shift: usize,
     unit_dirs: &[(f64, f64)],
+    fallback_mask: MoveMask,
     bufs: &SolverBuffers,
     config: &RepelConfig,
     box_index: &SpatialIndex,
@@ -451,20 +543,68 @@ fn find_clear_ring_candidate(
 ) -> Option<(f64, f64)> {
     let rings = config.fallback_rings;
     let angles = unit_dirs.len();
-    if rings == 0 || angles == 0 {
+    if rings == 0 || angles == 0 || fallback_mask.is_empty() {
         return None;
     }
     let r_span = config.fallback_max_radius_px - config.fallback_min_radius_px;
+    let allows_x = fallback_mask.allows_x();
+    let allows_y = fallback_mask.allows_y();
     for r_idx in 0..rings {
         let rad = if rings == 1 {
             config.fallback_min_radius_px
         } else {
             config.fallback_min_radius_px + r_span * ((r_idx as f64) / ((rings - 1) as f64))
         };
+        if !allows_x {
+            let signs = if angle_shift % 2 == 0 {
+                [1.0_f64, -1.0_f64]
+            } else {
+                [-1.0_f64, 1.0_f64]
+            };
+            for sign in signs {
+                if (sign > 0.0 && !fallback_mask.allow_pos_y())
+                    || (sign < 0.0 && !fallback_mask.allow_neg_y())
+                {
+                    continue;
+                }
+                let cand_y = center_y + sign * rad;
+                if is_candidate_clear(idx, center_x, cand_y, bufs, config, box_index, obs_index) {
+                    return Some((center_x, cand_y));
+                }
+            }
+            continue;
+        }
+        if !allows_y {
+            let signs = if angle_shift % 2 == 0 {
+                [1.0_f64, -1.0_f64]
+            } else {
+                [-1.0_f64, 1.0_f64]
+            };
+            for sign in signs {
+                if (sign > 0.0 && !fallback_mask.allow_pos_x())
+                    || (sign < 0.0 && !fallback_mask.allow_neg_x())
+                {
+                    continue;
+                }
+                let cand_x = center_x + sign * rad;
+                if is_candidate_clear(idx, cand_x, center_y, bufs, config, box_index, obs_index) {
+                    return Some((cand_x, center_y));
+                }
+            }
+            continue;
+        }
         for step in 0..angles {
             let (cos_a, sin_a) = unit_dirs[(step + angle_shift) % angles];
-            let cand_x = center_x + rad * cos_a;
-            let cand_y = center_y + rad * sin_a;
+            if (cos_a > COINCIDENT_EPS && !fallback_mask.allow_pos_x())
+                || (cos_a < -COINCIDENT_EPS && !fallback_mask.allow_neg_x())
+                || (sin_a > COINCIDENT_EPS && !fallback_mask.allow_pos_y())
+                || (sin_a < -COINCIDENT_EPS && !fallback_mask.allow_neg_y())
+            {
+                continue;
+            }
+            let (dx, dy) = fallback_mask.apply(rad * cos_a, rad * sin_a);
+            let cand_x = center_x + dx;
+            let cand_y = center_y + dy;
             if is_candidate_clear(idx, cand_x, cand_y, bufs, config, box_index, obs_index) {
                 return Some((cand_x, cand_y));
             }
@@ -480,7 +620,6 @@ fn position_clear_of_obstacles(
     cy: f64,
     margin: f64,
     bufs: &SolverBuffers,
-    config: &RepelConfig,
     obs_index: &SpatialIndex,
 ) -> bool {
     let p_obs = bufs.obs_x.len();
@@ -497,8 +636,8 @@ fn position_clear_of_obstacles(
             hh,
             bufs.obs_x[k],
             bufs.obs_y[k],
-            config.point_padding_px,
-            config.point_padding_px,
+            bufs.obs_hw[k],
+            bufs.obs_hh[k],
         )
     })
 }
@@ -509,20 +648,31 @@ fn position_clear_of_obstacles(
 /// - `anchors`: Flat `(N, 2)` slice of anchor coordinates `[ax0, ay0, ...]` in display pixels.
 /// - `box_sizes`: Flat `(N, 2)` slice of rendered label dimensions `[w0, h0, ...]` in pixels.
 /// - `obstacles`: Flat `(M, 2)` slice of point obstacle coordinates `[ox0, oy0, ...]` in pixels.
+/// - `obstacle_boxes`: Optional flat `(K, 4)` slice of box obstacles `[x0, y0, x1, y1, ...]` in pixels.
 /// - `viewport`: Axes display bounds `[vx0, vy0, vx1, vy1]` in pixels.
 /// - `config`: Validated [`RepelConfig`] controlling repulsion, tether springs, and leader lines.
 pub fn repel_boxes(
     anchors: &[f64],
     box_sizes: &[f64],
     obstacles: &[f64],
+    obstacle_boxes: Option<&[f64]>,
     viewport: [f64; 4],
     config: &RepelConfig,
 ) -> Result<RepelResult, RepelError> {
-    let (n, p_obs) = validate_inputs(anchors, box_sizes, obstacles, viewport, config)?;
+    let box_obs_slice = obstacle_boxes.unwrap_or(&[]);
+    let (n, p_obs, k_box_obs) = validate_inputs(
+        anchors,
+        box_sizes,
+        obstacles,
+        box_obs_slice,
+        viewport,
+        config,
+    )?;
     if n == 0 {
         return Ok(RepelResult::default());
     }
 
+    let total_obs = p_obs + k_box_obs;
     let [vx0, vy0, vx1, vy1] = viewport;
     let vp_w = vx1 - vx0;
     let vp_h = vy1 - vy0;
@@ -543,7 +693,8 @@ pub fn repel_boxes(
 
     let apply_kick = config.max_iter > 0
         && (config.init_offset_x_px > 0.0 || config.init_offset_y_px > 0.0)
-        && (n > 1 || p_obs > 0);
+        && (n > 1 || total_obs > 0)
+        && !config.move_explode.is_empty();
     let mut rng = config.seed ^ SEED_MIX_SALT;
 
     for i in 0..n {
@@ -563,10 +714,11 @@ pub fn repel_boxes(
         let (ix, iy) = if apply_kick {
             let jitter = 0.25 * (splitmix64_f64(&mut rng) - 0.5);
             let angle = (TAU * (i as f64) / (n as f64)) + jitter * TAU;
-            (
-                ax + angle.cos() * config.init_offset_x_px,
-                ay + angle.sin() * config.init_offset_y_px,
-            )
+            let (kx, ky) = config.move_explode.apply(
+                angle.cos() * config.init_offset_x_px,
+                angle.sin() * config.init_offset_y_px,
+            );
+            (ax + kx, ay + ky)
         } else {
             let _ = splitmix64_f64(&mut rng);
             (ax, ay)
@@ -580,16 +732,42 @@ pub fn repel_boxes(
         x_hi.push(xh);
         y_lo.push(yl);
         y_hi.push(yh);
-        pos_x.push(safe_clamp(ix, xl, xh));
-        pos_y.push(safe_clamp(iy, yl, yh));
+        if config.ensure_inside_axes {
+            pos_x.push(safe_clamp(ix, xl, xh));
+            pos_y.push(safe_clamp(iy, yl, yh));
+        } else {
+            pos_x.push(ix);
+            pos_y.push(iy);
+        }
     }
 
-    let mut obs_x = Vec::with_capacity(p_obs);
-    let mut obs_y = Vec::with_capacity(p_obs);
+    let mut obs_x = Vec::with_capacity(total_obs);
+    let mut obs_y = Vec::with_capacity(total_obs);
+    let mut obs_hw = Vec::with_capacity(total_obs);
+    let mut obs_hh = Vec::with_capacity(total_obs);
+    let mut max_obs_hw = config.point_padding_px;
+    let mut max_obs_hh = config.point_padding_px;
     for k in 0..p_obs {
         let base = k * 2;
         obs_x.push(obstacles[base]);
         obs_y.push(obstacles[base + 1]);
+        obs_hw.push(config.point_padding_px);
+        obs_hh.push(config.point_padding_px);
+    }
+    for k in 0..k_box_obs {
+        let base = k * 4;
+        let bx0 = box_obs_slice[base];
+        let by0 = box_obs_slice[base + 1];
+        let bx1 = box_obs_slice[base + 2];
+        let by1 = box_obs_slice[base + 3];
+        let bhw = 0.5 * (bx1 - bx0);
+        let bhh = 0.5 * (by1 - by0);
+        obs_x.push(0.5 * (bx0 + bx1));
+        obs_y.push(0.5 * (by0 + by1));
+        obs_hw.push(bhw);
+        obs_hh.push(bhh);
+        max_obs_hw = max_obs_hw.max(bhw);
+        max_obs_hh = max_obs_hh.max(bhh);
     }
 
     let mut bufs = SolverBuffers {
@@ -605,22 +783,25 @@ pub fn repel_boxes(
         y_hi,
         obs_x,
         obs_y,
+        obs_hw,
+        obs_hh,
+        has_box_obstacles: k_box_obs > 0,
     };
 
     let box_cell = max_eff_w.max(max_eff_h).max(1.0);
-    let obs_cell = (0.5 * max_eff_w + config.point_padding_px)
-        .max(0.5 * max_eff_h + config.point_padding_px)
+    let obs_cell = (0.5 * max_eff_w + max_obs_hw)
+        .max(0.5 * max_eff_h + max_obs_hh)
         .max(1.0);
     let use_box_bp = n > config.broadphase_threshold;
-    let use_obs_bp =
-        p_obs > 0 && (n > config.broadphase_threshold || p_obs > config.broadphase_threshold);
+    let use_obs_bp = total_obs > 0
+        && (n > config.broadphase_threshold || total_obs > config.broadphase_threshold);
     let vp_span = vp_w.max(vp_h);
 
     let mut box_index = SpatialIndex::new(use_box_bp, vx0, vy0, 1.0 / box_cell, vp_span, n);
-    let mut obs_index = SpatialIndex::new(use_obs_bp, vx0, vy0, 1.0 / obs_cell, vp_span, p_obs);
+    let mut obs_index = SpatialIndex::new(use_obs_bp, vx0, vy0, 1.0 / obs_cell, vp_span, total_obs);
     obs_index.rebuild(&bufs.obs_x, &bufs.obs_y);
 
-    let anchor_blocked: Vec<bool> = if p_obs > 0 {
+    let anchor_blocked: Vec<bool> = if total_obs > 0 {
         (0..n)
             .map(|i| {
                 !position_clear_of_obstacles(
@@ -629,7 +810,6 @@ pub fn repel_boxes(
                     bufs.anchor_y[i],
                     config.settle_eps_px,
                     &bufs,
-                    config,
                     &obs_index,
                 )
             })
@@ -677,9 +857,9 @@ pub fn repel_boxes(
             );
         });
 
-        if p_obs > 0 {
+        if total_obs > 0 {
             for i in 0..n {
-                obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], p_obs, |k| {
+                obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], total_obs, |k| {
                     accumulate_box_obstacle(
                         i,
                         k,
@@ -706,27 +886,46 @@ pub fn repel_boxes(
             break;
         }
 
-        if it < spring_end && config.force_pull > 0.0 {
+        if it < spring_end && config.force_pull > 0.0 && !config.move_pull.is_empty() {
             let k_spring = config.force_pull * (1.0 - (it as f64) / (spring_end as f64));
             let guard = config.point_padding_px + config.settle_eps_px;
             for i in 0..n {
                 if !colliding[i] {
-                    let pull_x = k_spring * (bufs.anchor_x[i] - bufs.pos_x[i]);
-                    let pull_y = k_spring * (bufs.anchor_y[i] - bufs.pos_y[i]);
+                    let (pull_x, pull_y) = config.move_pull.apply(
+                        k_spring * (bufs.anchor_x[i] - bufs.pos_x[i]),
+                        k_spring * (bufs.anchor_y[i] - bufs.pos_y[i]),
+                    );
+                    if pull_x == 0.0 && pull_y == 0.0 {
+                        continue;
+                    }
                     if anchor_blocked[i] {
                         let cx = bufs.pos_x[i] + pull_x;
                         let cy = bufs.pos_y[i] + pull_y;
-                        let req_x = bufs.half_w[i] + guard;
-                        let req_y = bufs.half_h[i] + guard;
-                        let clear_both = (cx - bufs.anchor_x[i]).abs() >= req_x
-                            || (cy - bufs.anchor_y[i]).abs() >= req_y;
-                        if clear_both {
-                            disp_x[i] += pull_x;
-                            disp_y[i] += pull_y;
-                        } else if (cx - bufs.anchor_x[i]).abs() >= req_x {
-                            disp_x[i] += pull_x;
-                        } else if (cy - bufs.anchor_y[i]).abs() >= req_y {
-                            disp_y[i] += pull_y;
+                        if bufs.has_box_obstacles {
+                            if position_clear_of_obstacles(
+                                i,
+                                cx,
+                                cy,
+                                config.settle_eps_px,
+                                &bufs,
+                                &obs_index,
+                            ) {
+                                disp_x[i] += pull_x;
+                                disp_y[i] += pull_y;
+                            }
+                        } else {
+                            let req_x = bufs.half_w[i] + guard;
+                            let req_y = bufs.half_h[i] + guard;
+                            let clear_both = (cx - bufs.anchor_x[i]).abs() >= req_x
+                                || (cy - bufs.anchor_y[i]).abs() >= req_y;
+                            if clear_both {
+                                disp_x[i] += pull_x;
+                                disp_y[i] += pull_y;
+                            } else if (cx - bufs.anchor_x[i]).abs() >= req_x {
+                                disp_x[i] += pull_x;
+                            } else if (cy - bufs.anchor_y[i]).abs() >= req_y {
+                                disp_y[i] += pull_y;
+                            }
                         }
                     } else {
                         disp_x[i] += pull_x;
@@ -736,15 +935,24 @@ pub fn repel_boxes(
             }
         }
 
+        let saddle_mask = config.move_text.union(config.move_static);
         let saddle_eps = 0.5 * config.force_repel * push_bias_px;
-        if saddle_eps > 0.0 {
+        if saddle_eps > 0.0 && !saddle_mask.is_empty() {
             for i in 0..n {
                 if colliding[i] && disp_x[i].hypot(disp_y[i]) < saddle_eps {
                     let h = hash_point_seed(i as f64, it as f64, config.seed ^ SEED_MIX_SALT);
                     let angle = ((h & 0xFFFF) as f64 / 65536.0) * TAU;
                     let nudge = config.force_repel * config.overlap_push_bias_px;
-                    disp_x[i] += angle.cos() * nudge;
-                    disp_y[i] += angle.sin() * nudge;
+                    let (nx, ny) = saddle_mask.apply(angle.cos() * nudge, angle.sin() * nudge);
+                    if nx.hypot(ny) < COINCIDENT_EPS {
+                        let (fx, fy) =
+                            fallback_unit_dir(saddle_mask, i, it, config.seed ^ SEED_MIX_SALT);
+                        disp_x[i] += fx * nudge;
+                        disp_y[i] += fy * nudge;
+                    } else {
+                        disp_x[i] += nx;
+                        disp_y[i] += ny;
+                    }
                 }
             }
         }
@@ -763,8 +971,14 @@ pub fn repel_boxes(
             };
             vel_x[i] = next_vx.clamp(-config.max_step_px, config.max_step_px);
             vel_y[i] = next_vy.clamp(-config.max_step_px, config.max_step_px);
-            let new_x = safe_clamp(bufs.pos_x[i] + vel_x[i], bufs.x_lo[i], bufs.x_hi[i]);
-            let new_y = safe_clamp(bufs.pos_y[i] + vel_y[i], bufs.y_lo[i], bufs.y_hi[i]);
+            let (new_x, new_y) = if config.ensure_inside_axes {
+                (
+                    safe_clamp(bufs.pos_x[i] + vel_x[i], bufs.x_lo[i], bufs.x_hi[i]),
+                    safe_clamp(bufs.pos_y[i] + vel_y[i], bufs.y_lo[i], bufs.y_hi[i]),
+                )
+            } else {
+                (bufs.pos_x[i] + vel_x[i], bufs.pos_y[i] + vel_y[i])
+            };
             let moved_x = new_x - bufs.pos_x[i];
             let moved_y = new_y - bufs.pos_y[i];
             max_step_sq = max_step_sq.max(moved_x * moved_x + moved_y * moved_y);
@@ -794,7 +1008,15 @@ pub fn repel_boxes(
         }
     }
 
-    if last_any_colliding && config.max_iter > 0 && config.fallback_rings > 0 {
+    let fallback_mask = config
+        .move_text
+        .union(config.move_static)
+        .union(config.move_explode);
+    if last_any_colliding
+        && config.max_iter > 0
+        && config.fallback_rings > 0
+        && !fallback_mask.is_empty()
+    {
         box_index.rebuild(&bufs.pos_x, &bufs.pos_y);
         let angles = config.fallback_angles;
         let unit_dirs: Vec<(f64, f64)> = (0..angles)
@@ -822,6 +1044,7 @@ pub fn repel_boxes(
                 bufs.anchor_y[i],
                 angle_shift,
                 &unit_dirs,
+                fallback_mask,
                 &bufs,
                 config,
                 &box_index,
@@ -834,6 +1057,7 @@ pub fn repel_boxes(
                     bufs.pos_y[i],
                     angle_shift,
                     &unit_dirs,
+                    fallback_mask,
                     &bufs,
                     config,
                     &box_index,
@@ -866,9 +1090,9 @@ pub fn repel_boxes(
     });
 
     let mut point_overlaps = 0usize;
-    if p_obs > 0 {
+    if total_obs > 0 {
         for i in 0..n {
-            obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], p_obs, |k| {
+            obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], total_obs, |k| {
                 if aabb_overlaps(
                     bufs.pos_x[i],
                     bufs.pos_y[i],
@@ -876,8 +1100,8 @@ pub fn repel_boxes(
                     bufs.half_h[i],
                     bufs.obs_x[k],
                     bufs.obs_y[k],
-                    config.point_padding_px,
-                    config.point_padding_px,
+                    bufs.obs_hw[k],
+                    bufs.obs_hh[k],
                 ) {
                     point_overlaps += 1;
                 }

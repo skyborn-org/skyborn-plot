@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
 import matplotlib.collections as mcollections
 import numpy as np
+from matplotlib.artist import Artist
+from matplotlib.collections import PathCollection
+from matplotlib.container import Container
+from matplotlib.lines import Line2D
+from matplotlib.patches import FancyArrowPatch
 from matplotlib.text import Text
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, BboxBase
 
 from .._artists.dynamic import _DynamicGeometry, _DynamicRefreshHook
 from .._plot_rs.repel import solve_repel_labels as _rs_solve_repel_labels
@@ -21,6 +27,52 @@ from .result import RepelLabelSet
 _PT_TO_IN = 1.0 / 72.0
 _DEFAULT_DPI = 100.0
 _INV_ROUNDTRIP_TOL_PX = 0.1
+_ONLY_MOVE_KEYS = frozenset({"text", "static", "explode", "pull"})
+_VALID_MOVE_DIRS = frozenset(
+    {
+        "",
+        "x",
+        "y",
+        "xy",
+        "yx",
+        "+x",
+        "x+",
+        "-x",
+        "x-",
+        "+y",
+        "y+",
+        "-y",
+        "y-",
+        "+x+y",
+        "x+y+",
+        "+y+x",
+        "y+x+",
+        "+x-y",
+        "x+y-",
+        "-y+x",
+        "y-x+",
+        "-x+y",
+        "x-y+",
+        "+y-x",
+        "y+x-",
+        "-x-y",
+        "x-y-",
+        "-y-x",
+        "y-x-",
+        "+xy",
+        "y+x",
+        "-xy",
+        "y-x",
+        "xy+",
+        "+yx",
+        "xy-",
+        "-yx",
+        "yx+",
+        "yx-",
+    }
+)
+_LINE_MAX_BOXES = 400
+_LINE_MIN_STEP_PX = 8.0
 
 
 @dataclass(frozen=True)
@@ -262,6 +314,345 @@ def _prepare_leader_collection_kwargs(
     return kw
 
 
+def _resolve_only_move(only_move: Mapping[str, str] | None) -> dict[str, str]:
+    """Validate and normalize ``only_move`` per-force directional constraints."""
+    resolved = {"text": "xy", "static": "xy", "explode": "xy", "pull": "xy"}
+    if only_move is None:
+        return resolved
+    if not isinstance(only_move, Mapping):
+        raise ValueError(
+            f"only_move must be a mapping of force names to directions, got {type(only_move).__name__!r}"
+        )
+    for key, raw_dir in only_move.items():
+        if key not in _ONLY_MOVE_KEYS:
+            valid = ", ".join(sorted(_ONLY_MOVE_KEYS))
+            raise ValueError(f"Invalid only_move key {key!r}; expected one of: {valid}")
+        if not isinstance(raw_dir, str):
+            raise ValueError(f"only_move[{key!r}] must be a string, got {type(raw_dir).__name__!r}")
+        trimmed = raw_dir.strip()
+        if trimmed not in _VALID_MOVE_DIRS:
+            raise ValueError(
+                f"Invalid only_move direction {raw_dir!r} for {key!r}; "
+                "expected '', 'x', 'y', 'xy', '+x', '-x', '+y', '-y', or a valid combination"
+            )
+        resolved[key] = trimmed
+    return resolved
+
+
+def _resolve_expand_axes(
+    expand_axes: bool | float | tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    """Validate ``expand_axes`` into ``(fx, fy)`` scale factors or ``None``."""
+    if expand_axes is None:
+        return None
+    if isinstance(expand_axes, (bool, np.bool_)):
+        return (1.1, 1.1) if bool(expand_axes) else None
+    if isinstance(expand_axes, (int, float, np.number)):
+        val = _resolve_positive_float(expand_axes, "expand_axes")
+        return (val, val)
+    if isinstance(expand_axes, (tuple, list, np.ndarray)):
+        seq = list(expand_axes)
+        if len(seq) != 2:
+            raise ValueError(
+                f"expand_axes must be a bool, positive float, or 2-tuple (fx, fy), got {expand_axes!r}"
+            )
+        fx = _resolve_positive_float(seq[0], "expand_axes[0]")
+        fy = _resolve_positive_float(seq[1], "expand_axes[1]")
+        return (fx, fy)
+    raise ValueError(f"expand_axes must be a bool, positive float, or 2-tuple (fx, fy), got {expand_axes!r}")
+
+
+def _scale_axis_limits(lo: float, hi: float, factor: float, scale: str) -> tuple[float, float]:
+    """Scale axis limits ``(lo, hi)`` symmetrically around their midpoint."""
+    if not (np.isfinite(lo) and np.isfinite(hi)) or factor == 1.0:
+        return (lo, hi)
+    if scale == "log" and lo > 0.0 and hi > 0.0:
+        log_lo = float(np.log(lo))
+        log_hi = float(np.log(hi))
+        mid = 0.5 * (log_lo + log_hi)
+        half = 0.5 * (log_hi - log_lo) * factor
+        return (float(np.exp(mid - half)), float(np.exp(mid + half)))
+    mid = 0.5 * (lo + hi)
+    half = 0.5 * (hi - lo) * factor
+    return (mid - half, mid + half)
+
+
+def _apply_expand_axes(axes: Any, factors: tuple[float, float] | None) -> None:
+    """Expand ``axes`` limits once before initial label layout."""
+    if factors is None:
+        return
+    fx, fy = factors
+    if fx != 1.0:
+        x0, x1 = axes.get_xlim()
+        axes.set_xlim(*_scale_axis_limits(float(x0), float(x1), fx, str(axes.get_xscale())))
+    if fy != 1.0:
+        y0, y1 = axes.get_ylim()
+        axes.set_ylim(*_scale_axis_limits(float(y0), float(y1), fy, str(axes.get_yscale())))
+
+
+def _resolve_arrowprops(arrowprops: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Validate optional ``arrowprops`` mapping for ``FancyArrowPatch`` connectors."""
+    if arrowprops is None:
+        return None
+    if not isinstance(arrowprops, Mapping):
+        raise ValueError(f"arrowprops must be a dict or None, got {type(arrowprops).__name__!r}")
+    return dict(arrowprops)
+
+
+def _prepare_arrow_patch_kwargs(
+    arrowprops: dict[str, Any],
+    default_zorder: float,
+    ensure_inside_axes: bool,
+) -> dict[str, Any]:
+    """Build ``FancyArrowPatch`` kwargs with sensible defaults and user overrides."""
+    kw = dict(arrowprops)
+    if "arrowstyle" not in kw:
+        kw["arrowstyle"] = "->"
+    if "mutation_scale" not in kw:
+        kw["mutation_scale"] = 10.0
+    if not any(k in kw for k in ("color", "ec", "edgecolor", "fc", "facecolor")):
+        kw["color"] = "#666666"
+    if "linewidth" not in kw and "lw" not in kw:
+        kw["linewidth"] = 0.8
+    if "shrinkA" not in kw:
+        kw["shrinkA"] = 0.0
+    if "shrinkB" not in kw:
+        kw["shrinkB"] = 0.0
+    if "zorder" not in kw:
+        kw["zorder"] = default_zorder
+    if "clip_on" not in kw:
+        kw["clip_on"] = ensure_inside_axes
+    return kw
+
+
+def _coerce_objects(objects: Any) -> tuple[Any, ...]:
+    """Flatten ``objects`` into an immutable tuple of obstacle artists / ``Bbox`` instances."""
+    if objects is None:
+        return ()
+
+    items: list[Any] = []
+
+    def _collect(item: Any) -> None:
+        if item is None:
+            return
+        if isinstance(item, BboxBase):
+            items.append(item)
+            return
+        if isinstance(item, Container):
+            for child in item.get_children():
+                _collect(child)
+            return
+        if isinstance(item, Artist):
+            items.append(item)
+            return
+        if isinstance(item, (str, bytes)):
+            raise TypeError(f"Unsupported obstacle object of type {type(item).__name__!r}")
+        if isinstance(item, Iterable):
+            for sub in item:
+                _collect(sub)
+            return
+        if hasattr(item, "get_window_extent"):
+            items.append(item)
+            return
+        raise TypeError(f"Unsupported obstacle object of type {type(item).__name__!r}")
+
+    _collect(objects)
+    return tuple(items)
+
+
+def _append_valid_box(
+    boxes: list[tuple[float, float, float, float]], x0: float, y0: float, x1: float, y1: float
+) -> None:
+    if np.isfinite(x0) and np.isfinite(y0) and np.isfinite(x1) and np.isfinite(y1):
+        bx0, bx1 = (x0, x1) if x0 <= x1 else (x1, x0)
+        by0, by1 = (y0, y1) if y0 <= y1 else (y1, y0)
+        boxes.append((bx0, by0, bx1, by1))
+
+
+def _extract_line2d_boxes(
+    line: Line2D,
+    px_per_pt: float,
+    boxes: list[tuple[float, float, float, float]],
+) -> None:
+    xy = np.asarray(line.get_xydata(), dtype=np.float64)
+    if xy.ndim != 2 or xy.shape[0] == 0 or xy.shape[1] < 2:
+        return
+    disp = _safe_transform_points(line.get_transform(), xy[:, :2])
+    lw_px = max(0.5 * float(line.get_linewidth()) * px_per_pt, 1.0)
+    has_marker = line.get_marker() not in (None, "None", "", " ")
+    ms_px = max(0.5 * float(line.get_markersize()) * px_per_pt, lw_px) if has_marker else lw_px
+
+    if disp.shape[0] == 1:
+        if np.all(np.isfinite(disp[0])):
+            r = ms_px
+            _append_valid_box(boxes, disp[0, 0] - r, disp[0, 1] - r, disp[0, 0] + r, disp[0, 1] + r)
+        return
+
+    finite = np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])
+    valid_seg = finite[:-1] & finite[1:]
+    seg_indices = np.flatnonzero(valid_seg)
+    if seg_indices.size > 0:
+        deltas = disp[seg_indices + 1] - disp[seg_indices]
+        lengths = np.hypot(deltas[:, 0], deltas[:, 1])
+        total_len = float(np.sum(lengths))
+        step_px = max(_LINE_MIN_STEP_PX, total_len / float(_LINE_MAX_BOXES))
+        for seg_idx, seg_len in zip(seg_indices, lengths):
+            p0 = disp[seg_idx]
+            p1 = disp[seg_idx + 1]
+            n_sub = max(1, int(np.ceil(float(seg_len) / step_px)))
+            if n_sub == 1:
+                _append_valid_box(
+                    boxes,
+                    min(p0[0], p1[0]) - lw_px,
+                    min(p0[1], p1[1]) - lw_px,
+                    max(p0[0], p1[0]) + lw_px,
+                    max(p0[1], p1[1]) + lw_px,
+                )
+            else:
+                ts = np.linspace(0.0, 1.0, n_sub + 1)
+                xs = p0[0] + ts * (p1[0] - p0[0])
+                ys = p0[1] + ts * (p1[1] - p0[1])
+                for s in range(n_sub):
+                    _append_valid_box(
+                        boxes,
+                        min(float(xs[s]), float(xs[s + 1])) - lw_px,
+                        min(float(ys[s]), float(ys[s + 1])) - lw_px,
+                        max(float(xs[s]), float(xs[s + 1])) + lw_px,
+                        max(float(ys[s]), float(ys[s + 1])) + lw_px,
+                    )
+
+    if has_marker:
+        finite_idx = np.flatnonzero(finite)
+        stride = max(1, int(np.ceil(finite_idx.size / float(_LINE_MAX_BOXES))))
+        for idx in finite_idx[::stride]:
+            px, py = float(disp[idx, 0]), float(disp[idx, 1])
+            _append_valid_box(boxes, px - ms_px, py - ms_px, px + ms_px, py + ms_px)
+
+
+def _extract_path_collection_boxes(
+    collection: PathCollection,
+    renderer: Any,
+    px_per_pt: float,
+    boxes: list[tuple[float, float, float, float]],
+) -> None:
+    offsets = np.asarray(collection.get_offsets(), dtype=np.float64)
+    if offsets.ndim == 2 and offsets.shape[0] > 0 and offsets.shape[1] >= 2:
+        disp = _safe_transform_points(collection.get_offset_transform(), offsets[:, :2])
+        sizes = np.asarray(collection.get_sizes(), dtype=np.float64).ravel()
+        n_sizes = int(sizes.size)
+        for idx in range(disp.shape[0]):
+            px, py = float(disp[idx, 0]), float(disp[idx, 1])
+            if not (np.isfinite(px) and np.isfinite(py)):
+                continue
+            s_val = float(sizes[idx % n_sizes]) if n_sizes > 0 else 36.0
+            r_px = max(0.5 * float(np.sqrt(max(s_val, 0.0))) * px_per_pt, 1.0)
+            _append_valid_box(boxes, px - r_px, py - r_px, px + r_px, py + r_px)
+        return
+    bbox = collection.get_window_extent(renderer=renderer)
+    _append_valid_box(boxes, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
+
+
+def _extract_object_obstacle_boxes(
+    objects: tuple[Any, ...],
+    renderer: Any,
+    px_per_pt: float,
+) -> np.ndarray:
+    """Convert Matplotlib artists and ``Bbox`` entries in ``objects`` to display-space ``(K, 4)`` boxes."""
+    if not objects:
+        return np.empty((0, 4), dtype=np.float64)
+
+    boxes: list[tuple[float, float, float, float]] = []
+    for obj in objects:
+        if isinstance(obj, BboxBase):
+            _append_valid_box(boxes, float(obj.x0), float(obj.y0), float(obj.x1), float(obj.y1))
+            continue
+        if isinstance(obj, Artist):
+            if getattr(obj, "axes", None) is None and getattr(obj, "figure", None) is None:
+                continue
+            if not obj.get_visible():
+                continue
+        try:
+            if isinstance(obj, Line2D):
+                _extract_line2d_boxes(obj, px_per_pt, boxes)
+            elif isinstance(obj, PathCollection):
+                _extract_path_collection_boxes(obj, renderer, px_per_pt, boxes)
+            elif isinstance(obj, Text):
+                bbox = obj.get_window_extent(renderer=renderer)
+                bbox_patch = obj.get_bbox_patch()
+                if bbox_patch is not None:
+                    obj.update_bbox_position_size(renderer)
+                    bbox = Bbox.union([bbox, bbox_patch.get_window_extent(renderer=renderer)])
+                _append_valid_box(boxes, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
+            elif hasattr(obj, "get_window_extent"):
+                bbox = obj.get_window_extent(renderer=renderer)
+                _append_valid_box(boxes, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
+        except Exception:
+            continue
+
+    if not boxes:
+        return np.empty((0, 4), dtype=np.float64)
+    return np.ascontiguousarray(boxes, dtype=np.float64)
+
+
+def _create_arrow_patch(
+    axes: Any,
+    seg_axes: np.ndarray,
+    arrow_kw: dict[str, Any],
+) -> FancyArrowPatch:
+    """Create a ``FancyArrowPatch`` from label edge ``seg_axes[1]`` to anchor ``seg_axes[0]``."""
+    pos_a = (float(seg_axes[1, 0]), float(seg_axes[1, 1]))
+    pos_b = (float(seg_axes[0, 0]), float(seg_axes[0, 1]))
+    patch = FancyArrowPatch(
+        posA=pos_a,
+        posB=pos_b,
+        transform=axes.transAxes,
+        **arrow_kw,
+    )
+    axes.add_patch(patch)
+    return patch
+
+
+def _sync_arrow_patches(
+    axes: Any,
+    existing_result: RepelLabelSet,
+    leader_segs_axes: np.ndarray,
+    arrow_kw: dict[str, Any],
+) -> None:
+    """Update ``FancyArrowPatch`` connectors in place during a dynamic refresh."""
+    n_needed = int(len(leader_segs_axes))
+    existing = existing_result.arrows
+    n_existing = len(existing)
+    n_reuse = min(n_needed, n_existing)
+
+    for k in range(n_reuse):
+        seg = leader_segs_axes[k]
+        existing[k].set_positions(
+            (float(seg[1, 0]), float(seg[1, 1])),
+            (float(seg[0, 0]), float(seg[0, 1])),
+        )
+        existing[k].set_visible(existing_result._visible)
+
+    if n_needed < n_existing:
+        for patch in existing[n_needed:]:
+            try:
+                patch.remove()
+            except (ValueError, NotImplementedError):
+                pass
+        del existing[n_needed:]
+    elif n_needed > n_existing:
+        extra_kw = dict(arrow_kw)
+        if existing_result._zorder_override is not None:
+            extra_kw["zorder"] = existing_result._zorder_override - 0.5
+        for k in range(n_existing, n_needed):
+            patch = _create_arrow_patch(axes, leader_segs_axes[k], extra_kw)
+            patch.set_visible(existing_result._visible)
+            if existing_result._clip_path is not None:
+                c_path, c_tf = existing_result._clip_path
+                patch.set_clip_on(True)
+                patch.set_clip_path(c_path, c_tf)
+            existing.append(patch)
+
+
 def _can_place_in_data_coords(axes: Any) -> bool:
     """Return whether linear axes data coordinates can represent display positions cleanly."""
     return (
@@ -400,6 +791,10 @@ def _solve_and_update_layout(
     avoid_points: bool,
     extra_obstacles_xy: np.ndarray,
     obstacle_transform: Any,
+    obstacle_objects: tuple[Any, ...],
+    only_move_masks: dict[str, str],
+    arrowprops: dict[str, Any] | None,
+    ensure_inside_axes: bool,
     leader_lines: bool,
     leader_min_dist_pt: float,
     leader_kwargs: dict[str, Any] | None,
@@ -430,13 +825,14 @@ def _solve_and_update_layout(
 
     active_indices: list[int] = []
     active_mask: list[bool] = []
+    result_visible = existing_result._visible if existing_result is not None else True
     for idx, spec in enumerate(specs):
         is_valid = bool(
             spec.orig_visible and np.isfinite(anchor_disp[idx, 0]) and np.isfinite(anchor_disp[idx, 1])
         )
         active_mask.append(is_valid)
         if is_valid:
-            spec.artist.set_visible(True)
+            spec.artist.set_visible(result_visible)
             active_indices.append(idx)
         else:
             spec.artist.set_visible(False)
@@ -505,6 +901,11 @@ def _solve_and_update_layout(
             if obs_parts
             else np.empty((0, 2), dtype=np.float64)
         )
+        obstacle_boxes_disp = _extract_object_obstacle_boxes(
+            obstacle_objects,
+            active_renderer,
+            px_per_pt,
+        )
 
         positions, leader_segs_px, _, overlaps, point_overlaps, iterations = _rs_solve_repel_labels(
             active_anchors,
@@ -514,6 +915,7 @@ def _solve_and_update_layout(
             float(ax_bbox.x1),
             float(ax_bbox.y1),
             obstacles=obstacles_disp if obstacles_disp.size > 0 else None,
+            obstacle_boxes=obstacle_boxes_disp if obstacle_boxes_disp.size > 0 else None,
             max_iter=int(max_iter),
             force_repel=float(force_repel),
             force_pull=float(force_pull),
@@ -540,6 +942,11 @@ def _solve_and_update_layout(
             momentum=float(solver_extra["momentum"]),
             bias_min_frac=float(solver_extra["bias_min_frac"]),
             stall_patience=int(solver_extra["stall_patience"]),
+            ensure_inside_axes=bool(ensure_inside_axes),
+            move_text=only_move_masks["text"],
+            move_static=only_move_masks["static"],
+            move_explode=only_move_masks["explode"],
+            move_pull=only_move_masks["pull"],
         )
         solved_centers = np.asarray(positions, dtype=np.float64)
         solved_all[active_indices] = solved_centers
@@ -553,8 +960,17 @@ def _solve_and_update_layout(
             if segs_axes is not None:
                 leader_segs_axes = np.asarray(segs_axes, dtype=np.float64).reshape(-1, 2, 2)
 
+    min_zorder = min((float(spec.artist.get_zorder()) for spec in specs), default=5.0)
+    arrow_kw = (
+        _prepare_arrow_patch_kwargs(arrowprops, min_zorder - 0.5, ensure_inside_axes)
+        if arrowprops is not None
+        else None
+    )
+
     if existing_result is not None:
-        if existing_result.leaders is not None:
+        if arrow_kw is not None and leader_lines:
+            _sync_arrow_patches(axes, existing_result, leader_segs_axes, arrow_kw)
+        elif existing_result.leaders is not None:
             existing_result.leaders.set_segments(leader_segs_axes)
         existing_result.overlaps = int(overlaps)
         existing_result.point_overlaps = int(point_overlaps)
@@ -563,22 +979,28 @@ def _solve_and_update_layout(
         existing_result._active_mask = active_mask
         return existing_result
 
-    min_zorder = min((float(spec.artist.get_zorder()) for spec in specs), default=5.0)
     leaders_lc = None
+    arrow_patches: list[FancyArrowPatch] = []
     if leader_lines:
-        lc_kw = _prepare_leader_collection_kwargs(leader_kwargs, min_zorder - 0.5)
-        leaders_lc = mcollections.LineCollection(
-            list(leader_segs_axes),
-            transform=axes.transAxes,
-            **lc_kw,
-        )
-        leaders_lc.set_clip_on(True)
-        axes.add_collection(leaders_lc, autolim=False)
+        if arrow_kw is not None:
+            arrow_patches = [_create_arrow_patch(axes, seg, arrow_kw) for seg in leader_segs_axes]
+        else:
+            lc_kw = _prepare_leader_collection_kwargs(leader_kwargs, min_zorder - 0.5)
+            leaders_lc = mcollections.LineCollection(
+                list(leader_segs_axes),
+                transform=axes.transAxes,
+                **lc_kw,
+            )
+            leaders_lc.set_clip_on(bool(ensure_inside_axes))
+            axes.add_collection(leaders_lc, autolim=False)
 
     hook_transform = specs[0].anchor_transform if specs else obstacle_transform
-    hook_zorder = (
-        min(min_zorder, float(leaders_lc.get_zorder())) if leaders_lc is not None else min_zorder
-    ) - 1.0
+    connector_zorders: list[float] = [min_zorder]
+    if leaders_lc is not None:
+        connector_zorders.append(float(leaders_lc.get_zorder()))
+    if arrow_kw is not None:
+        connector_zorders.append(float(arrow_kw["zorder"]))
+    hook_zorder = min(connector_zorders) - 1.0
     refresh_hook = _DynamicRefreshHook(zorder=hook_zorder)
     axes.add_artist(refresh_hook)
 
@@ -586,6 +1008,7 @@ def _solve_and_update_layout(
         axes=axes,
         texts=[spec.artist for spec in specs],
         leaders=leaders_lc,
+        arrows=arrow_patches,
         overlaps=overlaps,
         point_overlaps=point_overlaps,
         iterations=iterations,
@@ -603,6 +1026,10 @@ def _solve_and_update_layout(
             avoid_points=avoid_points,
             extra_obstacles_xy=extra_obstacles_xy,
             obstacle_transform=obstacle_transform,
+            obstacle_objects=obstacle_objects,
+            only_move_masks=only_move_masks,
+            arrowprops=arrowprops,
+            ensure_inside_axes=ensure_inside_axes,
             leader_lines=leader_lines,
             leader_min_dist_pt=leader_min_dist_pt,
             leader_kwargs=leader_kwargs,
@@ -632,6 +1059,11 @@ def _repel_labels_impl(
     point_padding_pt: float = 4.0,
     avoid_points: bool = True,
     avoid_xy: Any = None,
+    objects: Any = None,
+    only_move: Mapping[str, str] | None = None,
+    arrowprops: Mapping[str, Any] | None = None,
+    ensure_inside_axes: bool = True,
+    expand_axes: bool | float | tuple[float, float] | None = None,
     leader_lines: bool = True,
     leader_min_dist_pt: float = 6.0,
     leader_kwargs: dict[str, Any] | None = None,
@@ -654,6 +1086,10 @@ def _repel_labels_impl(
     force_pull_val = _resolve_nonneg_float(force_pull, "force_pull")
     max_iter_val = _resolve_nonneg_int(max_iter, "max_iter")
     seed_val = _resolve_seed(seed)
+    only_move_masks = _resolve_only_move(only_move)
+    expand_factors = _resolve_expand_axes(expand_axes)
+    resolved_arrowprops = _resolve_arrowprops(arrowprops)
+    obstacle_objects = _coerce_objects(objects)
 
     extra_in = dict(solver_overrides) if solver_overrides is not None else {}
     init_offset_x_pt = _resolve_nonneg_float(extra_in.pop("init_offset_x_pt", 12.0), "init_offset_x_pt")
@@ -751,6 +1187,7 @@ def _repel_labels_impl(
         )
 
     extra_obstacles_xy = _coerce_obstacle_points(avoid_xy)
+    _apply_expand_axes(axes, expand_factors)
 
     return _solve_and_update_layout(
         axes,
@@ -760,6 +1197,10 @@ def _repel_labels_impl(
         avoid_points=bool(avoid_points),
         extra_obstacles_xy=extra_obstacles_xy,
         obstacle_transform=base_data_transform,
+        obstacle_objects=obstacle_objects,
+        only_move_masks=only_move_masks,
+        arrowprops=resolved_arrowprops,
+        ensure_inside_axes=bool(ensure_inside_axes),
         leader_lines=bool(leader_lines),
         leader_min_dist_pt=leader_min_val,
         leader_kwargs=leader_kwargs,

@@ -1,6 +1,6 @@
 //! Unit tests for the force-directed label repulsion solver and leader-line geometry.
 
-use super::{build_leader_segments, repel_boxes, RepelConfig};
+use super::{build_leader_segments, repel_boxes, MoveMask, RepelConfig};
 
 #[test]
 fn test_repel_dense_cmip6_cluster_zero_overlaps_and_in_bounds() {
@@ -27,7 +27,8 @@ fn test_repel_dense_cmip6_cluster_zero_overlaps_and_in_bounds() {
         ..RepelConfig::default()
     };
 
-    let res = repel_boxes(&anchors, &sizes, &anchors, viewport, &config).expect("valid inputs");
+    let res =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &config).expect("valid inputs");
     assert_eq!(res.overlaps, 0);
     assert_eq!(res.point_overlaps, 0);
     assert_eq!(res.positions.len(), n * 2);
@@ -61,9 +62,12 @@ fn test_repel_coincident_anchors_separate_deterministically() {
         ..cfg_seed0
     };
 
-    let r0_a = repel_boxes(&anchors, &sizes, &anchors, viewport, &cfg_seed0).expect("seed 0 a");
-    let r0_b = repel_boxes(&anchors, &sizes, &anchors, viewport, &cfg_seed0).expect("seed 0 b");
-    let r99 = repel_boxes(&anchors, &sizes, &anchors, viewport, &cfg_seed99).expect("seed 99");
+    let r0_a =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_seed0).expect("seed 0 a");
+    let r0_b =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_seed0).expect("seed 0 b");
+    let r99 =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_seed99).expect("seed 99");
 
     assert_eq!(r0_a.overlaps, 0);
     assert_eq!(r0_a.point_overlaps, 0);
@@ -104,8 +108,10 @@ fn test_repel_broadphase_and_oversized_box_safe_clamp() {
         ..cfg_bp
     };
 
-    let res_bp = repel_boxes(&anchors, &sizes, &anchors, viewport, &cfg_bp).expect("broadphase");
-    let res_pw = repel_boxes(&anchors, &sizes, &anchors, viewport, &cfg_pw).expect("pairwise");
+    let res_bp =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_bp).expect("broadphase");
+    let res_pw =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_pw).expect("pairwise");
 
     assert!(res_bp.positions.iter().all(|v| v.is_finite()));
     assert!(res_pw.positions.iter().all(|v| v.is_finite()));
@@ -114,8 +120,10 @@ fn test_repel_broadphase_and_oversized_box_safe_clamp() {
 
     // Homogeneous grid without oversized label should solve to exact zero overlaps under both paths.
     sizes[0] = 36.0;
-    let clean_bp = repel_boxes(&anchors, &sizes, &anchors, viewport, &cfg_bp).expect("clean bp");
-    let clean_pw = repel_boxes(&anchors, &sizes, &anchors, viewport, &cfg_pw).expect("clean pw");
+    let clean_bp =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_bp).expect("clean bp");
+    let clean_pw =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_pw).expect("clean pw");
     assert_eq!(clean_bp.overlaps, 0);
     assert_eq!(clean_pw.overlaps, 0);
     assert_eq!(clean_bp.point_overlaps, 0);
@@ -127,12 +135,12 @@ fn test_repel_edge_cases_and_validation() {
     let viewport = [0.0, 0.0, 200.0, 200.0];
     let cfg = RepelConfig::default();
 
-    let empty = repel_boxes(&[], &[], &[], viewport, &cfg).expect("empty ok");
+    let empty = repel_boxes(&[], &[], &[], None, viewport, &cfg).expect("empty ok");
     assert!(empty.positions.is_empty());
     assert!(empty.leader_segments.is_empty());
     assert_eq!(empty.overlaps, 0);
 
-    let single = repel_boxes(&[100.0, 100.0], &[40.0, 14.0], &[], viewport, &cfg)
+    let single = repel_boxes(&[100.0, 100.0], &[40.0, 14.0], &[], None, viewport, &cfg)
         .expect("single without obstacles ok");
     assert!((single.positions[0] - 100.0).abs() < 1e-9);
     assert!((single.positions[1] - 100.0).abs() < 1e-9);
@@ -142,6 +150,7 @@ fn test_repel_edge_cases_and_validation() {
         &[100.0, 100.0, 105.0, 100.0],
         &[40.0, 14.0, 40.0, 14.0],
         &[],
+        None,
         viewport,
         &RepelConfig { max_iter: 0, ..cfg },
     )
@@ -149,13 +158,23 @@ fn test_repel_edge_cases_and_validation() {
     assert_eq!(zero_iter.iterations, 0);
     assert_eq!(zero_iter.overlaps, 1);
 
-    assert!(repel_boxes(&[f64::NAN, 10.0], &[10.0, 10.0], &[], viewport, &cfg).is_err());
-    assert!(repel_boxes(&[10.0, 10.0], &[-1.0, 10.0], &[], viewport, &cfg).is_err());
+    assert!(repel_boxes(&[f64::NAN, 10.0], &[10.0, 10.0], &[], None, viewport, &cfg).is_err());
+    assert!(repel_boxes(&[10.0, 10.0], &[-1.0, 10.0], &[], None, viewport, &cfg).is_err());
     assert!(repel_boxes(
         &[10.0, 10.0],
         &[10.0, 10.0],
         &[],
+        None,
         [10.0, 0.0, 10.0, 20.0],
+        &cfg
+    )
+    .is_err());
+    assert!(repel_boxes(
+        &[10.0, 10.0],
+        &[10.0, 10.0],
+        &[],
+        Some(&[50.0, 10.0, 40.0, 20.0]),
+        viewport,
         &cfg
     )
     .is_err());
@@ -206,9 +225,131 @@ fn test_repel_overflow_buckets_with_negative_and_out_of_bounds_obstacles() {
         ..RepelConfig::default()
     };
 
-    let res = repel_boxes(&anchors, &sizes, &obstacles, viewport, &cfg).expect("overflow ok");
+    let res = repel_boxes(&anchors, &sizes, &obstacles, None, viewport, &cfg).expect("overflow ok");
     assert_eq!(res.overlaps, 0);
     assert_eq!(res.point_overlaps, 0);
+}
+
+#[test]
+fn test_repel_obstacle_boxes_avoidance_pairwise_and_broadphase() {
+    let anchors = [200.0, 200.0, 210.0, 205.0, 220.0, 195.0, 230.0, 200.0];
+    let sizes = [44.0, 14.0].repeat(4);
+    // Large central obstacle box (e.g. a Legend or Patch) covering the anchors.
+    let obstacle_boxes = [160.0, 175.0, 270.0, 225.0];
+    let viewport = [20.0, 20.0, 560.0, 420.0];
+
+    for bp_thresh in [1000usize, 1usize] {
+        let cfg = RepelConfig {
+            padding_px: 2.0,
+            broadphase_threshold: bp_thresh,
+            ..RepelConfig::default()
+        };
+        let res = repel_boxes(&anchors, &sizes, &[], Some(&obstacle_boxes), viewport, &cfg)
+            .expect("box obstacles ok");
+        assert_eq!(res.overlaps, 0);
+        assert_eq!(res.point_overlaps, 0);
+        for i in 0..4 {
+            let cx = res.positions[i * 2];
+            let cy = res.positions[i * 2 + 1];
+            let hw = 0.5 * sizes[i * 2] + cfg.padding_px;
+            let hh = 0.5 * sizes[i * 2 + 1] + cfg.padding_px;
+            let clear_x =
+                cx + hw <= obstacle_boxes[0] + 1e-6 || cx - hw >= obstacle_boxes[2] - 1e-6;
+            let clear_y =
+                cy + hh <= obstacle_boxes[1] + 1e-6 || cy - hh >= obstacle_boxes[3] - 1e-6;
+            assert!(
+                clear_x || clear_y,
+                "label {i} at ({cx}, {cy}) overlaps obstacle box"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_move_mask_parsing_and_directional_constraints() {
+    assert_eq!(MoveMask::parse("").expect("empty"), MoveMask::NONE);
+    assert_eq!(MoveMask::parse("x").expect("x"), MoveMask::X);
+    assert_eq!(MoveMask::parse("y").expect("y"), MoveMask::Y);
+    assert_eq!(MoveMask::parse("xy").expect("xy"), MoveMask::ALL);
+    assert_eq!(MoveMask::parse("+x").expect("+x"), MoveMask::POS_X);
+    assert_eq!(MoveMask::parse("-x").expect("-x"), MoveMask::NEG_X);
+    assert_eq!(MoveMask::parse("+y").expect("+y"), MoveMask::POS_Y);
+    assert_eq!(MoveMask::parse("-y").expect("-y"), MoveMask::NEG_Y);
+    assert!(MoveMask::parse("z").is_err());
+    assert!(MoveMask::parse("++x").is_err());
+
+    // Vertical-only movement must preserve anchor x exactly across iterations and fallback.
+    let n = 6usize;
+    let anchors: Vec<f64> = (0..n)
+        .flat_map(|i| [250.0 + (i as f64) * 2.0, 200.0])
+        .collect();
+    let sizes = [40.0, 14.0].repeat(n);
+    let viewport = [20.0, 20.0, 500.0, 420.0];
+    let cfg_y = RepelConfig {
+        padding_px: 2.0,
+        point_padding_px: 3.0,
+        move_text: MoveMask::Y,
+        move_static: MoveMask::Y,
+        move_explode: MoveMask::Y,
+        move_pull: MoveMask::Y,
+        ..RepelConfig::default()
+    };
+    let res_y = repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_y).expect("y only");
+    assert_eq!(res_y.overlaps, 0);
+    assert_eq!(res_y.point_overlaps, 0);
+    for i in 0..n {
+        assert!((res_y.positions[i * 2] - anchors[i * 2]).abs() < 1e-9);
+    }
+
+    // Positive-y-only movement must keep all labels at or above their anchor y.
+    let cfg_pos_y = RepelConfig {
+        padding_px: 2.0,
+        point_padding_px: 3.0,
+        move_text: MoveMask::POS_Y,
+        move_static: MoveMask::POS_Y,
+        move_explode: MoveMask::POS_Y,
+        move_pull: MoveMask::POS_Y,
+        ..RepelConfig::default()
+    };
+    let res_py =
+        repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg_pos_y).expect("+y only");
+    assert_eq!(res_py.overlaps, 0);
+    for i in 0..n {
+        assert!((res_py.positions[i * 2] - anchors[i * 2]).abs() < 1e-9);
+        assert!(res_py.positions[i * 2 + 1] >= anchors[i * 2 + 1] - 1e-9);
+    }
+}
+
+#[test]
+fn test_ensure_inside_axes_false_allows_settling_outside_viewport() {
+    // Tight viewport right around edge anchors so crowded labels must spill outside.
+    let anchors = [105.0, 105.0, 106.0, 105.0, 107.0, 105.0, 105.0, 106.0];
+    let sizes = [50.0, 18.0].repeat(4);
+    let viewport = [100.0, 100.0, 160.0, 130.0];
+    let cfg = RepelConfig {
+        padding_px: 2.0,
+        point_padding_px: 4.0,
+        ensure_inside_axes: false,
+        ..RepelConfig::default()
+    };
+    let res = repel_boxes(&anchors, &sizes, &anchors, None, viewport, &cfg)
+        .expect("ensure_inside_axes=false ok");
+    assert_eq!(res.overlaps, 0);
+    assert_eq!(res.point_overlaps, 0);
+    let any_outside = (0..4).any(|i| {
+        let cx = res.positions[i * 2];
+        let cy = res.positions[i * 2 + 1];
+        let hw = 0.5 * sizes[i * 2] + cfg.padding_px;
+        let hh = 0.5 * sizes[i * 2 + 1] + cfg.padding_px;
+        cx - hw < viewport[0]
+            || cx + hw > viewport[2]
+            || cy - hh < viewport[1]
+            || cy + hh > viewport[3]
+    });
+    assert!(
+        any_outside,
+        "expected at least one label outside tight viewport"
+    );
 }
 
 #[test]

@@ -25,6 +25,11 @@ def repel_labels(
     point_padding_pt: float = 4.0,
     avoid_points: bool = True,
     avoid_xy: Any = None,
+    objects: Any = None,
+    only_move: dict[str, str] | None = None,
+    arrowprops: dict[str, Any] | None = None,
+    ensure_inside_axes: bool = True,
+    expand_axes: bool | float | tuple[float, float] | None = None,
     leader_lines: bool = True,
     leader_min_dist_pt: float = 6.0,
     leader_kwargs: dict[str, Any] | None = None,
@@ -75,8 +80,28 @@ def repel_labels(
         Whether label boxes repel away from the anchor points ``(x, y)``.
     avoid_xy : (M, 2) array-like or (ox, oy), optional
         Additional point obstacles to avoid in display space.
+    objects : Artist, Bbox, or sequence thereof, optional
+        Matplotlib artists (``Line2D``, ``Patch``, ``Legend``, ``Text``,
+        ``PathCollection``, containers) or display-space ``Bbox`` instances
+        to repel labels away from.
+    only_move : dict[str, str], optional
+        Per-force directional constraints matching ``adjustText``: keys may be
+        ``"text"``, ``"static"``, ``"explode"``, and ``"pull"``, and values may
+        be ``""``, ``"x"``, ``"y"``, ``"xy"``, ``"+x"``, ``"-x"``, ``"+y"``,
+        ``"-y"``, or valid combinations.
+    arrowprops : dict, optional
+        When provided, render ``matplotlib.patches.FancyArrowPatch`` connectors
+        from repelled label edges to anchors instead of a straight
+        ``LineCollection``. Supports ``arrowstyle``, ``connectionstyle``,
+        ``color``, ``lw``, etc.
+    ensure_inside_axes : bool, default: True
+        Whether repelled label boxes are clamped inside the axes bounds.
+    expand_axes : bool, float, or (fx, fy), optional
+        Expand axes limits once before layout (e.g. ``(1.15, 1.15)`` or
+        ``True`` for ``(1.1, 1.1)``) so crowded edge labels have extra margin.
     leader_lines : bool, default: True
-        Draw straight display-space connector lines from anchors to repelled box edges.
+        Draw connector lines (or arrows when ``arrowprops`` is set) from anchors
+        to repelled box edges.
     leader_min_dist_pt : float, default: 6.0
         Minimum anchor-to-box-edge distance (in points) required to draw a leader line.
     leader_kwargs : dict, optional
@@ -105,7 +130,7 @@ def repel_labels(
     Returns
     -------
     RepelLabelSet
-        Container exposing ``.texts``, ``.leaders``, ``.overlaps``,
+        Container exposing ``.texts``, ``.leaders``, ``.arrows``, ``.overlaps``,
         ``.point_overlaps``, ``.iterations``, ``.positions``, ``.refresh()``,
         ``.set_clip_path()``, ``.set_visible()``, ``.set_zorder()``, and
         ``.remove()``.
@@ -171,6 +196,11 @@ def repel_labels(
         point_padding_pt=point_padding_pt,
         avoid_points=avoid_points,
         avoid_xy=avoid_xy,
+        objects=objects,
+        only_move=only_move,
+        arrowprops=arrowprops,
+        ensure_inside_axes=ensure_inside_axes,
+        expand_axes=expand_axes,
         leader_lines=leader_lines,
         leader_min_dist_pt=leader_min_dist_pt,
         leader_kwargs=leader_kwargs,
