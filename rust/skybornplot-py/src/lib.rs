@@ -394,6 +394,26 @@ pub(crate) fn validate_points_shape(shape: &[usize]) -> PyResult<usize> {
     }
 }
 
+/// Validate a 2D two-column array shape and return the row count, using a custom error message.
+#[inline]
+pub(crate) fn require_n2_shape(shape: &[usize], err_msg: &str) -> PyResult<usize> {
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(PyValueError::new_err(err_msg.to_string()));
+    }
+    Ok(shape[0])
+}
+
+/// Validate an `(N, 2)` array shape and return the row count `N`.
+#[inline]
+pub(crate) fn validate_n2_shape(shape: &[usize], name: &str) -> PyResult<usize> {
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(PyValueError::new_err(format!(
+            "{name} must have shape (N, 2)"
+        )));
+    }
+    Ok(shape[0])
+}
+
 /// Extract a 1D `usize` offset buffer coerced via NumPy `intp`, rejecting negative values.
 pub(crate) fn extract_1d_usize_offsets<'py>(
     py: Python<'py>,
@@ -462,6 +482,22 @@ pub(crate) fn extract_opt_f64_no_bool(
 ) -> PyResult<f64> {
     match obj {
         Some(v) if !v.is_none() => extract_f64_no_bool(v, name),
+        _ => Ok(default),
+    }
+}
+
+pub(crate) fn extract_u64_no_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<u64> {
+    reject_bool(obj, name)?;
+    obj.extract::<u64>()
+}
+
+pub(crate) fn extract_opt_u64_no_bool(
+    obj: Option<&Bound<'_, PyAny>>,
+    default: u64,
+    name: &str,
+) -> PyResult<u64> {
+    match obj {
+        Some(v) if !v.is_none() => extract_u64_no_bool(v, name),
         _ => Ok(default),
     }
 }

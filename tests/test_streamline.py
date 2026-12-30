@@ -2511,3 +2511,49 @@ class TestIssue46To55Regressions:
             assert not user_warns, [str(w.message) for w in user_warns]
         finally:
             plt.close(fig)
+
+    def test_trace_ncl_streamlines_rejects_bool_and_preserves_int_bounds(self):
+        from skybornplot._plot_rs import nclstream as rs_nclstream
+
+        x = np.linspace(0.0, 10.0, 6, dtype=np.float64)
+        y = np.linspace(0.0, 10.0, 5, dtype=np.float64)
+        xx, yy = np.meshgrid(x, y, indexing="xy")
+        u = np.ones_like(xx, dtype=np.float64)
+        v = np.zeros_like(yy, dtype=np.float64)
+        disp = np.stack([xx * 10.0, yy * 10.0], axis=-1)
+        cell_valid = np.ones((len(y) - 1, len(x) - 1), dtype=bool)
+
+        base_args = (u, v, x, y, disp, cell_valid, 0.0, 0.0, 100.0, 100.0, 2.0, 12.0)
+
+        positive_int_params = (
+            "line_start_stride",
+            "arrow_stride",
+            "length_check_count",
+            "max_steps_per_direction",
+            "inverse_max_iters",
+            "boundary_bisect_iters",
+        )
+        nonneg_int_params = ("self_exclusion_boxes",)
+
+        for param in positive_int_params + nonneg_int_params:
+            for bad_bool in (True, False, np.bool_(True), np.bool_(False)):
+                with pytest.raises(ValueError, match=rf"{param} must be numeric, not bool"):
+                    rs_nclstream.trace_ncl_streamlines(*base_args, **{param: bad_bool})
+
+        for param in positive_int_params:
+            for bad_val in (0, -1):
+                with pytest.raises(ValueError, match=rf"{param} must be >= 1"):
+                    rs_nclstream.trace_ncl_streamlines(*base_args, **{param: bad_val})
+
+        with pytest.raises(ValueError, match=r"self_exclusion_boxes must be >= 0"):
+            rs_nclstream.trace_ncl_streamlines(*base_args, self_exclusion_boxes=-1)
+
+        # Boundary value 0 for self_exclusion_boxes and explicit None defaults must succeed.
+        res_default = rs_nclstream.trace_ncl_streamlines(
+            *base_args,
+            line_start_stride=None,
+            arrow_stride=None,
+            length_check_count=None,
+            self_exclusion_boxes=0,
+        )
+        assert res_default[0].ndim == 2 and res_default[0].shape[1] == 2

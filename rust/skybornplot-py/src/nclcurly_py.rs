@@ -23,8 +23,8 @@ use skybornplot_core::ncl_curly::{
 };
 
 use crate::{
-    extract_1d_usize_offsets, maybe_detach, usize_vec_to_intp, validate_points_shape, BoolBuffer,
-    F64Buffer,
+    extract_1d_usize_offsets, maybe_detach, require_n2_shape, usize_vec_to_intp, validate_n2_shape,
+    validate_points_shape, BoolBuffer, F64Buffer,
 };
 
 type TraceGridBuffers<'py> = (
@@ -435,12 +435,7 @@ fn thin_mapped_candidates<'py>(
     spacing_frac: f64,
 ) -> PyResult<Py<PyArray1<isize>>> {
     let pts_buf = F64Buffer::extract(py, mapped_points)?;
-    let shape = pts_buf.shape();
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "mapped_points must have shape (N, 2)",
-        ));
-    }
+    validate_n2_shape(pts_buf.shape(), "mapped_points")?;
     let pts_slice = pts_buf.as_slice();
     let selected = maybe_detach(py, pts_slice.len(), || {
         rs_thin_mapped_candidates(pts_slice, spacing_frac)
@@ -463,12 +458,7 @@ fn thin_display_candidates<'py>(
     isotropic: bool,
 ) -> PyResult<Py<PyArray1<isize>>> {
     let pts_buf = F64Buffer::extract(py, display_points)?;
-    let shape = pts_buf.shape();
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "display_points must have shape (N, 2)",
-        ));
-    }
+    validate_n2_shape(pts_buf.shape(), "display_points")?;
     let pts_slice = pts_buf.as_slice();
     let selected = maybe_detach(py, pts_slice.len(), || {
         rs_thin_display_candidates_with_aspect(
@@ -521,16 +511,11 @@ fn thin_display_candidates_ordered<'py>(
     hexbin_config.validate().map_err(to_py_err)?;
 
     let pts_buf = F64Buffer::extract(py, display_points)?;
-    let shape = pts_buf.shape();
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "display_points must have shape (N, 2)",
-        ));
-    }
+    let n_pts = validate_n2_shape(pts_buf.shape(), "display_points")?;
     let prio_buf = match priority {
         Some(obj) if !obj.is_none() => {
             let buf = F64Buffer::extract(py, obj)?;
-            if buf.shape().len() != 1 || buf.shape()[0] != shape[0] {
+            if buf.shape().len() != 1 || buf.shape()[0] != n_pts {
                 return Err(PyValueError::new_err(
                     "priority must be a 1D array matching display_points length",
                 ));
@@ -669,12 +654,7 @@ fn filter_non_overlapping_curves<'py>(
     min_clearance_frac: f64,
 ) -> PyResult<Py<PyArray1<isize>>> {
     let pts_buf = F64Buffer::extract(py, display_points)?;
-    let pts_shape = pts_buf.shape();
-    if pts_shape.len() != 2 || pts_shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "display_points must have shape (M, 2)",
-        ));
-    }
+    require_n2_shape(pts_buf.shape(), "display_points must have shape (M, 2)")?;
     let offsets = extract_1d_usize_offsets(
         py,
         curve_offsets,
@@ -712,7 +692,6 @@ fn generate_cell_candidates<'py>(
 
     let c_shape = corners_buf.shape();
     let m_shape = mapped_buf.shape();
-    let s_shape = source_buf.shape();
 
     if c_shape.len() != 3 || c_shape[1] != 4 || c_shape[2] != 2 {
         return Err(PyValueError::new_err("corners must have shape (N, 4, 2)"));
@@ -722,13 +701,9 @@ fn generate_cell_candidates<'py>(
             "mapped_corners must have shape (N, 4, 2)",
         ));
     }
-    if s_shape.len() != 2 || s_shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "source_points must have shape (N, 2)",
-        ));
-    }
+    let n_source = validate_n2_shape(source_buf.shape(), "source_points")?;
     let n_cells = c_shape[0];
-    if m_shape[0] != n_cells || s_shape[0] != n_cells {
+    if m_shape[0] != n_cells || n_source != n_cells {
         return Err(PyValueError::new_err(
             "corners, mapped_corners, and source_points must share N",
         ));
@@ -782,12 +757,7 @@ fn validate_display_curve<'py>(
     };
     config.validate().map_err(to_py_err)?;
     let curve_buf = F64Buffer::extract(py, display_curve)?;
-    let shape = curve_buf.shape();
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "display_curve must have shape (N, 2)",
-        ));
-    }
+    validate_n2_shape(curve_buf.shape(), "display_curve")?;
     rs_validate_display_curve_with_config(
         curve_buf.as_slice(),
         viewport_width,
@@ -805,12 +775,7 @@ fn validate_arrow_batch_inputs<'py>(
     head_widths_px: &Bound<'py, PyAny>,
 ) -> PyResult<(F64Buffer<'py>, Vec<usize>, F64Buffer<'py>, F64Buffer<'py>)> {
     let pts_buf = F64Buffer::extract(py, display_points)?;
-    let pts_shape = pts_buf.shape();
-    if pts_shape.len() != 2 || pts_shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "display_points must have shape (M, 2)",
-        ));
-    }
+    require_n2_shape(pts_buf.shape(), "display_points must have shape (M, 2)")?;
     let offsets = extract_1d_usize_offsets(
         py,
         curve_offsets,
@@ -992,12 +957,9 @@ fn trace_ncl_glyphs_batch<'py>(
     let centers_buf = F64Buffer::extract(py, centers)?;
     let lengths_buf = F64Buffer::extract(py, target_lengths_px)?;
 
-    let c_shape = centers_buf.shape();
+    let n_centers = require_n2_shape(centers_buf.shape(), "centers must have shape (M, 2)")?;
     let l_shape = lengths_buf.shape();
-    if c_shape.len() != 2 || c_shape[1] != 2 {
-        return Err(PyValueError::new_err("centers must have shape (M, 2)"));
-    }
-    if l_shape.len() != 1 || l_shape[0] != c_shape[0] {
+    if l_shape.len() != 1 || l_shape[0] != n_centers {
         return Err(PyValueError::new_err(
             "target_lengths_px must have the same length as centers",
         ));
@@ -1015,7 +977,6 @@ fn trace_ncl_glyphs_batch<'py>(
         return Ok((data_arr, disp_arr, offsets_arr, valid_idx_arr, 0));
     };
 
-    let n_centers = c_shape[0];
     let u_slice = u_buf.as_slice();
     let v_slice = v_buf.as_slice();
     let disp_slice = disp_buf.as_slice();

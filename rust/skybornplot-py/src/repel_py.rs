@@ -6,8 +6,9 @@ use pyo3::prelude::*;
 use skybornplot_core::repel::{repel_boxes as rs_repel_boxes, RepelConfig, RepelError};
 
 use crate::{
-    extract_f64_no_bool, extract_opt_f64_no_bool, maybe_detach, parse_opt_nonneg_usize,
-    parse_opt_positive_usize, reject_bool, usize_vec_to_intp, F64Buffer,
+    extract_f64_no_bool, extract_opt_f64_no_bool, extract_opt_u64_no_bool, maybe_detach,
+    parse_opt_nonneg_usize, parse_opt_positive_usize, usize_vec_to_intp, validate_n2_shape,
+    F64Buffer,
 };
 
 type RepelOutputs = (
@@ -22,31 +23,6 @@ type RepelOutputs = (
 #[inline]
 fn to_py_err(err: RepelError) -> PyErr {
     PyValueError::new_err(err.message)
-}
-
-fn extract_u64_no_bool(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<u64> {
-    reject_bool(obj, name)?;
-    obj.extract::<u64>()
-}
-
-fn extract_opt_u64_no_bool(
-    obj: Option<&Bound<'_, PyAny>>,
-    default: u64,
-    name: &str,
-) -> PyResult<u64> {
-    match obj {
-        Some(v) if !v.is_none() => extract_u64_no_bool(v, name),
-        _ => Ok(default),
-    }
-}
-
-fn validate_n2_shape(shape: &[usize], name: &str) -> PyResult<usize> {
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(format!(
-            "{name} must have shape (N, 2)"
-        )));
-    }
-    Ok(shape[0])
 }
 
 #[pyfunction]

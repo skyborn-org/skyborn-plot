@@ -11,9 +11,9 @@ use skybornplot_core::ncl_stream::InterpolationMode;
 
 use crate::raster_py::{extract_rgba_lut, parse_extent_and_proj};
 use crate::{
-    extract_f64_no_bool, extract_opt_f64_no_bool, maybe_detach, parse_opt_nonneg_usize,
-    parse_opt_positive_usize, parse_positive_usize, reject_bool, require_1d, require_2d_shape,
-    F64Buffer,
+    extract_f64_no_bool, extract_opt_f64_no_bool, extract_opt_u64_no_bool, maybe_detach,
+    parse_opt_nonneg_usize, parse_opt_positive_usize, parse_positive_usize, require_1d,
+    require_2d_shape, F64Buffer,
 };
 
 type LicReturn = (Py<PyArray2<f64>>, Py<PyArray2<f64>>);
@@ -21,16 +21,6 @@ type LicReturn = (Py<PyArray2<f64>>, Py<PyArray2<f64>>);
 #[inline]
 fn to_py_err(msg: String) -> PyErr {
     PyValueError::new_err(msg)
-}
-
-fn parse_u64_no_bool(obj: Option<&Bound<'_, PyAny>>, default: u64, name: &str) -> PyResult<u64> {
-    match obj {
-        Some(v) if !v.is_none() => {
-            reject_bool(v, name)?;
-            v.extract::<u64>()
-        }
-        _ => Ok(default),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -84,7 +74,7 @@ fn build_lic_config(
             def.blend_strength,
             "blend_strength",
         )?,
-        seed: parse_u64_no_bool(seed, def.seed, "seed")?,
+        seed: extract_opt_u64_no_bool(seed, def.seed, "seed")?,
         interpolation: InterpolationMode::parse(interpolation)
             .map_err(|e| PyValueError::new_err(e.message))?,
         cyclic_x,
