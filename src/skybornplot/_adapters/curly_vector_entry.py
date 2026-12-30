@@ -272,6 +272,81 @@ def _finalize_prepared_inputs(
     )
 
 
+def _finalize_and_invoke_target(
+    *,
+    ax: Any,
+    x_arr: Any,
+    y_arr: Any,
+    u_arr: Any,
+    v_arr: Any,
+    color: Any,
+    linewidth: Any,
+    facecolor: Any,
+    edgecolor: Any,
+    vmin: Any,
+    vmax: Any,
+    forward_kwargs: dict[str, Any],
+    target_fn: Any,
+    regrid_shape: Any,
+    curvilinear_regrid_shape: Any,
+    target_extent: Any,
+    pass_regridded: bool,
+    prepare_inputs_fn: Any,
+    func_name: str,
+    x_meta: Any,
+    y_meta: Any,
+):
+    (
+        x_arr,
+        y_arr,
+        u_arr,
+        v_arr,
+        color,
+        linewidth,
+        transform,
+        start_points,
+        cyclic,
+        polar,
+    ) = _finalize_prepared_inputs(
+        ax=ax,
+        x=x_arr,
+        y=y_arr,
+        u=u_arr,
+        v=v_arr,
+        color=color,
+        linewidth=linewidth,
+        transform=forward_kwargs.get("transform"),
+        regrid_shape=regrid_shape,
+        curvilinear_regrid_shape=curvilinear_regrid_shape,
+        target_extent=target_extent,
+        density=forward_kwargs.get("density", 1),
+        start_points=forward_kwargs.get("start_points"),
+        polar=forward_kwargs.get("polar", False),
+        cyclic=forward_kwargs.get("cyclic", False),
+        prepare_inputs_fn=prepare_inputs_fn,
+        func_name=func_name,
+        x_meta=x_meta,
+        y_meta=y_meta,
+    )
+
+    call_kwargs = dict(forward_kwargs)
+    call_kwargs.update(
+        linewidth=linewidth,
+        color=color,
+        vmin=vmin,
+        vmax=vmax,
+        facecolor=facecolor,
+        edgecolor=edgecolor,
+        transform=transform,
+        start_points=start_points,
+        cyclic=cyclic,
+        polar=polar,
+    )
+    if pass_regridded:
+        call_kwargs["regridded"] = regrid_shape is not None
+    return target_fn(ax, x_arr, y_arr, u_arr, v_arr, **call_kwargs)
+
+
 def _dispatch_plot_from_dataset(
     ds,
     x: Hashable | None = None,
@@ -328,55 +403,29 @@ def _dispatch_plot_from_dataset(
     if ax is None:
         ax = gca_fn()
 
-    (
-        x_arr,
-        y_arr,
-        u_arr,
-        v_arr,
-        color,
-        linewidth,
-        transform,
-        start_points,
-        cyclic,
-        polar,
-    ) = _finalize_prepared_inputs(
+    return _finalize_and_invoke_target(
         ax=ax,
-        x=x_arr,
-        y=y_arr,
-        u=u_arr,
-        v=v_arr,
+        x_arr=x_arr,
+        y_arr=y_arr,
+        u_arr=u_arr,
+        v_arr=v_arr,
         color=color,
         linewidth=linewidth,
-        transform=forward_kwargs["transform"],
+        facecolor=facecolor,
+        edgecolor=edgecolor,
+        vmin=vmin,
+        vmax=vmax,
+        forward_kwargs=forward_kwargs,
+        target_fn=target_fn,
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
-        density=forward_kwargs["density"],
-        start_points=forward_kwargs["start_points"],
-        polar=forward_kwargs["polar"],
-        cyclic=forward_kwargs["cyclic"],
+        pass_regridded=pass_regridded,
         prepare_inputs_fn=prepare_inputs_fn,
         func_name=func_name,
         x_meta=source_metadata.get("x_coord"),
         y_meta=source_metadata.get("y_coord"),
     )
-
-    call_kwargs = dict(forward_kwargs)
-    call_kwargs.update(
-        linewidth=linewidth,
-        color=color,
-        vmin=vmin,
-        vmax=vmax,
-        facecolor=facecolor,
-        edgecolor=edgecolor,
-        transform=transform,
-        start_points=start_points,
-        cyclic=cyclic,
-        polar=polar,
-    )
-    if pass_regridded:
-        call_kwargs["regridded"] = regrid_shape is not None
-    return target_fn(ax, x_arr, y_arr, u_arr, v_arr, **call_kwargs)
 
 
 def _align_dataarray_fields_for_axes(
@@ -415,60 +464,29 @@ def _dispatch_plot_from_arrays(
 
     x, y, u, v, color, linewidth = _align_dataarray_fields_for_axes(x, y, u, v, color, linewidth)
 
-    x_arr = asarray_fn(x)
-    y_arr = asarray_fn(y)
-    u_arr = asarray_fn(u)
-    v_arr = asarray_fn(v)
-
-    (
-        x_arr,
-        y_arr,
-        u_arr,
-        v_arr,
-        color,
-        linewidth,
-        transform,
-        start_points,
-        cyclic,
-        polar,
-    ) = _finalize_prepared_inputs(
+    return _finalize_and_invoke_target(
         ax=ax,
-        x=x_arr,
-        y=y_arr,
-        u=u_arr,
-        v=v_arr,
+        x_arr=asarray_fn(x),
+        y_arr=asarray_fn(y),
+        u_arr=asarray_fn(u),
+        v_arr=asarray_fn(v),
         color=color,
         linewidth=linewidth,
-        transform=forward_kwargs["transform"],
+        facecolor=facecolor,
+        edgecolor=edgecolor,
+        vmin=vmin,
+        vmax=vmax,
+        forward_kwargs=forward_kwargs,
+        target_fn=target_fn,
         regrid_shape=regrid_shape,
         curvilinear_regrid_shape=curvilinear_regrid_shape,
         target_extent=target_extent,
-        density=forward_kwargs["density"],
-        start_points=forward_kwargs["start_points"],
-        polar=forward_kwargs["polar"],
-        cyclic=forward_kwargs["cyclic"],
+        pass_regridded=pass_regridded,
         prepare_inputs_fn=prepare_inputs_fn,
         func_name=func_name,
         x_meta=x,
         y_meta=y,
     )
-
-    call_kwargs = dict(forward_kwargs)
-    call_kwargs.update(
-        linewidth=linewidth,
-        color=color,
-        vmin=vmin,
-        vmax=vmax,
-        facecolor=facecolor,
-        edgecolor=edgecolor,
-        transform=transform,
-        start_points=start_points,
-        cyclic=cyclic,
-        polar=polar,
-    )
-    if pass_regridded:
-        call_kwargs["regridded"] = regrid_shape is not None
-    return target_fn(ax, x_arr, y_arr, u_arr, v_arr, **call_kwargs)
 
 
 _VECTOR_COMPANION_FIELD_KEYS = ("color", "c", "linewidth", "linewidths")
@@ -587,6 +605,38 @@ def _dispatch_grid_plot(
     )
 
 
+_STYLE_ALIAS_NAMES = (
+    "color",
+    "c",
+    "linewidth",
+    "linewidths",
+    "facecolor",
+    "facecolors",
+    "edgecolor",
+    "edgecolors",
+    "norm",
+    "vmin",
+    "vmax",
+)
+
+
+def _extract_curly_vector_kwargs(
+    kwargs: dict[str, Any],
+    *,
+    array_curly_vector_kwarg_names: tuple[str, ...],
+    collect_named_kwargs_fn: Any,
+    func_name: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    allowed = set(array_curly_vector_kwarg_names) | set(_STYLE_ALIAS_NAMES)
+    unexpected = [name for name in kwargs if name not in allowed]
+    if unexpected:
+        raise TypeError(f"{func_name}() got an unexpected keyword argument {unexpected[0]!r}")
+    style_aliases = {name: kwargs.get(name) for name in _STYLE_ALIAS_NAMES}
+    present_names = tuple(name for name in array_curly_vector_kwarg_names if name in kwargs)
+    forward_kwargs = collect_named_kwargs_fn(kwargs, present_names)
+    return style_aliases, forward_kwargs
+
+
 def _curly_vector_from_dataset_impl(
     ds,
     x: Hashable | None = None,
@@ -594,51 +644,11 @@ def _curly_vector_from_dataset_impl(
     u: Hashable | None = None,
     v: Hashable | None = None,
     ax=None,
-    density: Any = 1,
-    linewidth: Any = None,
-    linewidths: Any = None,
-    color: Any = None,
-    c: Any = None,
-    cmap: Any = None,
-    norm: Any = None,
-    vmin: float | None = None,
-    vmax: float | None = None,
-    alpha: float | None = None,
-    facecolor: Any = None,
-    facecolors: Any = None,
-    edgecolor: Any = None,
-    edgecolors: Any = None,
-    rasterized: bool | None = None,
-    arrowsize=1,
-    arrowstyle="->",
-    transform: Any = None,
-    zorder: float | None = None,
-    start_points: Any = None,
-    integration_direction="both",
-    grains=15,
-    broken_streamlines=True,
-    anchor: str | None = None,
-    pivot: str | None = None,
-    ref_magnitude: float | None = None,
-    ref_length: float | None = None,
-    ref_length_px: float | None = None,
-    min_frac_length=0.0,
-    min_distance: float | None = None,
-    avoid_overlap: bool = False,
-    min_path_distance: float | None = None,
-    allow_non_uniform_grid: bool = False,
-    ncl_preset: str | None = None,
-    min_magnitude: float | None = None,
-    max_magnitude: float | None = None,
-    cyclic: bool = False,
-    polar: bool = False,
-    zero_field_label: str | bool | None = None,
+    *,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
     isel: Any = None,
-    color_along_curve: bool = False,
-    *,
     resolve_curly_style_aliases_fn,
     extract_curly_vector_dataset_source_fn,
     prepare_dataset_style_field_fn,
@@ -647,25 +657,14 @@ def _curly_vector_from_dataset_impl(
     collect_named_kwargs_fn,
     array_curly_vector_kwarg_names,
     array_curly_vector_fn,
+    **kwargs: Any,
 ):
-    scope = locals()
-    style_aliases = {
-        name: scope[name]
-        for name in (
-            "color",
-            "c",
-            "linewidth",
-            "linewidths",
-            "facecolor",
-            "facecolors",
-            "edgecolor",
-            "edgecolors",
-            "norm",
-            "vmin",
-            "vmax",
-        )
-    }
-    forward_kwargs = collect_named_kwargs_fn(scope, array_curly_vector_kwarg_names)
+    style_aliases, forward_kwargs = _extract_curly_vector_kwargs(
+        kwargs,
+        array_curly_vector_kwarg_names=array_curly_vector_kwarg_names,
+        collect_named_kwargs_fn=collect_named_kwargs_fn,
+        func_name="_curly_vector_from_dataset_impl",
+    )
     return _dispatch_plot_from_dataset(
         ds,
         x,
@@ -695,75 +694,24 @@ def _curly_vector_from_arrays_impl(
     y: Any,
     u: Any,
     v: Any,
-    density: Any = 1,
-    linewidth: Any = None,
-    linewidths: Any = None,
-    color: Any = None,
-    c: Any = None,
-    cmap: Any = None,
-    norm: Any = None,
-    vmin: float | None = None,
-    vmax: float | None = None,
-    alpha: float | None = None,
-    facecolor: Any = None,
-    facecolors: Any = None,
-    edgecolor: Any = None,
-    edgecolors: Any = None,
-    rasterized: bool | None = None,
-    arrowsize=1,
-    arrowstyle="->",
-    transform: Any = None,
-    zorder: float | None = None,
-    start_points: Any = None,
-    integration_direction="both",
-    grains=15,
-    broken_streamlines=True,
-    anchor: str | None = None,
-    pivot: str | None = None,
-    ref_magnitude: float | None = None,
-    ref_length: float | None = None,
-    ref_length_px: float | None = None,
-    min_frac_length=0.0,
-    min_distance: float | None = None,
-    avoid_overlap: bool = False,
-    min_path_distance: float | None = None,
-    allow_non_uniform_grid: bool = False,
-    ncl_preset: str | None = None,
-    min_magnitude: float | None = None,
-    max_magnitude: float | None = None,
-    cyclic: bool = False,
-    polar: bool = False,
-    zero_field_label: str | bool | None = None,
+    *,
     regrid_shape: Any = None,
     curvilinear_regrid_shape: Any = None,
     target_extent: Any = None,
-    color_along_curve: bool = False,
-    *,
     resolve_curly_style_aliases_fn,
     asarray_fn,
     prepare_curly_vector_dataset_inputs_fn,
     collect_named_kwargs_fn,
     array_curly_vector_kwarg_names,
     array_curly_vector_fn,
+    **kwargs: Any,
 ):
-    scope = locals()
-    style_aliases = {
-        name: scope[name]
-        for name in (
-            "color",
-            "c",
-            "linewidth",
-            "linewidths",
-            "facecolor",
-            "facecolors",
-            "edgecolor",
-            "edgecolors",
-            "norm",
-            "vmin",
-            "vmax",
-        )
-    }
-    forward_kwargs = collect_named_kwargs_fn(scope, array_curly_vector_kwarg_names)
+    style_aliases, forward_kwargs = _extract_curly_vector_kwargs(
+        kwargs,
+        array_curly_vector_kwarg_names=array_curly_vector_kwarg_names,
+        collect_named_kwargs_fn=collect_named_kwargs_fn,
+        func_name="_curly_vector_from_arrays_impl",
+    )
     return _dispatch_plot_from_arrays(
         ax,
         x,

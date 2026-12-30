@@ -386,3 +386,48 @@ class TestArrowContourStyleShim:
             arrow_contour(ax, xx, yy, z, levels=[0.4], arrowstyle="bogus")  # type: ignore[arg-type]
 
         plt.close(fig)
+
+
+class TestUnexpectedKeywordRejection:
+    """Verify public and refactored private plotting wrappers reject unknown kwargs with TypeError."""
+
+    def test_unknown_kwargs_raise_type_error(self) -> None:
+        from skybornplot._core.streamline_engine import _streamline_ncl_impl
+        from skybornplot.vector import (
+            _curly_vector_from_arrays,
+            _curly_vector_from_dataset,
+            _curly_vector_ncl,
+        )
+
+        x, y, _, _, u, v, _ = _sample_grid()
+        fig, ax = plt.subplots(figsize=(3, 3), dpi=60)
+        try:
+            with pytest.raises(TypeError, match="unexpected keyword argument"):
+                curly_vector(ax, x, y, u, v, unknown_option=1)  # type: ignore[call-overload]
+            with pytest.raises(TypeError, match="unexpected keyword argument"):
+                streamline(ax, x, y, u, v, unknown_option=1)  # type: ignore[call-overload]
+            with pytest.raises(TypeError, match="unexpected keyword argument"):
+                _curly_vector_ncl(ax, x, y, u, v, unknown_option=1)
+            with pytest.raises(TypeError, match="unexpected keyword argument"):
+                _curly_vector_from_arrays(ax, x, y, u, v, unknown_option=1)
+            with pytest.raises(TypeError, match="unexpected keyword argument"):
+                _curly_vector_from_dataset(None, ax=ax, unknown_option=1)  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match="unexpected keyword argument"):
+                _streamline_ncl_impl(ax, x, y, u, v, unknown_option=1)
+        finally:
+            plt.close(fig)
+
+    def test_figure_pickling_with_dynamic_rebuild_partials(self) -> None:
+        import pickle
+
+        x, y, _, _, u, v, _ = _sample_grid()
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5, 2.5), dpi=60)
+        try:
+            curly_vector(ax1, x, y, u, v, density=0.8)
+            streamline(ax2, x, y, u, v, density=0.8)
+            payload = pickle.dumps(fig)
+            restored = pickle.loads(payload)
+            assert len(restored.axes) == 2
+            plt.close(restored)
+        finally:
+            plt.close(fig)
