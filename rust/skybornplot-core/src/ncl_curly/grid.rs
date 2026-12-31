@@ -358,7 +358,10 @@ fn sample_scalar_field(grid: &GridInfo, field_data: &[f64], x: f64, y: f64) -> O
 }
 
 /// Bilinearly sample one scalar value from a 2D regular grid `(ny, nx)`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public grid sampling API exposes flat field, coordinate, and periodicity parameters for FFI callers"
+)]
 pub fn sample_grid_field(
     field: &[f64],
     ny: usize,
@@ -386,7 +389,10 @@ pub fn sample_grid_field(
 /// Bilinearly sample a 2D scalar field `(ny, nx)` at a flat `(N, 2)` array of coordinates.
 ///
 /// Out-of-bounds or non-finite samples yield `f64::NAN`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public batch grid sampling API exposes flat field, coordinate, and point-array parameters for FFI callers"
+)]
 pub fn sample_grid_field_array(
     field: &[f64],
     ny: usize,
@@ -487,7 +493,10 @@ pub(crate) fn edge_dot_nonpositive(dx: f64, dy: f64, adx: f64, ady: f64) -> bool
 }
 
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "seam-edge statistics helper takes unpacked neighbor coordinates and running accumulators in a grid scan"
+)]
 fn update_adj_edge_stats(
     display_grid: &[f64],
     i0_node: usize,
@@ -517,7 +526,10 @@ fn update_adj_edge_stats(
 }
 
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "seam-edge classification takes unpacked edge lengths, neighbor stats, and threshold parameters"
+)]
 pub(crate) fn finalize_seam_edge(
     dx: f64,
     dy: f64,
@@ -550,7 +562,10 @@ pub(crate) fn finalize_seam_edge(
 }
 
 #[cold]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "horizontal seam-edge detector takes unpacked grid slices, cell indices, and viewport thresholds"
+)]
 fn is_horizontal_seam_edge(
     display_grid: &[f64],
     nx: usize,
@@ -615,7 +630,10 @@ fn is_horizontal_seam_edge(
 }
 
 #[cold]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "vertical seam-edge detector takes unpacked grid slices, cell indices, and viewport thresholds"
+)]
 fn is_vertical_seam_edge(
     display_grid: &[f64],
     ny: usize,
@@ -1134,7 +1152,10 @@ fn sample_display_point(
 }
 
 /// Bilinearly sample display-grid positions and optional local Jacobians for a batch of data-space points.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public display-grid sampling API exposes flat grid, coordinate, and periodicity parameters for FFI callers"
+)]
 pub fn sample_display_grid(
     display_grid: &[f64],
     ny: usize,

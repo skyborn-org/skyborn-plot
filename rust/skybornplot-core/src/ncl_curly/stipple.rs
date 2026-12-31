@@ -1101,7 +1101,10 @@ fn emit_poisson_pattern(
 /// Generate global isotropic stipple dots clipped against display-space cell quads.
 ///
 /// `corners` and `display_corners` have flat shape `(N, 4, 2)`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public stipple candidate API exposes flat corner, viewport, and pattern parameters for FFI callers"
+)]
 pub fn generate_pattern_candidates(
     corners: &[f64],
     display_corners: &[f64],

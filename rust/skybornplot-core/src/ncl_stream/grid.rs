@@ -476,7 +476,10 @@ impl<'a> RectilinearDisplayGrid<'a> {
 
     /// Run damped 2D Newton stepping starting from `(start_cx, start_cy)` to invert
     /// `(target_dx, target_dy)` into computational coordinates.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Newton inversion helper takes unpacked display coordinates, initial guess, and convergence tolerances"
+    )]
     fn newton_from_seed(
         &self,
         target_dx: f64,
@@ -564,7 +567,10 @@ impl<'a> RectilinearDisplayGrid<'a> {
 
     /// Invert `(target_dx, target_dy)` via local damped 2D Newton across adjacent cells,
     /// without global cross-map jumping (safe during streamline integration near seams).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "local coordinate inversion takes unpacked display coordinates, hint cell, and tolerance parameters"
+    )]
     pub(crate) fn display_to_compc_local(
         &self,
         target_dx: f64,
@@ -673,7 +679,10 @@ impl<'a> RectilinearDisplayGrid<'a> {
 
     /// Invert display coordinates `(dx, dy)` to computational `(cx, cy)` using local damped
     /// 2D Newton stepping across adjacent cells with a coarse valid-cell AABB fallback.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public display-to-grid inversion API exposes flat display coordinates, hints, and tolerance parameters"
+    )]
     pub fn display_to_compc(
         &self,
         dx: f64,
@@ -777,7 +786,10 @@ impl<'a> RectilinearDisplayGrid<'a> {
 
     /// Binary-search boundary clipping in up to `max_bisect_iters` (`<= 24`) steps between
     /// known-valid `(start_dx, start_dy, start_cx, start_cy)` and candidate `(end_dx, end_dy)`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "boundary bisection helper takes unpacked grid endpoints, predicate, and iteration tolerances"
+    )]
     pub(crate) fn bisect_boundary<F>(
         &self,
         start_dx: f64,
@@ -928,7 +940,10 @@ fn edge_within_viewport_frac(
 }
 
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "normalized seam-edge accumulator takes unpacked neighbor coordinates and running edge statistics"
+)]
 fn update_adj_normalized_edge_stats(
     display_grid: &[f64],
     i0_node: usize,
@@ -959,7 +974,10 @@ fn update_adj_normalized_edge_stats(
 }
 
 #[cold]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "horizontal rectilinear seam-edge detector takes unpacked grid slices, cell indices, and viewport limits"
+)]
 fn is_horizontal_rectilinear_seam_edge(
     display_grid: &[f64],
     nx: usize,
@@ -1043,7 +1061,10 @@ fn is_horizontal_rectilinear_seam_edge(
 }
 
 #[cold]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "vertical rectilinear seam-edge detector takes unpacked grid slices, cell indices, and viewport limits"
+)]
 fn is_vertical_rectilinear_seam_edge(
     display_grid: &[f64],
     nx: usize,
@@ -1112,7 +1133,10 @@ fn is_vertical_rectilinear_seam_edge(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "rectilinear edge chunk worker takes unpacked grid slices, row range, and seam thresholds"
+)]
 fn collect_rectilinear_edge_chunk(
     display_grid: &[f64],
     ny: usize,

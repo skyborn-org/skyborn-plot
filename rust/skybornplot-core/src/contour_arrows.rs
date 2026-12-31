@@ -292,7 +292,10 @@ impl PathProfile {
 
     /// Score local straightness at monotonically non-decreasing `distance` using 4 linear cursors.
     #[inline]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "contour straightness scoring takes unpacked geometry cursors and scratch buffers in a hot loop"
+    )]
     pub(crate) fn local_straightness_score_cursors(
         &self,
         vertices: &[f64],
@@ -559,7 +562,10 @@ pub fn select_arrow_end_distances(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "arrow placement takes unpacked path geometry, spacing constraints, and reusable output buffers"
+)]
 fn select_arrow_end_distances_into(
     vertices: &[f64],
     nverts: usize,
@@ -804,7 +810,10 @@ struct ContourArrowScratch {
     selected: Vec<f64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "segment arrow emission takes unpacked segment geometry, style parameters, and output buffers"
+)]
 fn emit_segment_arrows_into(
     vertices: &[f64],
     nverts: usize,
@@ -929,7 +938,10 @@ fn emit_segment_arrows_into(
     written
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single-path arrow builder takes unpacked polyline geometry, style parameters, and spacing limits"
+)]
 pub(crate) fn build_single_path_arrows(
     vertices: &[f64],
     nverts: usize,
@@ -1093,7 +1105,10 @@ fn resolve_segment_arrow_length(
 /// Uses chunk-reused scratch buffers (`PathProfile`, straightness candidate buffer, selected
 /// distances) and Rayon parallelism to eliminate per-segment FFI overhead while returning flat
 /// packed `(heads, head_offsets, meta, meta_offsets)` ready for a single inverse transform.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public batch contour arrow API exposes flat geometry and style parameters for FFI callers"
+)]
 pub fn build_contour_arrows_batch(
     vertices: &[f64],
     seg_offsets: &[usize],
@@ -1605,7 +1620,10 @@ fn stitch_group_cyclic_subpaths(items: &mut Vec<StitchedSubpathItem>, tol_px: f6
 /// Split non-finite display polygons, stitch per-segment contiguous sub-paths, reunite
 /// unique cyclic-seam pairs per group, enforce closed display orientation, and filter
 /// degenerate stubs below `min_length_px`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public contour subpath stitching API exposes flat buffer and tolerance parameters for FFI callers"
+)]
 pub fn stitch_display_contour_subpaths(
     vertices: &[f64],
     poly_offsets: &[usize],

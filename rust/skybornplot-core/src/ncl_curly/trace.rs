@@ -278,7 +278,10 @@ struct ProposedStep {
 }
 
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "trace step proposal takes unpacked grid fields, current state, and step-control parameters"
+)]
 fn propose_trace_step(
     grid: &GridInfo,
     current_data_x: f64,
@@ -360,7 +363,10 @@ fn propose_trace_step(
 /// Trace a single direction into caller-supplied reusable `curve` / `display_curve` buffers.
 ///
 /// Returns `(has_valid_curve, truncated)`. When `has_valid_curve` is `false`, buffers are cleared.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "directional curve tracer takes unpacked grid fields, start state, config, and reusable scratch buffers"
+)]
 fn trace_ncl_direction_into(
     grid: &GridInfo,
     u_data: &[f64],
@@ -679,7 +685,10 @@ fn validate_trace_grid_inputs(
 }
 
 /// Trace a single forward or backward curly-vector branch with explicit tracing controls.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public directional trace API exposes flat grid, seed, and trace parameters alongside config"
+)]
 pub fn trace_ncl_direction_with_config(
     u: &[f64],
     v: &[f64],
@@ -765,7 +774,10 @@ pub fn trace_ncl_direction_with_config(
 }
 
 /// Trace a single forward or backward curly-vector branch on regular gridded fields.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public directional trace API exposes flat grid, seed, and integration parameters for FFI callers"
+)]
 pub fn trace_ncl_direction(
     u: &[f64],
     v: &[f64],
@@ -1014,7 +1026,10 @@ fn push_sample_pair(curve: &mut Vec<f64>, disp: &mut Vec<f64>, x: f64, y: f64, d
 
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "local tangent fallback helper takes unpacked grid fields, center coordinates, and glyph sizing parameters"
+)]
 fn build_local_tangent_fallback(
     grid: &GridInfo,
     u_data: &[f64],
@@ -1155,7 +1170,10 @@ fn build_local_tangent_fallback(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single-glyph tracer takes unpacked grid fields, glyph targets, config, and reusable scratch buffers"
+)]
 fn trace_single_glyph_scratch(
     grid: &GridInfo,
     u_data: &[f64],
@@ -1420,7 +1438,10 @@ impl OffsetSink<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "parallel glyph chunk worker takes unpacked grid slices, batch slices, config, and output buffers"
+)]
 fn trace_glyph_range(
     range: std::ops::Range<usize>,
     grid: &GridInfo,
@@ -1491,7 +1512,10 @@ struct ChunkBatchOutput {
 
 /// Trace, stitch, validate, and retry a batch of curly-vector glyphs in parallel via Rayon
 /// with explicit tracing and curve-validation controls.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public batch glyph trace API exposes flat grid, center, and sizing parameters alongside config"
+)]
 pub fn trace_ncl_glyphs_batch_with_config(
     u: &[f64],
     v: &[f64],
@@ -1678,7 +1702,10 @@ pub fn trace_ncl_glyphs_batch_with_config(
 ///
 /// Mirrors the Python `_build_ncl_curve` + `_trace_ncl_curve_with_display` + `validate_display_curve`
 /// loop across `M` seed centers while preserving deterministic ascending center order.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public batch glyph trace API exposes flat grid, center, and integration parameters for FFI callers"
+)]
 pub fn trace_ncl_glyphs_batch(
     u: &[f64],
     v: &[f64],

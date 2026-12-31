@@ -283,7 +283,11 @@ fn build_line_arrow_segments<'py>(
     tol_px=1e-2,
     min_length_px=0.5
 ))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "PyO3 binding mirrors flat Python keyword arguments and returns a tuple of NumPy arrays"
+)]
 fn stitch_display_contour_subpaths<'py>(
     py: Python<'py>,
     vertices: &Bound<'py, PyAny>,
@@ -389,7 +393,11 @@ fn stitch_display_contour_subpaths<'py>(
     arrow_angle=22.5,
     min_spacing_override=None
 ))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "PyO3 binding mirrors flat Python keyword arguments and returns a tuple of NumPy arrays"
+)]
 fn build_contour_arrows_batch<'py>(
     py: Python<'py>,
     vertices: &Bound<'py, PyAny>,
@@ -483,7 +491,6 @@ fn build_contour_arrows_batch<'py>(
     closed_flags,
     n_candidates=200
 ))]
-#[allow(clippy::too_many_arguments)]
 fn select_contour_label_anchors_batch<'py>(
     py: Python<'py>,
     vertices: &Bound<'py, PyAny>,

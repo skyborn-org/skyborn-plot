@@ -33,7 +33,10 @@ fn parse_sampling_mode(sampling: &str) -> PyResult<SamplingMode> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "config builder unpacks optional Python keyword arguments for rasterization"
+)]
 fn build_raster_config(
     sampling: &str,
     cyclic_x: bool,
@@ -118,7 +121,10 @@ pub(crate) fn parse_extent_and_proj<'py>(
     Ok((proj, extent_arr))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal rasterization dispatcher forwards unpacked Python grid, projection, and config arguments"
+)]
 fn dispatch_rasterize<'py, S: GeoGridSampler>(
     py: Python<'py>,
     sampler: &S,
@@ -200,7 +206,10 @@ fn dispatch_rasterize<'py, S: GeoGridSampler>(
     uniform_grid_tol=None,
     parallel_min_pixels=None
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for rectilinear rasterization"
+)]
 fn rasterize_rectilinear<'py>(
     py: Python<'py>,
     lon: &Bound<'py, PyAny>,
@@ -297,7 +306,10 @@ fn rasterize_rectilinear<'py>(
     uniform_grid_tol=None,
     parallel_min_pixels=None
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for reduced Gaussian grid rasterization"
+)]
 fn rasterize_reduced_gg<'py>(
     py: Python<'py>,
     values: &Bound<'py, PyAny>,
@@ -394,7 +406,10 @@ fn rasterize_reduced_gg<'py>(
     uniform_grid_tol=None,
     parallel_min_pixels=None
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for HEALPix rasterization"
+)]
 fn rasterize_healpix<'py>(
     py: Python<'py>,
     values: &Bound<'py, PyAny>,

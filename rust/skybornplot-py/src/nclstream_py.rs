@@ -118,7 +118,10 @@ fn extract_rectilinear_display_inputs<'py>(
     newton_max_cell_step=None,
     swept_notch_ratio=None
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for streamline tracing"
+)]
 fn trace_ncl_streamlines<'py>(
     py: Python<'py>,
     u: &Bound<'py, PyAny>,
@@ -332,7 +335,6 @@ fn trace_ncl_streamlines<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (field, x_coords, y_coords, points, cyclic_x=false, period_x=360.0))]
-#[allow(clippy::too_many_arguments)]
 fn sample_rectilinear_field_array<'py>(
     py: Python<'py>,
     field: &Bound<'py, PyAny>,
@@ -446,7 +448,10 @@ fn build_streamline_arrow_geometry<'py>(
     seam_ratio_limit=12.0,
     seam_viewport_frac=0.15
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python arguments for rectilinear display-cell validation"
+)]
 fn compute_rectilinear_display_cell_valid<'py>(
     py: Python<'py>,
     x_coords: &Bound<'py, PyAny>,

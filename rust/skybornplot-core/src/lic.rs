@@ -500,7 +500,10 @@ where
 }
 
 /// Compute screen-space LIC and scalar arrays on a rectilinear or log/inverted axis grid.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public rectilinear LIC API exposes flat grid, vector, and kernel parameters for FFI callers"
+)]
 pub fn compute_lic_rectilinear(
     x_coords: &[f64],
     y_coords: &[f64],
@@ -641,7 +644,10 @@ fn local_axis_jacobian(
 
 /// Compute screen-space LIC and scalar arrays on projected `GeoAxes` coordinates
 /// using either a built-in inverse projection or precomputed `(lon_grid, lat_grid)`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public projected LIC API exposes flat grid, projection, and kernel parameters for FFI callers"
+)]
 pub fn compute_lic_projected(
     lon_coords: &[f64],
     lat_coords: &[f64],
@@ -871,7 +877,6 @@ fn apply_blend_channel(base_u8: u8, tex: f64, cfg: &LicConfig) -> u8 {
 }
 
 /// Composite LIC texture and optional scalar color-mapping into packed RGBA bytes `[H * W * 4]`.
-#[allow(clippy::too_many_arguments)]
 pub fn blend_lic_rgba(
     lic: &[f64],
     scalar: Option<&[f64]>,
