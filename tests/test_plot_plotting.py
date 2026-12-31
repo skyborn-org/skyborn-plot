@@ -301,6 +301,86 @@ class TestAddEqualAxes:
         plt.close(fig1)
         plt.close(fig2)
 
+    @pytest.mark.parametrize(
+        "bad_pad", [-0.01, float("nan"), float("inf"), float("-inf"), True, np.bool_(False)]
+    )
+    def test_add_equal_axes_rejects_invalid_pad(self, bad_pad):
+        fig, ax = plt.subplots()
+        with pytest.raises(ValueError, match="pad"):
+            add_equal_axes(ax, loc="right", pad=bad_pad, width=0.05)
+        plt.close(fig)
+
+    @pytest.mark.parametrize(
+        "bad_width", [0.0, -0.05, float("nan"), float("inf"), float("-inf"), True, np.bool_(True)]
+    )
+    def test_add_equal_axes_rejects_invalid_width(self, bad_width):
+        fig, ax = plt.subplots()
+        with pytest.raises(ValueError, match="width"):
+            add_equal_axes(ax, loc="right", pad=0.02, width=bad_width)
+        plt.close(fig)
+
+    def test_add_equal_axes_rejects_detached_axes(self):
+        fig, ax = plt.subplots()
+        ax.remove()
+        with pytest.raises(ValueError, match="figure"):
+            add_equal_axes(ax, loc="right", pad=0.02, width=0.05)
+        plt.close(fig)
+
+    def test_add_equal_axes_tracks_equal_aspect_after_draw_and_resize(self):
+        fig, ax = plt.subplots(figsize=(8, 4))
+        ax.imshow(np.arange(16).reshape(4, 4), aspect="equal")
+        cax_right = add_equal_axes(ax, loc="right", pad=0.02, width=0.03)
+        cax_bottom = add_equal_axes(ax, loc="bottom", pad=0.03, width=0.04)
+
+        for size in ((8, 4), (10, 4), (4, 10)):
+            fig.set_size_inches(*size)
+            fig.canvas.draw()
+            parent = ax.get_position(original=False)
+            right = cax_right.get_position(original=False)
+            bottom = cax_bottom.get_position(original=False)
+
+            assert right.x0 == pytest.approx(parent.x1 + 0.02, abs=1e-6)
+            assert right.width == pytest.approx(0.03, abs=1e-6)
+            assert right.y0 == pytest.approx(parent.y0, abs=1e-6)
+            assert right.y1 == pytest.approx(parent.y1, abs=1e-6)
+
+            assert bottom.x0 == pytest.approx(parent.x0, abs=1e-6)
+            assert bottom.x1 == pytest.approx(parent.x1, abs=1e-6)
+            assert bottom.y1 == pytest.approx(parent.y0 - 0.03, abs=1e-6)
+            assert bottom.height == pytest.approx(0.04, abs=1e-6)
+
+        plt.close(fig)
+
+    def test_add_equal_axes_tracks_cartopy_geoaxes_and_allows_override(self):
+        ccrs = pytest.importorskip("cartopy.crs")
+        fig, ax = plt.subplots(figsize=(8, 4), subplot_kw={"projection": ccrs.PlateCarree()})
+        ax.set_extent([70, 140, 15, 55], crs=ccrs.PlateCarree())
+        im = ax.imshow(np.arange(9).reshape(3, 3), extent=[70, 140, 15, 55], transform=ccrs.PlateCarree())
+        cax = add_equal_axes(ax, loc="right", pad=0.02, width=0.03)
+        fig.colorbar(im, cax=cax)
+
+        for size, extent in (
+            ((8, 4), [70, 140, 15, 55]),
+            ((4, 8), [70, 140, 15, 55]),
+            ((9, 4), [80, 120, 10, 50]),
+        ):
+            ax.set_extent(extent, crs=ccrs.PlateCarree())
+            fig.set_size_inches(*size)
+            fig.canvas.draw()
+            parent = ax.get_position(original=False)
+            pos = cax.get_position(original=False)
+            assert pos.x0 == pytest.approx(parent.x1 + 0.02, abs=1e-6)
+            assert pos.width == pytest.approx(0.03, abs=1e-6)
+            assert pos.y0 == pytest.approx(parent.y0, abs=1e-6)
+            assert pos.y1 == pytest.approx(parent.y1, abs=1e-6)
+
+        # Explicit user set_position override must stick across subsequent draws.
+        cax.set_position([0.9, 0.2, 0.04, 0.5])
+        fig.canvas.draw()
+        overridden = cax.get_position(original=False)
+        assert overridden.bounds == pytest.approx((0.9, 0.2, 0.04, 0.5), abs=1e-6)
+        plt.close(fig)
+
 
 class TestAddCenteredAxes:
     """Test shared axes centered across two panels."""
@@ -359,12 +439,19 @@ class TestAddCenteredAxes:
             add_centered_axes(ax, other_ax)
         with pytest.raises(ValueError, match="loc"):
             add_centered_axes(ax, ax, loc="middle")
-        with pytest.raises(ValueError, match="pad"):
-            add_centered_axes(ax, ax, pad=-0.1)
-        with pytest.raises(ValueError, match="width"):
-            add_centered_axes(ax, ax, width=0)
-        with pytest.raises(ValueError, match="length"):
-            add_centered_axes(ax, ax, length=0)
+        for bad_pad in (-0.1, float("nan"), float("inf"), float("-inf"), True, np.bool_(False)):
+            with pytest.raises(ValueError, match="pad"):
+                add_centered_axes(ax, ax, pad=bad_pad)
+        for bad_width in (0, -0.02, float("nan"), float("inf"), float("-inf"), True, np.bool_(True)):
+            with pytest.raises(ValueError, match="width"):
+                add_centered_axes(ax, ax, width=bad_width)
+        for bad_length in (0, -0.5, float("nan"), float("inf"), float("-inf"), True, np.bool_(True)):
+            with pytest.raises(ValueError, match="length"):
+                add_centered_axes(ax, ax, length=bad_length)
+
+        ax.remove()
+        with pytest.raises(ValueError, match="figure"):
+            add_centered_axes(ax, ax)
 
         plt.close(fig)
         plt.close(other_fig)
@@ -379,6 +466,42 @@ class TestAddCenteredAxes:
         colorbar = fig.colorbar(image, cax=cax, orientation="horizontal")
 
         assert colorbar.ax is cax
+        plt.close(fig)
+
+    def test_add_centered_axes_tracks_equal_aspect_and_geoaxes_across_resize(self):
+        ccrs = pytest.importorskip("cartopy.crs")
+        fig, axes = plt.subplots(1, 2, figsize=(10, 4), subplot_kw={"projection": ccrs.PlateCarree()})
+        for ax in axes:
+            ax.set_extent([70, 140, 15, 55], crs=ccrs.PlateCarree())
+        cax_full = add_centered_axes(axes[0], axes[1], loc="bottom", pad=0.04, width=0.03)
+        cax_fixed = add_centered_axes(axes[0], axes[1], loc="top", pad=0.04, width=0.03, length=0.4)
+
+        for size in ((10, 4), (6, 6), (12, 3)):
+            fig.set_size_inches(*size)
+            fig.canvas.draw()
+            p0 = axes[0].get_position(original=False)
+            p1 = axes[1].get_position(original=False)
+            union_x0 = min(p0.x0, p1.x0)
+            union_x1 = max(p0.x1, p1.x1)
+            union_y0 = min(p0.y0, p1.y0)
+            union_y1 = max(p0.y1, p1.y1)
+            center_x = 0.5 * (union_x0 + union_x1)
+
+            full_pos = cax_full.get_position(original=False)
+            assert full_pos.x0 == pytest.approx(union_x0, abs=1e-6)
+            assert full_pos.x1 == pytest.approx(union_x1, abs=1e-6)
+            assert full_pos.y1 == pytest.approx(union_y0 - 0.04, abs=1e-6)
+            assert full_pos.height == pytest.approx(0.03, abs=1e-6)
+
+            fixed_pos = cax_fixed.get_position(original=False)
+            assert fixed_pos.x0 == pytest.approx(center_x - 0.2, abs=1e-6)
+            assert fixed_pos.x1 == pytest.approx(center_x + 0.2, abs=1e-6)
+            assert fixed_pos.y0 == pytest.approx(union_y1 + 0.04, abs=1e-6)
+            assert fixed_pos.height == pytest.approx(0.03, abs=1e-6)
+
+        cax_full.set_position([0.2, 0.05, 0.6, 0.03])
+        fig.canvas.draw()
+        assert cax_full.get_position(original=False).bounds == pytest.approx((0.2, 0.05, 0.6, 0.03), abs=1e-6)
         plt.close(fig)
 
 

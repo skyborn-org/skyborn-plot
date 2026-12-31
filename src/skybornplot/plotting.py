@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 import warnings
@@ -17,6 +17,7 @@ from matplotlib.patches import PathPatch
 from matplotlib.path import Path
 
 from ._shared.axes import _looks_like_axes
+from ._shared.style import _finite_float
 from ._split_axes import SplitVerticalAxes, split_vertical_axes
 
 __all__ = [
@@ -77,6 +78,94 @@ class GradientFillBetween:
         return render_html_card(title, badges=badges, fields=fields)
 
 
+def _resolve_axes_position(item: Axes, renderer: Any = None) -> mtransforms.Bbox:
+    """Resolve *item*'s rendered position after locator and aspect adjustments."""
+    locator = item.get_axes_locator()
+    pos = locator(item, renderer) if (locator is not None and renderer is not None) else None
+    apply_aspect = getattr(item, "apply_aspect", None)
+    if callable(apply_aspect):
+        apply_aspect(pos)
+    elif pos is not None:
+        return pos.frozen()
+    return item.get_position(original=False).frozen()
+
+
+def _resolve_axes_union_bbox(axes: Sequence[Axes], renderer: Any = None) -> mtransforms.Bbox:
+    """Return the union of rendered bounding boxes for *axes*."""
+    return mtransforms.Bbox.union([_resolve_axes_position(item, renderer) for item in axes])
+
+
+def _compute_companion_bbox(
+    bbox: mtransforms.Bbox,
+    *,
+    loc: str,
+    pad: float,
+    width: float,
+    length: float | None = None,
+) -> mtransforms.Bbox:
+    """Compute a companion Axes bounding box next to *bbox*."""
+    if loc in {"bottom", "top"}:
+        if length is None:
+            x0_new, x1_new = bbox.x0, bbox.x1
+        else:
+            center = (bbox.x0 + bbox.x1) / 2.0
+            x0_new = center - length / 2.0
+            x1_new = center + length / 2.0
+        y0_new = bbox.y0 - pad - width if loc == "bottom" else bbox.y1 + pad
+        y1_new = y0_new + width
+    else:
+        if length is None:
+            y0_new, y1_new = bbox.y0, bbox.y1
+        else:
+            center = (bbox.y0 + bbox.y1) / 2.0
+            y0_new = center - length / 2.0
+            y1_new = center + length / 2.0
+        x0_new = bbox.x0 - pad - width if loc == "left" else bbox.x1 + pad
+        x1_new = x0_new + width
+    return mtransforms.Bbox.from_extents(x0_new, y0_new, x1_new, y1_new)
+
+
+class _CompanionAxesLocator:
+    """Draw-time axes locator that tracks parent axes across aspect and resize changes."""
+
+    def __init__(
+        self,
+        parent_axes: Sequence[Axes],
+        *,
+        loc: str,
+        pad: float,
+        width: float,
+        length: float | None,
+        initial_bounds: tuple[float, float, float, float],
+    ) -> None:
+        self._parent_axes = tuple(parent_axes)
+        self._loc = loc
+        self._pad = pad
+        self._width = width
+        self._length = length
+        self._initial_bounds = tuple(float(v) for v in initial_bounds)
+        self._resolving = False
+
+    def __call__(self, axes: Any, renderer: Any) -> mtransforms.Bbox:
+        original = axes.get_position(original=True)
+        if not np.allclose(original.bounds, self._initial_bounds, rtol=0.0, atol=1e-12):
+            return original.frozen()
+        if self._resolving:
+            return axes.get_position(original=False).frozen()
+        self._resolving = True
+        try:
+            bbox = _resolve_axes_union_bbox(self._parent_axes, renderer)
+            return _compute_companion_bbox(
+                bbox,
+                loc=self._loc,
+                pad=self._pad,
+                width=self._width,
+                length=self._length,
+            )
+        finally:
+            self._resolving = False
+
+
 def add_equal_axes(ax, loc, pad, width):
     """
     Add a new Axes with equal height or width next to the original Axes and return that object.
@@ -115,37 +204,29 @@ def add_equal_axes(ax, loc, pad, width):
         raise ValueError("All axes must belong to a figure")
     if any(item.get_figure() is not fig for item in axes[1:]):
         raise ValueError("All axes must belong to the same figure")
-
-    bbox = mtransforms.Bbox.union([item.get_position() for item in axes])
-
-    # Determine the size and position of the new Axes.
-    if loc == "left":
-        x0_new = bbox.x0 - pad - width
-        x1_new = x0_new + width
-        y0_new = bbox.y0
-        y1_new = bbox.y1
-    elif loc == "right":
-        x0_new = bbox.x1 + pad
-        x1_new = x0_new + width
-        y0_new = bbox.y0
-        y1_new = bbox.y1
-    elif loc == "bottom":
-        x0_new = bbox.x0
-        x1_new = bbox.x1
-        y0_new = bbox.y0 - pad - width
-        y1_new = y0_new + width
-    elif loc == "top":
-        x0_new = bbox.x0
-        x1_new = bbox.x1
-        y0_new = bbox.y1 + pad
-        y1_new = y0_new + width
-    else:
+    if loc not in {"left", "right", "bottom", "top"}:
         raise ValueError(f"Invalid location '{loc}'. Must be one of: 'left', 'right', 'bottom', 'top'")
 
-    # Create new Axes.
-    bbox_new = mtransforms.Bbox.from_extents(x0_new, y0_new, x1_new, y1_new)
-    ax_new = fig.add_axes(bbox_new.bounds)
+    pad_val = _finite_float(pad, "pad")
+    width_val = _finite_float(width, "width")
+    if pad_val < 0.0:
+        raise ValueError("pad must be non-negative")
+    if width_val <= 0.0:
+        raise ValueError("width must be positive")
 
+    bbox = _resolve_axes_union_bbox(axes)
+    bbox_new = _compute_companion_bbox(bbox, loc=loc, pad=pad_val, width=width_val)
+    ax_new = fig.add_axes(bbox_new.bounds)
+    ax_new.set_axes_locator(
+        _CompanionAxesLocator(
+            axes,
+            loc=loc,
+            pad=pad_val,
+            width=width_val,
+            length=None,
+            initial_bounds=ax_new.get_position(original=True).bounds,
+        )
+    )
     return ax_new
 
 
@@ -195,53 +276,41 @@ def add_centered_axes(
     """
     if not isinstance(ax1, Axes) or not isinstance(ax2, Axes):
         raise TypeError("ax1 and ax2 must be matplotlib.axes.Axes instances")
-    if ax1.get_figure() is not ax2.get_figure():
+    fig = ax1.get_figure()
+    if fig is None or ax2.get_figure() is None:
+        raise ValueError("ax1 and ax2 must be attached to a figure")
+    if fig is not ax2.get_figure():
         raise ValueError("ax1 and ax2 must belong to the same figure")
     if loc not in {"left", "right", "bottom", "top"}:
         raise ValueError("loc must be one of: 'left', 'right', 'bottom', or 'top'")
 
-    pad = float(pad)
-    width = float(width)
-    if pad < 0.0:
+    pad_val = _finite_float(pad, "pad")
+    width_val = _finite_float(width, "width")
+    if pad_val < 0.0:
         raise ValueError("pad must be non-negative")
-    if width <= 0.0:
+    if width_val <= 0.0:
         raise ValueError("width must be positive")
+    length_val: float | None = None
     if length is not None:
-        length = float(length)
-        if length <= 0.0:
+        length_val = _finite_float(length, "length")
+        if length_val <= 0.0:
             raise ValueError("length must be positive")
 
-    bbox = mtransforms.Bbox.union([ax1.get_position(), ax2.get_position()])
-    fig = ax1.get_figure()
-    if fig is None:
-        raise ValueError("ax1 and ax2 must be attached to a figure")
-
-    if loc in {"bottom", "top"}:
-        center = (bbox.x0 + bbox.x1) / 2.0
-        span = bbox.width if length is None else length
-        x0_new = center - span / 2.0
-        x1_new = center + span / 2.0
-        if loc == "bottom":
-            y0_new = bbox.y0 - pad - width
-        else:
-            y0_new = bbox.y1 + pad
-    else:
-        center = (bbox.y0 + bbox.y1) / 2.0
-        span = bbox.height if length is None else length
-        y0_new = center - span / 2.0
-        y1_new = center + span / 2.0
-        if loc == "left":
-            x0_new = bbox.x0 - pad - width
-        else:
-            x0_new = bbox.x1 + pad
-
-    if loc in {"bottom", "top"}:
-        y1_new = y0_new + width
-    else:
-        x1_new = x0_new + width
-
-    bbox_new = mtransforms.Bbox.from_extents(x0_new, y0_new, x1_new, y1_new)
-    return fig.add_axes(bbox_new.bounds)
+    parent_axes = (ax1, ax2)
+    bbox = _resolve_axes_union_bbox(parent_axes)
+    bbox_new = _compute_companion_bbox(bbox, loc=loc, pad=pad_val, width=width_val, length=length_val)
+    ax_new = fig.add_axes(bbox_new.bounds)
+    ax_new.set_axes_locator(
+        _CompanionAxesLocator(
+            parent_axes,
+            loc=loc,
+            pad=pad_val,
+            width=width_val,
+            length=length_val,
+            initial_bounds=ax_new.get_position(original=True).bounds,
+        )
+    )
+    return ax_new
 
 
 def create_figure(
