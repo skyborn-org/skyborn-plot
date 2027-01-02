@@ -83,10 +83,14 @@ def repel_labels(
         Whether label boxes repel away from the anchor points ``(x, y)``.
     avoid_xy : (M, 2) array-like or (ox, oy), optional
         Additional point obstacles to avoid in display space.
-    objects : Artist, Bbox, or sequence thereof, optional
-        Matplotlib artists (``Line2D``, ``Patch``, ``Legend``, ``Text``,
-        ``PathCollection``, containers) or display-space ``Bbox`` instances
-        to repel labels away from.
+    objects : Artist, PlotSet, Bbox, or sequence thereof, optional
+        Skyborn plot sets (``CurlyVectorPlotSet``, ``StreamlinePlotSet``,
+        ``RepelLabelSet``, ``ProjectedRasterPlotSet``, ``LicPlotSet``,
+        ``GradientFillBetween``), Matplotlib artists (``Line2D``,
+        ``LineCollection``, ``PolyCollection``, ``PathCollection``,
+        ``ContourSet`` including ``arrow_contour`` and ``shadow_contourf``,
+        ``Patch``, ``Legend``, ``Text``, containers), or display-space
+        ``Bbox`` instances to repel labels away from.
     only_move : dict[str, str], optional
         Per-force directional constraints matching ``adjustText``: keys may be
         ``"text"``, ``"static"``, ``"explode"``, and ``"pull"``, and values may

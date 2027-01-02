@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 import types
 from typing import Any
 
@@ -210,6 +210,9 @@ def _install_contour_proxy_hooks(
         finally:
             syncing = was_syncing
 
+    def _iter_obstacle_artists(self: Any) -> Iterable[Any]:
+        return tuple(artist for artist in proxy_artists if artist is not None)
+
     contour_set.remove = types.MethodType(_remove, contour_set)
     contour_set.set_clip_path = types.MethodType(_set_clip_path, contour_set)
     contour_set.set_clip_on = types.MethodType(_set_clip_on, contour_set)
@@ -220,3 +223,4 @@ def _install_contour_proxy_hooks(
     contour_set.set_cmap = types.MethodType(_set_cmap, contour_set)
     contour_set.set_clim = types.MethodType(_set_clim, contour_set)
     contour_set.changed = types.MethodType(_changed, contour_set)
+    contour_set._iter_obstacle_artists = types.MethodType(_iter_obstacle_artists, contour_set)

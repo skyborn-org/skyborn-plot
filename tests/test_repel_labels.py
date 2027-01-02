@@ -1343,3 +1343,390 @@ def test_sparse_artists_preserve_exact_obstacle_box_extraction() -> None:
         assert np.allclose(sc_boxes, expected)
     finally:
         plt.close(fig)
+
+
+def test_repel_objects_accepts_all_plot_set_subclasses() -> None:
+    from skybornplot._core import repel_engine as _re
+    from skybornplot._core.result import (
+        CurlyVectorPlotSet,
+        LicPlotSet,
+        ProjectedRasterPlotSet,
+        RepelLabelSet,
+        StreamlinePlotSet,
+    )
+    from skybornplot.plotting import GradientFillBetween
+
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        x = np.linspace(0.0, 10.0, 12)
+        y = np.linspace(0.0, 8.0, 10)
+        X, Y = np.meshgrid(x, y)
+        u = np.ones_like(X) * 2.0
+        v = np.sin(X * 0.5)
+        field = np.sin(X * 0.4) * np.cos(Y * 0.4)
+
+        vectors = splt.curly_vector(ax, x, y, u, v, density=0.6)
+        streams = splt.streamline(ax, x, y, u, v, density=0.6)
+        existing_labels = splt.repel_labels(ax, [2.0, 2.2], [2.0, 2.1], ["E0", "E1"])
+        raster = splt.raster_pcolormesh(ax, x, y, field, resolution=(32, 24), dynamic=False)
+        lic = splt.lic_plot(ax, x, y, u, v, scalar=field, resolution=(32, 24), dynamic=False)
+        grad = splt.gradient_fill_between(ax, x, 1.0 + 0.3 * np.sin(x), 2.5 + 0.3 * np.cos(x))
+
+        assert isinstance(vectors, CurlyVectorPlotSet)
+        assert isinstance(streams, StreamlinePlotSet)
+        assert isinstance(existing_labels, RepelLabelSet)
+        assert isinstance(raster, ProjectedRasterPlotSet)
+        assert isinstance(lic, LicPlotSet)
+        assert isinstance(grad, GradientFillBetween)
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = fig.dpi / 72.0
+
+        for plot_set in (vectors, streams, existing_labels, raster, lic, grad):
+            coerced = _re._coerce_objects(plot_set)
+            assert coerced == (plot_set,)
+            boxes = _re._extract_object_obstacle_boxes(coerced, renderer, px_per_pt)
+            assert boxes.ndim == 2 and boxes.shape[1] == 4
+            assert boxes.shape[0] > 0
+
+            res = splt.repel_labels(
+                ax,
+                [5.0, 6.0],
+                [4.0, 4.5],
+                ["L0", "L1"],
+                objects=plot_set,
+                text_kwargs={"fontsize": 7.0},
+            )
+            assert isinstance(res, RepelLabelSet)
+            res.remove()
+
+        # Backward-compatible rejection of str and bytes inputs.
+        with pytest.raises(TypeError, match="Unsupported obstacle object"):
+            splt.repel_labels(ax, [1.0], [1.0], ["bad"], objects="not-an-artist")
+        with pytest.raises(TypeError, match="Unsupported obstacle object"):
+            splt.repel_labels(ax, [1.0], [1.0], ["bad"], objects=b"not-an-artist")
+    finally:
+        plt.close(fig)
+
+
+def test_repel_objects_line_collection_and_curly_vector_per_segment_gaps() -> None:
+    from matplotlib.collections import LineCollection
+
+    from skybornplot._core import repel_engine as _re
+
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(0.0, 10.0)
+        lc = LineCollection(
+            [[(0.5, 1.0), (9.5, 1.0)], [(0.5, 9.0), (9.5, 9.0)]],
+            linewidths=2.0,
+            color="navy",
+        )
+        ax.add_collection(lc)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = fig.dpi / 72.0
+
+        boxes = _re._extract_object_obstacle_boxes((lc,), renderer, px_per_pt)
+        assert boxes.shape[0] > 2
+        assert boxes.shape[0] <= _re._LINE_MAX_BOXES
+
+        # Center gap (5.0, 5.0) must not be covered by any extracted segment box.
+        center_px = ax.transData.transform(np.array([[5.0, 5.0]]))[0]
+        covers_center = (
+            (boxes[:, 0] <= center_px[0])
+            & (boxes[:, 2] >= center_px[0])
+            & (boxes[:, 1] <= center_px[1])
+            & (boxes[:, 3] >= center_px[1])
+        )
+        assert not np.any(covers_center)
+
+        res = splt.repel_labels(
+            ax,
+            [5.0],
+            [5.0],
+            ["GAP"],
+            objects=lc,
+            avoid_points=False,
+            text_kwargs={"fontsize": 8.0},
+        )
+        assert res.overlaps == 0
+        # Label stays inside the open vertical gap near its anchor.
+        assert abs(float(res.positions[0, 1]) - float(center_px[1])) < 40.0
+        res.remove()
+
+        # Dense LineCollection must stay capped at _LINE_MAX_BOXES.
+        dense_segs = [[(0.0, y_val), (10.0, y_val)] for y_val in np.linspace(0.1, 9.9, 600)]
+        dense_lc = LineCollection(dense_segs, linewidths=1.0)
+        ax.add_collection(dense_lc)
+        dense_boxes = _re._extract_object_obstacle_boxes((dense_lc,), renderer, px_per_pt)
+        assert 0 < dense_boxes.shape[0] <= _re._LINE_MAX_BOXES
+        dense_lc.remove()
+    finally:
+        plt.close(fig)
+
+    # CurlyVectorPlotSet refreshes dynamic geometry without recursive figure draws and leaves gaps open.
+    fig2, ax2 = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        x = np.linspace(0.0, 10.0, 12)
+        y = np.linspace(0.0, 10.0, 12)
+        X, Y = np.meshgrid(x, y)
+        u = np.ones_like(X) * 3.0
+        v = np.zeros_like(Y)
+        # Leave a clear horizontal corridor in the middle where magnitude is zero.
+        mask = (Y > 3.5) & (Y < 6.5)
+        u = np.where(mask, np.nan, u)
+        v = np.where(mask, np.nan, v)
+        vectors = splt.curly_vector(ax2, x, y, u, v, density=0.8)
+        fig2.canvas.draw()
+
+        # Change limits so dynamic geometry needs refresh, and spy on canvas.draw to forbid recursion.
+        ax2.set_xlim(0.5, 9.5)
+        draw_calls = 0
+        orig_draw = fig2.canvas.draw
+
+        def _spy_draw(*args, **kwargs):
+            nonlocal draw_calls
+            draw_calls += 1
+            return orig_draw(*args, **kwargs)
+
+        fig2.canvas.draw = _spy_draw  # type: ignore[method-assign]
+        renderer2 = fig2.canvas.get_renderer()
+        vec_boxes = _re._extract_object_obstacle_boxes((vectors,), renderer2, fig2.dpi / 72.0)
+        assert draw_calls == 0
+        assert vec_boxes.shape[0] > 4
+
+        center2_px = ax2.transData.transform(np.array([[5.0, 5.0]]))[0]
+        covers_corridor = (
+            (vec_boxes[:, 0] <= center2_px[0])
+            & (vec_boxes[:, 2] >= center2_px[0])
+            & (vec_boxes[:, 1] <= center2_px[1])
+            & (vec_boxes[:, 3] >= center2_px[1])
+        )
+        assert not np.any(covers_corridor)
+
+        res2 = splt.repel_labels(
+            ax2,
+            [5.0],
+            [5.0],
+            ["OPEN"],
+            objects=vectors,
+            avoid_points=False,
+            text_kwargs={"fontsize": 8.0},
+        )
+        assert res2.overlaps == 0
+        assert abs(float(res2.positions[0, 1]) - float(center2_px[1])) < 40.0
+    finally:
+        plt.close(fig2)
+
+
+def test_repel_objects_poly_collection_and_offset_free_path_collection() -> None:
+    from matplotlib.collections import PathCollection, PolyCollection
+    from matplotlib.path import Path
+
+    from skybornplot._core import repel_engine as _re
+
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(0.0, 10.0)
+
+        poly = PolyCollection(
+            [
+                [(0.5, 0.5), (2.0, 0.5), (2.0, 2.0), (0.5, 2.0)],
+                [(8.0, 8.0), (9.5, 8.0), (9.5, 9.5), (8.0, 9.5)],
+            ]
+        )
+        ax.add_collection(poly)
+
+        verts = np.array(
+            [
+                [0.5, 8.0],
+                [2.0, 8.0],
+                [2.0, 9.5],
+                [0.5, 9.5],
+                [0.5, 8.0],
+                [8.0, 0.5],
+                [9.5, 0.5],
+                [9.5, 2.0],
+                [8.0, 2.0],
+                [8.0, 0.5],
+            ],
+            dtype=float,
+        )
+        codes = [
+            Path.MOVETO,
+            Path.LINETO,
+            Path.LINETO,
+            Path.LINETO,
+            Path.CLOSEPOLY,
+            Path.MOVETO,
+            Path.LINETO,
+            Path.LINETO,
+            Path.LINETO,
+            Path.CLOSEPOLY,
+        ]
+        pc = PathCollection([Path(verts, codes)], transform=ax.transData)
+        ax.add_collection(pc)
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = fig.dpi / 72.0
+
+        poly_boxes = _re._extract_object_obstacle_boxes((poly,), renderer, px_per_pt)
+        assert poly_boxes.shape == (2, 4)
+
+        pc_boxes = _re._extract_object_obstacle_boxes((pc,), renderer, px_per_pt)
+        assert pc_boxes.shape == (2, 4)
+
+        # Center (5.0, 5.0) is uncovered by both PolyCollection and offset-free PathCollection.
+        center_px = ax.transData.transform(np.array([[5.0, 5.0]]))[0]
+        for arr in (poly_boxes, pc_boxes):
+            covers_center = (
+                (arr[:, 0] <= center_px[0])
+                & (arr[:, 2] >= center_px[0])
+                & (arr[:, 1] <= center_px[1])
+                & (arr[:, 3] >= center_px[1])
+            )
+            assert not np.any(covers_center)
+
+        res = splt.repel_labels(
+            ax,
+            [5.0],
+            [5.0],
+            ["MID"],
+            objects=[poly, pc],
+            avoid_points=False,
+            text_kwargs={"fontsize": 8.0},
+        )
+        assert res.overlaps == 0
+        assert abs(float(res.positions[0, 0]) - float(center_px[0])) < 40.0
+        assert abs(float(res.positions[0, 1]) - float(center_px[1])) < 40.0
+    finally:
+        plt.close(fig)
+
+
+def test_repel_objects_contour_set_arrow_contour_and_shadow_contourf() -> None:
+    from skybornplot._core import repel_engine as _re
+
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        x = np.linspace(0.0, 10.0, 24)
+        y = np.linspace(0.0, 8.0, 20)
+        X, Y = np.meshgrid(x, y)
+        Z = np.sin(X * 0.6) * np.cos(Y * 0.6)
+
+        cs = ax.contour(X, Y, Z, levels=5)
+        csf = ax.contourf(X, Y, Z, levels=5)
+        ac = splt.arrow_contour(ax, X, Y, Z, levels=5)
+        scf = splt.shadow_contourf(ax, X, Y, Z, levels=5)
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = fig.dpi / 72.0
+
+        # Standard line ContourSet extracts per-segment boxes (more than 1 and capped).
+        cs_boxes = _re._extract_object_obstacle_boxes((cs,), renderer, px_per_pt)
+        assert 1 < cs_boxes.shape[0] <= _re._LINE_MAX_BOXES
+
+        # Standard filled ContourSet extracts per-polygon boxes.
+        csf_boxes = _re._extract_object_obstacle_boxes((csf,), renderer, px_per_pt)
+        assert 1 < csf_boxes.shape[0] <= _re._LINE_MAX_BOXES
+
+        # Proxy-backed arrow_contour hides its backing ContourSet yet yields active proxy boxes.
+        assert not ac.get_visible()
+        assert callable(getattr(ac, "_iter_obstacle_artists", None))
+        ac_boxes = _re._extract_object_obstacle_boxes((ac,), renderer, px_per_pt)
+        assert ac_boxes.shape[0] > 1
+
+        # Proxy-backed shadow_contourf hides its backing ContourSet yet yields active proxy boxes.
+        assert not scf.get_visible()
+        assert callable(getattr(scf, "_iter_obstacle_artists", None))
+        scf_boxes = _re._extract_object_obstacle_boxes((scf,), renderer, px_per_pt)
+        assert scf_boxes.shape[0] > 1
+
+        for obstacle in (cs, csf, ac, scf):
+            res = splt.repel_labels(
+                ax,
+                [2.5, 7.5],
+                [2.0, 6.0],
+                ["C0", "C1"],
+                objects=obstacle,
+                text_kwargs={"fontsize": 7.0},
+            )
+            assert res.overlaps == 0
+            res.remove()
+    finally:
+        plt.close(fig)
+
+
+def test_repel_objects_visibility_toggling_and_refresh() -> None:
+    from skybornplot._core import repel_engine as _re
+
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        x = np.linspace(0.0, 10.0, 18)
+        y = np.linspace(0.0, 8.0, 16)
+        X, Y = np.meshgrid(x, y)
+        u = np.ones_like(X) * 2.0
+        v = np.zeros_like(Y)
+        Z = np.sin(X * 0.5) * np.cos(Y * 0.5)
+
+        vectors = splt.curly_vector(ax, x, y, u, v, density=0.6)
+        ac = splt.arrow_contour(ax, X, Y, Z, levels=4)
+        scf = splt.shadow_contourf(ax, X, Y, Z, levels=4)
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = fig.dpi / 72.0
+
+        # Passing plot set and proxy-backed contours keeps live references.
+        coerced = _re._coerce_objects([vectors, ac, scf])
+        assert coerced == (vectors, ac, scf)
+        assert _re._extract_object_obstacle_boxes(coerced, renderer, px_per_pt).shape[0] > 0
+
+        res = splt.repel_labels(
+            ax,
+            [3.0, 7.0],
+            [4.0, 4.0],
+            ["V0", "V1"],
+            objects=[vectors, ac, scf],
+            text_kwargs={"fontsize": 7.5},
+        )
+        assert res.overlaps == 0
+
+        # Hiding all obstacle layers causes obstacle extraction to return zero boxes.
+        vectors.set_visible(False)
+        ac.set_visible(False)
+        scf.set_visible(False)
+        assert _re._extract_object_obstacle_boxes((vectors,), renderer, px_per_pt).shape[0] == 0
+        assert _re._extract_object_obstacle_boxes((ac,), renderer, px_per_pt).shape[0] == 0
+        assert _re._extract_object_obstacle_boxes((scf,), renderer, px_per_pt).shape[0] == 0
+
+        # Subsequent axes limit change + refresh skips hidden obstacles without errors.
+        ax.set_xlim(0.5, 9.5)
+        fig.canvas.draw()
+        res.refresh()
+        assert res.overlaps == 0
+
+        # Re-enabling visibility restores extracted obstacle boxes.
+        vectors.set_visible(True)
+        ac.set_visible(True)
+        scf.set_visible(True)
+        assert _re._extract_object_obstacle_boxes((vectors,), renderer, px_per_pt).shape[0] > 0
+        assert _re._extract_object_obstacle_boxes((ac,), renderer, px_per_pt).shape[0] > 0
+        assert _re._extract_object_obstacle_boxes((scf,), renderer, px_per_pt).shape[0] > 0
+
+        # Removing proxy-backed contours clears their obstacle artists cleanly.
+        ac.remove()
+        scf.remove()
+        assert tuple(ac._iter_obstacle_artists()) == ()
+        assert tuple(scf._iter_obstacle_artists()) == ()
+        ax.set_xlim(1.0, 9.0)
+        fig.canvas.draw()
+        res.refresh()
+        assert res.overlaps == 0
+    finally:
+        plt.close(fig)

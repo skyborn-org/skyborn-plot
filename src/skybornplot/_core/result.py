@@ -19,6 +19,9 @@ class _PlotSetBase:
     def _iter_artists(self) -> Iterable[Any]:
         return ()
 
+    def _iter_obstacle_artists(self) -> Iterable[Any]:
+        return self._iter_artists()
+
     def _iter_removable_artists(self) -> Iterable[Any]:
         return self._iter_artists()
 

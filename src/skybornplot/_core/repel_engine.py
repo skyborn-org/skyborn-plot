@@ -10,12 +10,13 @@ from typing import Any
 import matplotlib.collections as mcollections
 import numpy as np
 from matplotlib.artist import Artist
-from matplotlib.collections import PathCollection
+from matplotlib.collections import LineCollection, PathCollection, PolyCollection
 from matplotlib.container import Container
+from matplotlib.contour import ContourSet
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch
 from matplotlib.text import Text
-from matplotlib.transforms import Bbox, BboxBase
+from matplotlib.transforms import Bbox, BboxBase, IdentityTransform
 
 from .._artists.dynamic import _DynamicGeometry, _DynamicRefreshHook
 from .._plot_rs.repel import solve_repel_labels as _rs_solve_repel_labels
@@ -428,7 +429,7 @@ def _prepare_arrow_patch_kwargs(
 
 
 def _coerce_objects(objects: Any) -> tuple[Any, ...]:
-    """Flatten ``objects`` into an immutable tuple of obstacle artists / ``Bbox`` instances."""
+    """Flatten ``objects`` into an immutable tuple of obstacle providers, artists, or ``Bbox`` instances."""
     if objects is None:
         return ()
 
@@ -438,6 +439,9 @@ def _coerce_objects(objects: Any) -> tuple[Any, ...]:
         if item is None:
             return
         if isinstance(item, BboxBase):
+            items.append(item)
+            return
+        if callable(getattr(item, "_iter_obstacle_artists", None)):
             items.append(item)
             return
         if isinstance(item, Container):
@@ -462,11 +466,196 @@ def _coerce_objects(objects: Any) -> tuple[Any, ...]:
     return tuple(items)
 
 
+def _iter_resolved_obstacle_objects(objects: Iterable[Any]) -> Iterable[Any]:
+    """Dynamically expand ``_iter_obstacle_artists()`` providers while avoiding cycles."""
+    seen_providers: set[int] = set()
+
+    def _walk(item: Any) -> Iterable[Any]:
+        if item is None:
+            return
+        iter_obstacles = getattr(item, "_iter_obstacle_artists", None)
+        if callable(iter_obstacles):
+            obj_id = id(item)
+            if obj_id in seen_providers:
+                return
+            seen_providers.add(obj_id)
+            try:
+                children = iter_obstacles()
+            except Exception:
+                return
+            for child in children:
+                yield from _walk(child)
+            return
+        if isinstance(item, Container):
+            for child in item.get_children():
+                yield from _walk(child)
+            return
+        yield item
+
+    for obj in objects:
+        yield from _walk(obj)
+
+
+def _refresh_dynamic_geometry(artist: Any, renderer: Any) -> None:
+    """Refresh an attached ``_DynamicGeometry`` without triggering recursive figure draws."""
+    geometry = getattr(artist, "geometry", None)
+    if isinstance(geometry, _DynamicGeometry):
+        geometry.refresh(renderer=renderer)
+
+
 def _append_valid_box(chunks: list[np.ndarray], x0: float, y0: float, x1: float, y1: float) -> None:
     if np.isfinite(x0) and np.isfinite(y0) and np.isfinite(x1) and np.isfinite(y1):
         bx0, bx1 = (x0, x1) if x0 <= x1 else (x1, x0)
         by0, by1 = (y0, y1) if y0 <= y1 else (y1, y0)
         chunks.append(np.array([[bx0, by0, bx1, by1]], dtype=np.float64))
+
+
+def _pack_boxes(x0: np.ndarray, y0: np.ndarray, x1: np.ndarray, y1: np.ndarray) -> np.ndarray:
+    """Pack four 1D box-bound arrays into a contiguous ``(K, 4)`` float64 array."""
+    out = np.empty((x0.size, 4), dtype=np.float64)
+    out[:, 0] = x0
+    out[:, 1] = y0
+    out[:, 2] = x1
+    out[:, 3] = y1
+    return out
+
+
+def _append_valid_poly_bbox(disp: np.ndarray, chunks: list[np.ndarray]) -> bool:
+    """Append the finite axis-aligned bounding box of display vertices ``disp``."""
+    finite = np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])
+    if not np.any(finite):
+        return False
+    valid = disp[finite]
+    _append_valid_box(
+        chunks,
+        float(np.min(valid[:, 0])),
+        float(np.min(valid[:, 1])),
+        float(np.max(valid[:, 0])),
+        float(np.max(valid[:, 1])),
+    )
+    return True
+
+
+def _extract_finite_segments(
+    disp: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``(finite, seg_indices, p0, p1, lengths)`` with non-finite segment lengths filtered out."""
+    finite = np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])
+    seg_indices = np.flatnonzero(finite[:-1] & finite[1:])
+    if seg_indices.size == 0:
+        empty_pts = np.empty((0, 2), dtype=np.float64)
+        return finite, seg_indices, empty_pts, empty_pts, np.empty(0, dtype=np.float64)
+    p0 = disp[seg_indices]
+    p1 = disp[seg_indices + 1]
+    deltas = p1 - p0
+    lengths = np.hypot(deltas[:, 0], deltas[:, 1])
+    finite_len = np.isfinite(lengths)
+    if not np.all(finite_len):
+        seg_indices = seg_indices[finite_len]
+        p0 = p0[finite_len]
+        p1 = p1[finite_len]
+        lengths = lengths[finite_len]
+    return finite, seg_indices, p0, p1, lengths
+
+
+def _append_disp_polyline_boxes(
+    seg_indices: np.ndarray,
+    p0: np.ndarray,
+    p1: np.ndarray,
+    lengths: np.ndarray,
+    lw_px: float,
+    step_px: float,
+    chunks: list[np.ndarray],
+    *,
+    max_boxes: int = _LINE_MAX_BOXES,
+    merge_short: bool | None = None,
+    cap_strict: bool = False,
+) -> int:
+    """Append vectorized display-space segment boxes using ``reduceat`` merging and ``repeat`` subdivision."""
+    if seg_indices.size == 0 or max_boxes <= 0:
+        return 0
+
+    emitted = 0
+    is_long = lengths > step_px
+    do_merge = seg_indices.size > max_boxes if merge_short is None else merge_short
+
+    short_pos = np.flatnonzero(~is_long)
+    if short_pos.size > 0 and emitted < max_boxes:
+        s_p0 = p0[short_pos]
+        s_p1 = p1[short_pos]
+        seg_x0 = np.minimum(s_p0[:, 0], s_p1[:, 0])
+        seg_y0 = np.minimum(s_p0[:, 1], s_p1[:, 1])
+        seg_x1 = np.maximum(s_p0[:, 0], s_p1[:, 0])
+        seg_y1 = np.maximum(s_p0[:, 1], s_p1[:, 1])
+        if not do_merge:
+            short_boxes = _pack_boxes(seg_x0 - lw_px, seg_y0 - lw_px, seg_x1 + lw_px, seg_y1 + lw_px)
+        else:
+            s_idx = seg_indices[short_pos]
+            s_len = lengths[short_pos]
+            cum_len = np.cumsum(s_len)
+            arc_bucket = np.floor((cum_len - s_len) / step_px).astype(np.int64)
+            group_break = np.empty(short_pos.size, dtype=bool)
+            group_break[0] = True
+            group_break[1:] = (s_idx[1:] != (s_idx[:-1] + 1)) | (arc_bucket[1:] != arc_bucket[:-1])
+            group_starts = np.flatnonzero(group_break)
+            short_boxes = _pack_boxes(
+                np.minimum.reduceat(seg_x0, group_starts) - lw_px,
+                np.minimum.reduceat(seg_y0, group_starts) - lw_px,
+                np.maximum.reduceat(seg_x1, group_starts) + lw_px,
+                np.maximum.reduceat(seg_y1, group_starts) + lw_px,
+            )
+        if cap_strict and short_boxes.shape[0] > max_boxes:
+            bins = np.linspace(0, short_boxes.shape[0] - 1, max_boxes, dtype=int)
+            short_boxes = _pack_boxes(
+                np.minimum.reduceat(short_boxes[:, 0], bins),
+                np.minimum.reduceat(short_boxes[:, 1], bins),
+                np.maximum.reduceat(short_boxes[:, 2], bins),
+                np.maximum.reduceat(short_boxes[:, 3], bins),
+            )
+        chunks.append(short_boxes)
+        emitted += int(short_boxes.shape[0])
+
+    long_pos = np.flatnonzero(is_long)
+    if long_pos.size > 0 and (not cap_strict or emitted < max_boxes):
+        rem = max_boxes - emitted
+        if cap_strict and long_pos.size > rem:
+            long_pos = long_pos[np.linspace(0, long_pos.size - 1, rem, dtype=int)]
+        l_p0 = p0[long_pos]
+        l_p1 = p1[long_pos]
+        l_len = lengths[long_pos]
+        n_subs = np.ceil(l_len / step_px).astype(np.int64)
+        total_subs = int(np.sum(n_subs))
+        if cap_strict and total_subs > rem:
+            extra_budget = max(0, rem - int(long_pos.size))
+            extra_want = n_subs - 1
+            extra_total = int(np.sum(extra_want))
+            if extra_budget == 0 or extra_total == 0:
+                n_subs = np.ones(long_pos.size, dtype=np.int64)
+            else:
+                n_subs = 1 + np.floor(extra_want * (extra_budget / float(extra_total))).astype(np.int64)
+            total_subs = int(np.sum(n_subs))
+        seg_rep = np.repeat(np.arange(long_pos.size, dtype=np.int64), n_subs)
+        n_rep = np.repeat(n_subs, n_subs).astype(np.float64)
+        offsets = np.cumsum(n_subs) - n_subs
+        sub_idx = np.arange(total_subs, dtype=np.int64) - np.repeat(offsets, n_subs)
+        t0 = sub_idx.astype(np.float64) / n_rep
+        t1 = (sub_idx + 1).astype(np.float64) / n_rep
+        dp = l_p1 - l_p0
+        x0 = l_p0[seg_rep, 0] + t0 * dp[seg_rep, 0]
+        y0 = l_p0[seg_rep, 1] + t0 * dp[seg_rep, 1]
+        x1 = l_p0[seg_rep, 0] + t1 * dp[seg_rep, 0]
+        y1 = l_p0[seg_rep, 1] + t1 * dp[seg_rep, 1]
+        chunks.append(
+            _pack_boxes(
+                np.minimum(x0, x1) - lw_px,
+                np.minimum(y0, y1) - lw_px,
+                np.maximum(x0, x1) + lw_px,
+                np.maximum(y0, y1) + lw_px,
+            )
+        )
+        emitted += total_subs
+
+    return emitted
 
 
 def _extract_line2d_boxes(
@@ -488,92 +677,29 @@ def _extract_line2d_boxes(
             _append_valid_box(chunks, disp[0, 0] - r, disp[0, 1] - r, disp[0, 0] + r, disp[0, 1] + r)
         return
 
-    finite = np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])
-    valid_seg = finite[:-1] & finite[1:]
-    seg_indices = np.flatnonzero(valid_seg)
-    if seg_indices.size > 0:
-        p0 = disp[seg_indices]
-        p1 = disp[seg_indices + 1]
-        deltas = p1 - p0
-        lengths = np.hypot(deltas[:, 0], deltas[:, 1])
-        finite_len = np.isfinite(lengths)
-        if not np.all(finite_len):
-            seg_indices = seg_indices[finite_len]
-            p0 = p0[finite_len]
-            p1 = p1[finite_len]
-            lengths = lengths[finite_len]
-
+    finite, seg_indices, p0, p1, lengths = _extract_finite_segments(disp)
     if seg_indices.size > 0:
         total_len = float(np.sum(lengths))
         step_px = max(_LINE_MIN_STEP_PX, total_len / float(_LINE_MAX_BOXES))
-        is_long = lengths > step_px
-
-        short_pos = np.flatnonzero(~is_long)
-        if short_pos.size > 0:
-            s_p0 = p0[short_pos]
-            s_p1 = p1[short_pos]
-            seg_x0 = np.minimum(s_p0[:, 0], s_p1[:, 0])
-            seg_y0 = np.minimum(s_p0[:, 1], s_p1[:, 1])
-            seg_x1 = np.maximum(s_p0[:, 0], s_p1[:, 0])
-            seg_y1 = np.maximum(s_p0[:, 1], s_p1[:, 1])
-            if seg_indices.size <= _LINE_MAX_BOXES:
-                short_boxes = np.empty((short_pos.size, 4), dtype=np.float64)
-                short_boxes[:, 0] = seg_x0 - lw_px
-                short_boxes[:, 1] = seg_y0 - lw_px
-                short_boxes[:, 2] = seg_x1 + lw_px
-                short_boxes[:, 3] = seg_y1 + lw_px
-            else:
-                s_idx = seg_indices[short_pos]
-                s_len = lengths[short_pos]
-                cum_len = np.cumsum(s_len)
-                arc_bucket = np.floor((cum_len - s_len) / step_px).astype(np.int64)
-                group_break = np.empty(short_pos.size, dtype=bool)
-                group_break[0] = True
-                group_break[1:] = (s_idx[1:] != (s_idx[:-1] + 1)) | (arc_bucket[1:] != arc_bucket[:-1])
-                group_starts = np.flatnonzero(group_break)
-                short_boxes = np.empty((group_starts.size, 4), dtype=np.float64)
-                short_boxes[:, 0] = np.minimum.reduceat(seg_x0, group_starts) - lw_px
-                short_boxes[:, 1] = np.minimum.reduceat(seg_y0, group_starts) - lw_px
-                short_boxes[:, 2] = np.maximum.reduceat(seg_x1, group_starts) + lw_px
-                short_boxes[:, 3] = np.maximum.reduceat(seg_y1, group_starts) + lw_px
-            chunks.append(short_boxes)
-
-        long_pos = np.flatnonzero(is_long)
-        if long_pos.size > 0:
-            l_p0 = p0[long_pos]
-            l_p1 = p1[long_pos]
-            l_len = lengths[long_pos]
-            n_subs = np.ceil(l_len / step_px).astype(np.int64)
-            total_subs = int(np.sum(n_subs))
-            seg_rep = np.repeat(np.arange(long_pos.size, dtype=np.int64), n_subs)
-            n_rep = np.repeat(n_subs, n_subs).astype(np.float64)
-            offsets = np.cumsum(n_subs) - n_subs
-            sub_idx = np.arange(total_subs, dtype=np.int64) - np.repeat(offsets, n_subs)
-            t0 = sub_idx.astype(np.float64) / n_rep
-            t1 = (sub_idx + 1).astype(np.float64) / n_rep
-            dp = l_p1 - l_p0
-            x0 = l_p0[seg_rep, 0] + t0 * dp[seg_rep, 0]
-            y0 = l_p0[seg_rep, 1] + t0 * dp[seg_rep, 1]
-            x1 = l_p0[seg_rep, 0] + t1 * dp[seg_rep, 0]
-            y1 = l_p0[seg_rep, 1] + t1 * dp[seg_rep, 1]
-            long_boxes = np.empty((total_subs, 4), dtype=np.float64)
-            long_boxes[:, 0] = np.minimum(x0, x1) - lw_px
-            long_boxes[:, 1] = np.minimum(y0, y1) - lw_px
-            long_boxes[:, 2] = np.maximum(x0, x1) + lw_px
-            long_boxes[:, 3] = np.maximum(y0, y1) + lw_px
-            chunks.append(long_boxes)
+        _append_disp_polyline_boxes(
+            seg_indices,
+            p0,
+            p1,
+            lengths,
+            lw_px,
+            step_px,
+            chunks,
+            max_boxes=_LINE_MAX_BOXES,
+        )
 
     if has_marker:
         finite_idx = np.flatnonzero(finite)
         if finite_idx.size > 0:
             stride = max(1, int(np.ceil(finite_idx.size / float(_LINE_MAX_BOXES))))
             pts = disp[finite_idx[::stride]]
-            marker_boxes = np.empty((pts.shape[0], 4), dtype=np.float64)
-            marker_boxes[:, 0] = pts[:, 0] - ms_px
-            marker_boxes[:, 1] = pts[:, 1] - ms_px
-            marker_boxes[:, 2] = pts[:, 0] + ms_px
-            marker_boxes[:, 3] = pts[:, 1] + ms_px
-            chunks.append(marker_boxes)
+            chunks.append(
+                _pack_boxes(pts[:, 0] - ms_px, pts[:, 1] - ms_px, pts[:, 0] + ms_px, pts[:, 1] + ms_px)
+            )
 
 
 def _bin_points_to_grid(
@@ -660,6 +786,196 @@ def _merge_scatter_boxes_to_grid(
     return merged
 
 
+def _split_path_polylines(path: Any) -> list[np.ndarray]:
+    """Split a Matplotlib ``Path`` into vertex arrays for each disconnected subpath."""
+    try:
+        polys = path.to_polygons(closed_only=False)
+    except Exception:
+        polys = []
+    out: list[np.ndarray] = []
+    for poly in polys:
+        arr = np.asarray(poly, dtype=np.float64)
+        if arr.ndim == 2 and arr.shape[0] > 0 and arr.shape[1] >= 2:
+            out.append(arr[:, :2])
+    if out:
+        return out
+    verts = np.asarray(getattr(path, "vertices", ()), dtype=np.float64)
+    if verts.ndim == 2 and verts.shape[0] > 0 and verts.shape[1] >= 2:
+        return [verts[:, :2]]
+    return []
+
+
+def _has_explicit_collection_offsets(collection: Any) -> tuple[bool, np.ndarray]:
+    """Distinguish explicit scatter/offset collections from default zero-offset geometry collections."""
+    raw_offsets = collection.get_offsets()
+    offsets = np.asarray(np.ma.filled(raw_offsets, np.nan), dtype=np.float64)
+    if offsets.ndim != 2 or offsets.shape[0] == 0 or offsets.shape[1] < 2:
+        return False, np.empty((0, 2), dtype=np.float64)
+    if offsets.shape[0] == 1 and np.all(offsets[0, :2] == 0.0):
+        sizes = (
+            np.asarray(collection.get_sizes(), dtype=np.float64).ravel()
+            if hasattr(collection, "get_sizes")
+            else np.empty(0, dtype=np.float64)
+        )
+        if sizes.size == 0 and isinstance(collection.get_offset_transform(), IdentityTransform):
+            return False, offsets
+    return True, offsets
+
+
+def _extract_polylines_boxes(
+    polylines: list[np.ndarray],
+    transform: Any,
+    linewidths_pt: np.ndarray,
+    px_per_pt: float,
+    chunks: list[np.ndarray],
+    *,
+    max_boxes: int = _LINE_MAX_BOXES,
+) -> None:
+    """Extract display-space segment boxes from one or more polylines with a strict box cap."""
+    n_lws = int(linewidths_pt.size)
+    valid_items: list[tuple[np.ndarray, float]] = []
+    for idx, poly in enumerate(polylines):
+        arr = np.asarray(poly, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 2:
+            continue
+        lw_pt = float(linewidths_pt[idx % n_lws]) if n_lws > 0 else 1.5
+        lw_px = max(0.5 * lw_pt * px_per_pt, 1.0) if np.isfinite(lw_pt) else 1.0
+        valid_items.append((arr[:, :2], lw_px))
+
+    if not valid_items or max_boxes <= 0:
+        return
+
+    if len(valid_items) > max_boxes:
+        sample_idx = np.linspace(0, len(valid_items) - 1, max_boxes, dtype=int)
+        valid_items = [valid_items[int(i)] for i in sample_idx]
+
+    prepared: list[tuple[np.ndarray, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    total_len = 0.0
+    total_segs = 0
+    for pts, lw_px in valid_items:
+        disp = _safe_transform_points(transform, pts)
+        _, seg_indices, p0, p1, lengths = _extract_finite_segments(disp)
+        prepared.append((disp, lw_px, seg_indices, p0, p1, lengths))
+        if lengths.size > 0:
+            total_len += float(np.sum(lengths))
+            total_segs += int(seg_indices.size)
+
+    step_px = max(_LINE_MIN_STEP_PX, total_len / float(max_boxes))
+    merge_short = total_segs > max_boxes
+    emitted = 0
+
+    for disp, lw_px, seg_indices, p0, p1, lengths in prepared:
+        rem = max_boxes - emitted
+        if rem <= 0:
+            break
+        if disp.shape[0] == 1:
+            if np.all(np.isfinite(disp[0])):
+                px, py = float(disp[0, 0]), float(disp[0, 1])
+                _append_valid_box(chunks, px - lw_px, py - lw_px, px + lw_px, py + lw_px)
+                emitted += 1
+            continue
+        emitted += _append_disp_polyline_boxes(
+            seg_indices,
+            p0,
+            p1,
+            lengths,
+            lw_px,
+            step_px,
+            chunks,
+            max_boxes=rem,
+            merge_short=merge_short,
+            cap_strict=True,
+        )
+
+
+def _extract_paths_boxes(
+    paths: Iterable[Any],
+    transform: Any,
+    chunks: list[np.ndarray],
+    *,
+    max_boxes: int = _LINE_MAX_BOXES,
+    offsets: np.ndarray | None = None,
+    offset_transform: Any = None,
+) -> None:
+    """Extract bounded per-polygon display-space boxes from Matplotlib ``Path`` instances."""
+    if max_boxes <= 0:
+        return
+
+    path_list = list(paths)
+    if not path_list:
+        return
+
+    if offsets is not None and offsets.shape[0] > 0 and offset_transform is not None:
+        offsets_disp = _safe_transform_points(offset_transform, offsets[:, :2])
+        n_paths = len(path_list)
+        n_offsets = int(offsets_disp.shape[0])
+        n_items = max(n_paths, n_offsets)
+        indices = (
+            np.linspace(0, n_items - 1, max_boxes, dtype=int)
+            if n_items > max_boxes
+            else np.arange(n_items, dtype=int)
+        )
+        emitted = 0
+        for idx in indices:
+            if emitted >= max_boxes:
+                break
+            off = offsets_disp[int(idx) % n_offsets]
+            if not (np.isfinite(off[0]) and np.isfinite(off[1])):
+                continue
+            for verts in _split_path_polylines(path_list[int(idx) % n_paths]):
+                if emitted >= max_boxes:
+                    break
+                disp = _safe_transform_points(transform, verts) + off
+                if _append_valid_poly_bbox(disp, chunks):
+                    emitted += 1
+        return
+
+    polys: list[np.ndarray] = []
+    for path in path_list:
+        polys.extend(_split_path_polylines(path))
+    if not polys:
+        return
+    if len(polys) > max_boxes:
+        sample_idx = np.linspace(0, len(polys) - 1, max_boxes, dtype=int)
+        polys = [polys[int(i)] for i in sample_idx]
+
+    for verts in polys:
+        _append_valid_poly_bbox(_safe_transform_points(transform, verts), chunks)
+
+
+def _extract_line_collection_boxes(
+    collection: LineCollection,
+    renderer: Any,
+    px_per_pt: float,
+    chunks: list[np.ndarray],
+) -> None:
+    _refresh_dynamic_geometry(collection, renderer)
+    segments = list(collection.get_segments())
+    if not segments:
+        return
+    lws = np.asarray(collection.get_linewidth(), dtype=np.float64).ravel()
+    _extract_polylines_boxes(segments, collection.get_transform(), lws, px_per_pt, chunks)
+
+
+def _extract_poly_collection_boxes(
+    collection: PolyCollection,
+    renderer: Any,
+    chunks: list[np.ndarray],
+) -> None:
+    _refresh_dynamic_geometry(collection, renderer)
+    paths = collection.get_paths()
+    if not paths:
+        return
+    has_offsets, offsets = _has_explicit_collection_offsets(collection)
+    _extract_paths_boxes(
+        paths,
+        collection.get_transform(),
+        chunks,
+        offsets=offsets if has_offsets else None,
+        offset_transform=collection.get_offset_transform() if has_offsets else None,
+    )
+
+
 def _extract_path_collection_boxes(
     collection: PathCollection,
     renderer: Any,
@@ -668,8 +984,9 @@ def _extract_path_collection_boxes(
     *,
     viewport_bbox: tuple[float, float, float, float] | None = None,
 ) -> None:
-    offsets = np.asarray(collection.get_offsets(), dtype=np.float64)
-    if offsets.ndim == 2 and offsets.shape[0] > 0 and offsets.shape[1] >= 2:
+    _refresh_dynamic_geometry(collection, renderer)
+    has_offsets, offsets = _has_explicit_collection_offsets(collection)
+    if has_offsets:
         disp = _safe_transform_points(collection.get_offset_transform(), offsets[:, :2])
         finite = np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])
         if not np.any(finite):
@@ -705,12 +1022,7 @@ def _extract_path_collection_boxes(
         y1 = py + r_px
 
         if px.size <= _SCATTER_MAX_BOXES:
-            out = np.empty((px.size, 4), dtype=np.float64)
-            out[:, 0] = x0
-            out[:, 1] = y0
-            out[:, 2] = x1
-            out[:, 3] = y1
-            chunks.append(out)
+            chunks.append(_pack_boxes(x0, y0, x1, y1))
             return
 
         if viewport_bbox is not None:
@@ -726,18 +1038,77 @@ def _extract_path_collection_boxes(
             y1 = y1[in_view]
             r_px = r_px[in_view]
             if px.size <= _SCATTER_MAX_BOXES:
-                out = np.empty((px.size, 4), dtype=np.float64)
-                out[:, 0] = x0
-                out[:, 1] = y0
-                out[:, 2] = x1
-                out[:, 3] = y1
-                chunks.append(out)
+                chunks.append(_pack_boxes(x0, y0, x1, y1))
                 return
 
         chunks.append(_merge_scatter_boxes_to_grid(px, py, x0, y0, x1, y1, r_px, _SCATTER_MAX_BOXES))
         return
+
+    paths = collection.get_paths()
+    if paths:
+        _extract_paths_boxes(paths, collection.get_transform(), chunks)
+        return
     bbox = collection.get_window_extent(renderer=renderer)
     _append_valid_box(chunks, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
+
+
+def _extract_contour_set_boxes(
+    contour_set: ContourSet,
+    renderer: Any,
+    px_per_pt: float,
+    chunks: list[np.ndarray],
+    *,
+    viewport_bbox: tuple[float, float, float, float] | None = None,
+) -> None:
+    if hasattr(contour_set, "get_paths"):
+        paths = list(contour_set.get_paths())
+        if not paths:
+            return
+        transform = contour_set.get_transform()
+        if getattr(contour_set, "filled", False):
+            _extract_paths_boxes(paths, transform, chunks)
+            return
+        raw_lws = (
+            np.asarray(contour_set.get_linewidths(), dtype=np.float64).ravel()
+            if hasattr(contour_set, "get_linewidths")
+            else np.empty(0, dtype=np.float64)
+        )
+        n_lws = int(raw_lws.size)
+        polylines: list[np.ndarray] = []
+        poly_lws: list[float] = []
+        for idx, path in enumerate(paths):
+            lw_val = float(raw_lws[idx % n_lws]) if n_lws > 0 else 1.5
+            for sub in _split_path_polylines(path):
+                polylines.append(sub)
+                poly_lws.append(lw_val)
+        if polylines:
+            _extract_polylines_boxes(
+                polylines,
+                transform,
+                np.asarray(poly_lws, dtype=np.float64),
+                px_per_pt,
+                chunks,
+            )
+        return
+
+    for coll in getattr(contour_set, "collections", ()):
+        if isinstance(coll, Artist) and not coll.get_visible():
+            continue
+        if isinstance(coll, LineCollection):
+            _extract_line_collection_boxes(coll, renderer, px_per_pt, chunks)
+        elif isinstance(coll, PolyCollection):
+            _extract_poly_collection_boxes(coll, renderer, chunks)
+        elif isinstance(coll, PathCollection):
+            _extract_path_collection_boxes(
+                coll,
+                renderer,
+                px_per_pt,
+                chunks,
+                viewport_bbox=viewport_bbox,
+            )
+        elif hasattr(coll, "get_window_extent"):
+            bbox = coll.get_window_extent(renderer=renderer)
+            _append_valid_box(chunks, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
 
 
 def _extract_object_obstacle_boxes(
@@ -747,12 +1118,12 @@ def _extract_object_obstacle_boxes(
     *,
     viewport_bbox: tuple[float, float, float, float] | None = None,
 ) -> np.ndarray:
-    """Convert Matplotlib artists and ``Bbox`` entries in ``objects`` to display-space ``(K, 4)`` boxes."""
+    """Convert Matplotlib artists, Skyborn plot sets, and ``Bbox`` entries to display-space ``(K, 4)`` boxes."""
     if not objects:
         return np.empty((0, 4), dtype=np.float64)
 
     chunks: list[np.ndarray] = []
-    for obj in objects:
+    for obj in _iter_resolved_obstacle_objects(objects):
         if isinstance(obj, BboxBase):
             _append_valid_box(chunks, float(obj.x0), float(obj.y0), float(obj.x1), float(obj.y1))
             continue
@@ -764,8 +1135,20 @@ def _extract_object_obstacle_boxes(
         try:
             if isinstance(obj, Line2D):
                 _extract_line2d_boxes(obj, px_per_pt, chunks)
+            elif isinstance(obj, LineCollection):
+                _extract_line_collection_boxes(obj, renderer, px_per_pt, chunks)
+            elif isinstance(obj, PolyCollection):
+                _extract_poly_collection_boxes(obj, renderer, chunks)
             elif isinstance(obj, PathCollection):
                 _extract_path_collection_boxes(
+                    obj,
+                    renderer,
+                    px_per_pt,
+                    chunks,
+                    viewport_bbox=viewport_bbox,
+                )
+            elif isinstance(obj, ContourSet):
+                _extract_contour_set_boxes(
                     obj,
                     renderer,
                     px_per_pt,
