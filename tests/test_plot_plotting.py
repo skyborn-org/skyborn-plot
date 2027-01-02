@@ -883,6 +883,184 @@ class TestGradientFillBetween:
         assert len(ax.patches) == 0
         plt.close(fig)
 
+    def test_gradient_fill_between_where_masking_and_validation(self):
+        fig, ax = plt.subplots(figsize=(4, 3))
+        x = np.arange(7.0)
+        y1 = np.array([1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 4.0])
+        y2 = np.zeros_like(x)
+        where = np.array([True, True, True, False, True, True, False])
+
+        res = gradient_fill_between(ax, x, y1, y2, where=where, resolution=8)
+        assert len(res.images) == 2
+        assert len(res.clip_paths) == 2
+        assert res.images[0].get_extent()[:2] == pytest.approx([0.0, 2.0])
+        assert res.images[1].get_extent()[:2] == pytest.approx([4.0, 5.0])
+
+        # Masked entries in where are treated as False.
+        where_ma = np.ma.array(
+            [True, True, True, True, True, True, True],
+            mask=[False, False, True, False, False, False, True],
+        )
+        res_ma = gradient_fill_between(x, y1, y2, ax=ax, where=where_ma, resolution=8)
+        assert len(res_ma.images) == 2
+        assert res_ma.images[0].get_extent()[:2] == pytest.approx([0.0, 1.0])
+        assert res_ma.images[1].get_extent()[:2] == pytest.approx([3.0, 5.0])
+
+        # Shape mismatch raises ValueError.
+        with pytest.raises(ValueError, match="where"):
+            gradient_fill_between(ax, x, y1, y2, where=[True, False], resolution=8)
+        with pytest.raises(ValueError, match="where"):
+            gradient_fill_between(ax, x, y1, y2, where=True, resolution=8)
+
+        plt.close(fig)
+
+    def test_gradient_fill_between_where_all_false_returns_empty(self):
+        fig, ax = plt.subplots(figsize=(4, 3))
+        ax.plot([10.0, 20.0], [100.0, 200.0])
+        xlim_before = ax.get_xlim()
+        ylim_before = ax.get_ylim()
+
+        x = np.array([0.0, 1.0, 2.0, 3.0])
+        y1 = np.array([1.0, 2.0, 3.0, 4.0])
+        y2 = np.zeros_like(x)
+
+        res_empty = gradient_fill_between(ax, x, y1, y2, where=np.zeros_like(x, dtype=bool), resolution=8)
+        assert res_empty.images == []
+        assert res_empty.clip_paths == []
+        assert res_empty.legend_handle is None
+        assert res_empty.axes is None
+        assert ax.get_xlim() == pytest.approx(xlim_before)
+        assert ax.get_ylim() == pytest.approx(ylim_before)
+
+        # Single-point True run with interpolate=False also yields empty result.
+        res_single = gradient_fill_between(
+            ax, x, y1, y2, where=[False, True, False, False], interpolate=False, resolution=8
+        )
+        assert res_single.images == []
+        assert res_single.clip_paths == []
+
+        # Explicit all-False where with label still registers and cleans up legend handle.
+        res_labeled = gradient_fill_between(
+            ax, x, y1, y2, where=np.zeros_like(x, dtype=bool), label="Empty Band", resolution=8
+        )
+        assert res_labeled.images == []
+        assert res_labeled.legend_handle is not None
+        assert res_labeled.axes is ax
+        _, labels = ax.get_legend_handles_labels()
+        assert labels == ["Empty Band"]
+        res_labeled.remove()
+        assert len(ax.patches) == 0
+
+        plt.close(fig)
+
+    def test_gradient_fill_between_interpolate_crossings(self):
+        fig, ax = plt.subplots(figsize=(4, 3))
+
+        # Single-point True run flanked by crossings: x=0.5 and x=1.5 at y=0.0.
+        x = np.array([0.0, 1.0, 2.0])
+        y1 = np.array([-1.0, 1.0, -1.0])
+        y2 = np.array([0.0, 0.0, 0.0])
+        res = gradient_fill_between(ax, x, y1, y2, where=y1 > y2, interpolate=True, resolution=8)
+        assert len(res.images) == 1
+        assert res.images[0].get_extent() == pytest.approx([0.5, 1.5, 0.0, 1.0])
+        verts = res.clip_paths[0].get_path().vertices
+        np.testing.assert_allclose(verts[0], [0.5, 0.0])
+        np.testing.assert_allclose(verts[1], [1.0, 1.0])
+        np.testing.assert_allclose(verts[2], [1.5, 0.0])
+
+        # Multi-point run with non-zero crossing y value.
+        x2 = np.array([0.0, 1.0, 2.0, 3.0])
+        a = np.array([0.0, 2.0, 2.0, 0.0])
+        b = np.array([1.0, 1.0, 1.0, 1.0])
+        res2 = gradient_fill_between(ax, x2, a, b, where=a > b, interpolate=True, resolution=8)
+        assert len(res2.images) == 1
+        assert res2.images[0].get_extent() == pytest.approx([0.5, 2.5, 1.0, 2.0])
+
+        # Touching zero at adjacent False point (d_out == 0).
+        y1_touch = np.array([0.0, 1.0, 0.0])
+        res_touch = gradient_fill_between(
+            ax, x, y1_touch, y2, where=y1_touch > y2, interpolate=True, resolution=8
+        )
+        assert len(res_touch.images) == 1
+        assert res_touch.images[0].get_extent() == pytest.approx([0.0, 2.0, 0.0, 1.0])
+
+        # Adjacent non-finite point, parallel curves (d0 == d1), and same-sign non-crossing skip insertion.
+        x_nan = np.array([0.0, 1.0, 2.0, 3.0])
+        y1_nan = np.array([np.nan, 1.0, 2.0, np.nan])
+        y2_nan = np.array([0.0, 0.0, 0.0, 0.0])
+        res_nan = gradient_fill_between(
+            ax, x_nan, y1_nan, y2_nan, where=[False, True, True, False], interpolate=True, resolution=8
+        )
+        assert len(res_nan.images) == 1
+        assert res_nan.images[0].get_extent()[:2] == pytest.approx([1.0, 2.0])
+
+        y1_par = np.array([1.0, 1.0, 1.0, 1.0])
+        y2_par = np.array([0.0, 0.0, 0.0, 0.0])
+        res_par = gradient_fill_between(
+            ax, x_nan, y1_par, y2_par, where=[False, True, True, False], interpolate=True, resolution=8
+        )
+        assert len(res_par.images) == 1
+        assert res_par.images[0].get_extent()[:2] == pytest.approx([1.0, 2.0])
+
+        y1_same = np.array([1.0, 2.0, 3.0, 4.0])
+        res_same = gradient_fill_between(
+            ax, x_nan, y1_same, y2_par, where=[False, True, True, False], interpolate=True, resolution=8
+        )
+        assert len(res_same.images) == 1
+        assert res_same.images[0].get_extent()[:2] == pytest.approx([1.0, 2.0])
+
+        plt.close(fig)
+
+    def test_gradient_fill_between_label_legend_alpha_and_remove(self):
+        import matplotlib as mpl
+
+        fig, ax = plt.subplots(figsize=(4, 3))
+        x = np.linspace(0.0, 4.0, 10)
+        y1 = np.ones_like(x)
+        y2 = y1 + 2.0
+
+        # None, empty, and underscore-prefixed labels do not add a proxy patch.
+        for hidden_label in (None, "", "_nolegend_", "_private"):
+            res_hidden = gradient_fill_between(ax, x, y1, y2, resolution=8, label=hidden_label)
+            assert res_hidden.legend_handle is None
+            assert len(ax.patches) == len(res_hidden.clip_paths)
+            handles, labels = ax.get_legend_handles_labels()
+            assert handles == []
+            assert labels == []
+            res_hidden.remove()
+            assert len(ax.images) == 0
+            assert len(ax.patches) == 0
+
+        # Valid label creates a proxy patch colored with cmap(0.5) and alpha, registers in legend, and syncs alpha.
+        cmap = mpl.colormaps.get_cmap("viridis")
+        res = gradient_fill_between(
+            ax, x, y1, y2, cmap="viridis", alpha=0.65, resolution=8, label="Gradient Band"
+        )
+        assert res.legend_handle is not None
+        assert isinstance(res.legend_handle, PathPatch)
+        assert res.legend_handle in ax.patches
+        assert len(ax.patches) == len(res.clip_paths) + 1
+        assert res.legend_handle.get_alpha() == pytest.approx(0.65)
+        expected_rgba = (*cmap(0.5)[:3], 0.65)
+        np.testing.assert_allclose(res.legend_handle.get_facecolor(), expected_rgba, atol=1e-6)
+
+        handles, labels = ax.get_legend_handles_labels()
+        assert handles == [res.legend_handle]
+        assert labels == ["Gradient Band"]
+        legend = ax.legend()
+        assert [t.get_text() for t in legend.get_texts()] == ["Gradient Band"]
+
+        # set_alpha forwards to images and legend_handle.
+        res.set_alpha(0.3)
+        assert all(im.get_alpha() == pytest.approx(0.3) for im in res.images)
+        assert res.legend_handle.get_alpha() == pytest.approx(0.3)
+
+        # remove cleans up images, clip_paths, and legend_handle.
+        res.remove()
+        assert len(ax.images) == 0
+        assert len(ax.patches) == 0
+        plt.close(fig)
+
 
 class TestPlottingIntegration:
     """Integration tests for plotting module."""

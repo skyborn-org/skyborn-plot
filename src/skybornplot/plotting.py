@@ -39,6 +39,7 @@ class GradientFillBetween(_PlotSetBase):
 
     images: list[AxesImage]
     clip_paths: list[PathPatch]
+    legend_handle: PathPatch | None = None
 
     @property
     def axes(self) -> Axes | None:
@@ -47,6 +48,8 @@ class GradientFillBetween(_PlotSetBase):
             ax = getattr(image, "axes", None)
             if ax is not None:
                 return ax
+        if self.legend_handle is not None:
+            return getattr(self.legend_handle, "axes", None)
         return None
 
     def _iter_artists(self) -> Iterable[Any]:
@@ -55,6 +58,14 @@ class GradientFillBetween(_PlotSetBase):
     def _iter_removable_artists(self) -> Iterable[Any]:
         yield from self.images
         yield from self.clip_paths
+        if self.legend_handle is not None:
+            yield self.legend_handle
+
+    def set_alpha(self, alpha: float | None) -> None:
+        """Set opacity for all managed gradient images and any proxy legend handle."""
+        super().set_alpha(alpha)
+        if self.legend_handle is not None and hasattr(self.legend_handle, "set_alpha"):
+            self.legend_handle.set_alpha(alpha)
 
     def set_clip_path(self, path: Any, transform: Any = None) -> None:
         """Apply an external clip path to each gradient image, or restore the fill-between patches on ``None``."""
@@ -378,6 +389,14 @@ def _filled_float64_array(values: Any) -> np.ndarray:
     return np.asarray(values, dtype=np.float64)
 
 
+def _filled_bool_array(values: Any) -> np.ndarray:
+    """Convert array-like inputs to bool, filling masked values with False."""
+    if np.ma.isMaskedArray(values):
+        masked = np.ma.asarray(values, dtype=bool)
+        return np.asarray(masked.filled(False), dtype=bool)
+    return np.asarray(values, dtype=bool)
+
+
 def _convert_x_to_float(x: Any) -> np.ndarray:
     mask: np.ndarray | None = None
     if np.ma.isMaskedArray(x):
@@ -448,6 +467,87 @@ def _iter_valid_runs(valid: np.ndarray) -> Iterable[slice]:
     for start, stop in zip(starts, stops):
         if stop - start >= 2:
             yield slice(int(start), int(stop))
+
+
+def _crossing_point(
+    x: np.ndarray,
+    y1: np.ndarray,
+    y2: np.ndarray,
+    finite: np.ndarray,
+    idx_out: int,
+    idx_in: int,
+) -> tuple[float, float] | None:
+    """Linearly interpolate a crossing point between *idx_out* and *idx_in* if ``y1 - y2`` crosses zero."""
+    if not (finite[idx_out] and finite[idx_in]):
+        return None
+    d_out = float(y1[idx_out] - y2[idx_out])
+    d_in = float(y1[idx_in] - y2[idx_in])
+    if d_out == d_in or d_in == 0.0:
+        return None
+    if not ((d_out <= 0.0 < d_in) or (d_out >= 0.0 > d_in)):
+        return None
+    t = -d_out / (d_in - d_out)
+    xc = float(x[idx_out] + t * (x[idx_in] - x[idx_out]))
+    yc = float(y1[idx_out] + t * (y1[idx_in] - y1[idx_out]))
+    if not (np.isfinite(xc) and np.isfinite(yc)):
+        return None
+    return xc, yc
+
+
+def _iter_fill_segments(
+    x: np.ndarray,
+    y1: np.ndarray,
+    y2: np.ndarray,
+    finite: np.ndarray,
+    valid: np.ndarray,
+    *,
+    interpolate: bool,
+) -> Iterable[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Yield contiguous fillable ``(x, y1, y2)`` runs, optionally interpolating boundary crossings."""
+    indices = np.flatnonzero(valid)
+    if indices.size == 0:
+        return
+
+    breaks = np.flatnonzero(np.diff(indices) > 1)
+    starts = np.r_[indices[0], indices[breaks + 1]]
+    stops = np.r_[indices[breaks] + 1, indices[-1] + 1]
+    n_total = int(x.size)
+    for start_raw, stop_raw in zip(starts, stops):
+        start = int(start_raw)
+        stop = int(stop_raw)
+        if not interpolate:
+            if stop - start >= 2:
+                yield x[start:stop], y1[start:stop], y2[start:stop]
+            continue
+
+        left = _crossing_point(x, y1, y2, finite, start - 1, start) if start > 0 else None
+        right = _crossing_point(x, y1, y2, finite, stop, stop - 1) if stop < n_total else None
+        run_len = (stop - start) + int(left is not None) + int(right is not None)
+        if run_len < 2:
+            continue
+
+        xr = x[start:stop]
+        y1r = y1[start:stop]
+        y2r = y2[start:stop]
+        if left is not None or right is not None:
+            x_parts: list[np.ndarray] = []
+            y1_parts: list[np.ndarray] = []
+            y2_parts: list[np.ndarray] = []
+            if left is not None:
+                x_parts.append(np.array([left[0]], dtype=np.float64))
+                y1_parts.append(np.array([left[1]], dtype=np.float64))
+                y2_parts.append(np.array([left[1]], dtype=np.float64))
+            x_parts.append(xr)
+            y1_parts.append(y1r)
+            y2_parts.append(y2r)
+            if right is not None:
+                x_parts.append(np.array([right[0]], dtype=np.float64))
+                y1_parts.append(np.array([right[1]], dtype=np.float64))
+                y2_parts.append(np.array([right[1]], dtype=np.float64))
+            xr = np.concatenate(x_parts)
+            y1r = np.concatenate(y1_parts)
+            y2r = np.concatenate(y2_parts)
+        yield xr, y1r, y2r
 
 
 def _auto_gradient_resolution(ax: Axes, resolution: Any) -> tuple[int, int]:
@@ -578,12 +678,15 @@ def gradient_fill_between(
     y2: Any = 0,
     /,
     *,
+    where: Any = None,
+    interpolate: bool = False,
     cmap: Any = "YlOrBr",
     alpha: float = 1.0,
     resolution: Any = "auto",
     interpolation: str = "bicubic",
     zorder: float | None = None,
     edge_mode: Literal["auto", "y1", "y2"] = "auto",
+    label: str | None = None,
 ) -> GradientFillBetween: ...
 
 
@@ -595,12 +698,15 @@ def gradient_fill_between(
     /,
     *,
     ax: Axes | None = None,
+    where: Any = None,
+    interpolate: bool = False,
     cmap: Any = "YlOrBr",
     alpha: float = 1.0,
     resolution: Any = "auto",
     interpolation: str = "bicubic",
     zorder: float | None = None,
     edge_mode: Literal["auto", "y1", "y2"] = "auto",
+    label: str | None = None,
 ) -> GradientFillBetween: ...
 
 
@@ -608,12 +714,15 @@ def gradient_fill_between(
     *args: Any,
     ax: Axes | None = None,
     y2: Any = 0,
+    where: Any = None,
+    interpolate: bool = False,
     cmap: Any = "YlOrBr",
     alpha: float = 1.0,
     resolution: Any = "auto",
     interpolation: str = "bicubic",
     zorder: float | None = None,
     edge_mode: Literal["auto", "y1", "y2"] = "auto",
+    label: str | None = None,
 ) -> GradientFillBetween:
     """Fill between two curves with a smooth relative gradient.
 
@@ -636,6 +745,15 @@ def gradient_fill_between(
     x, y1, y2 : array-like
         Coordinates of the two bounding curves. Datetime-like x values are
         supported.
+    where : array-like of bool, optional
+        Define where to exclude some horizontal regions from being filled.
+        Must have the same shape as ``y1``. Masked entries are treated as
+        ``False``. When an explicit ``where`` mask selects no fillable
+        segments, an empty :class:`GradientFillBetween` is returned.
+    interpolate : bool, default: False
+        Relevant only when ``where`` is used and the two curves cross each
+        other. When ``True``, linearly interpolate the exact crossing point
+        where ``y1 - y2`` changes sign at each run boundary.
     cmap : Colormap or str, default: "YlOrBr"
         Colormap used from the lower relative boundary to the upper boundary.
     alpha : float, default: 1.0
@@ -652,11 +770,17 @@ def gradient_fill_between(
         lower y-value at each x. Use ``"y1"`` or ``"y2"`` when the semantic
         lower-color boundary should follow a named input curve even if curves
         cross.
+    label : str, optional
+        Legend label for the shaded band. When provided as a non-empty string
+        not starting with ``"_"``, a zero-area proxy patch colored with
+        ``cmap(0.5)`` and ``alpha`` is registered on ``ax`` so ``ax.legend()``
+        displays the band.
 
     Returns
     -------
     GradientFillBetween
-        Container with the created image and clipping-patch artists.
+        Container with the created image, clipping-patch, and optional legend
+        handle artists.
     """
     axes: Any = ax
     rest = args
@@ -705,23 +829,52 @@ def gradient_fill_between(
 
     nx, ny = _auto_gradient_resolution(ax, resolution)
     cmap = mpl.colormaps.get_cmap(cmap) if isinstance(cmap, str) else cmap
-    valid = np.isfinite(x_values) & np.isfinite(y1_values) & np.isfinite(y2_values)
+    alpha_val = float(alpha)
 
-    runs = list(_iter_valid_runs(valid))
-    if not runs:
-        raise ValueError("gradient_fill_between requires at least two finite points")
+    finite = np.isfinite(x_values) & np.isfinite(y1_values) & np.isfinite(y2_values)
+    if where is not None:
+        where_raw = _filled_bool_array(where)
+        if where_raw.shape != y1_raw.shape:
+            raise ValueError("where must have the same shape as y1")
+        valid = finite & where_raw.ravel()
+    else:
+        valid = finite
+
+    raw_segments = list(
+        _iter_fill_segments(
+            x_values,
+            y1_values,
+            y2_values,
+            finite,
+            valid,
+            interpolate=bool(interpolate),
+        )
+    )
+
+    legend_handle: PathPatch | None = None
+    if isinstance(label, str) and label and not label.startswith("_"):
+        legend_handle = PathPatch(
+            Path(np.empty((0, 2), dtype=np.float64)),
+            facecolor=cmap(0.5),
+            edgecolor="none",
+            alpha=alpha_val,
+            label=label,
+        )
+
+    if not raw_segments:
+        if where is None:
+            raise ValueError("gradient_fill_between requires at least two finite points")
+        if legend_handle is not None:
+            ax.add_patch(legend_handle)
+        return GradientFillBetween(images=[], clip_paths=[], legend_handle=legend_handle)
 
     prepared_runs: list[tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float, float]]] = []
     overall_xmin = np.inf
     overall_xmax = -np.inf
     overall_ymin = np.inf
     overall_ymax = -np.inf
-    for run in runs:
-        xr_vals, y1r_vals, y2r_vals = _sort_segment_by_x(
-            x_values[run],
-            y1_values[run],
-            y2_values[run],
-        )
+    for seg_x, seg_y1, seg_y2 in raw_segments:
+        xr_vals, y1r_vals, y2r_vals = _sort_segment_by_x(seg_x, seg_y1, seg_y2)
         xmin, xmax = float(xr_vals[0]), float(xr_vals[-1])
         ymin = float(min(np.min(y1r_vals), np.min(y2r_vals)))
         ymax = float(max(np.max(y1r_vals), np.max(y2r_vals)))
@@ -742,7 +895,7 @@ def gradient_fill_between(
             y1r_vals,
             y2r_vals,
             cmap=cmap,
-            alpha=float(alpha),
+            alpha=alpha_val,
             nx=nx,
             ny=ny,
             zorder=zorder,
@@ -754,6 +907,9 @@ def gradient_fill_between(
         images.append(image)
         clip_paths.append(patch)
 
+    if legend_handle is not None:
+        ax.add_patch(legend_handle)
+
     ax.update_datalim(
         np.array(
             [[overall_xmin, overall_ymin], [overall_xmax, overall_ymax]],
@@ -762,4 +918,4 @@ def gradient_fill_between(
     )
     ax.autoscale_view()
 
-    return GradientFillBetween(images=images, clip_paths=clip_paths)
+    return GradientFillBetween(images=images, clip_paths=clip_paths, legend_handle=legend_handle)
