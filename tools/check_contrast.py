@@ -29,6 +29,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 NORMAL_AA_MIN_RATIO = 4.5
 LARGE_AA_MIN_RATIO = 3.0
+NON_TEXT_AA_MIN_RATIO = 3.0
 NORMAL_AAA_MIN_RATIO = 7.0
 LARGE_AAA_MIN_RATIO = 4.5
 
@@ -44,6 +45,7 @@ RGBA_RE = re.compile(r"^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s
 TRANSLATE_RE = re.compile(r"translate\(\s*([-0-9.]+)(?:[\s,]+([-0-9.]+))?\s*\)")
 COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 VAR_REF_RE = re.compile(r"^var\(\s*(--[a-zA-Z0-9_-]+)\s*\)$")
+URL_REF_RE = re.compile(r"^url\(\s*#([a-zA-Z0-9_-]+)\s*\)$")
 ATTR_PRED_RE = re.compile(r'\[([a-zA-Z0-9_-]+)="([^"]*)"\]')
 SIMPLE_SEL_RE = re.compile(
     r"^(?:#(?P<id>[a-zA-Z0-9_-]+))?"
@@ -517,6 +519,137 @@ def _check_unused_css_selectors(source: str, root: ET.Element, rules: list[CssRu
     ]
 
 
+def _check_svg_semantics(source: str, root: ET.Element) -> list[ContrastFailure]:
+    """Validate WCAG 2.2 SC 1.1.1 SVG semantics: role='img', aria-labelledby, <title>, and <desc>."""
+    failures: list[ContrastFailure] = []
+
+    if root.attrib.get("role", "").strip() != "img":
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label='<svg role="img">',
+                ratio=0.0,
+                minimum=NON_TEXT_AA_MIN_RATIO,
+                detail='Root <svg> must declare role="img"',
+            )
+        )
+
+    elements_by_id: dict[str, ET.Element] = {}
+    for elem in root.iter():
+        elem_id = elem.attrib.get("id", "").strip()
+        if elem_id:
+            elements_by_id[elem_id] = elem
+
+    labelled_by = root.attrib.get("aria-labelledby", "").split()
+    if not labelled_by:
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label="<svg aria-labelledby>",
+                ratio=0.0,
+                minimum=NON_TEXT_AA_MIN_RATIO,
+                detail="Root <svg> must declare non-empty aria-labelledby referencing <title> and <desc>",
+            )
+        )
+    else:
+        for ref_id in labelled_by:
+            target = elements_by_id.get(ref_id)
+            if target is None:
+                failures.append(
+                    ContrastFailure(
+                        source=source,
+                        label="<svg aria-labelledby>",
+                        ratio=0.0,
+                        minimum=NON_TEXT_AA_MIN_RATIO,
+                        detail=f"aria-labelledby references missing id {ref_id!r}",
+                    )
+                )
+            elif not "".join(target.itertext()).strip():
+                failures.append(
+                    ContrastFailure(
+                        source=source,
+                        label=f"<{_local_tag(target.tag)} id={ref_id!r}>",
+                        ratio=0.0,
+                        minimum=NON_TEXT_AA_MIN_RATIO,
+                        detail=f"aria-labelledby target {ref_id!r} must have non-empty text",
+                    )
+                )
+
+    for required_tag in ("title", "desc"):
+        matched_elem = next((child for child in root if _local_tag(child.tag) == required_tag), None)
+        if matched_elem is None or not "".join(matched_elem.itertext()).strip():
+            failures.append(
+                ContrastFailure(
+                    source=source,
+                    label=f"<{required_tag}>",
+                    ratio=0.0,
+                    minimum=NON_TEXT_AA_MIN_RATIO,
+                    detail=f"Root <svg> must contain a non-empty <{required_tag}> element",
+                )
+            )
+
+    return failures
+
+
+def _collect_linear_gradients(
+    root: ET.Element,
+    *,
+    active_stop_rules: list[CssRule],
+    custom_vars: dict[str, str],
+) -> dict[str, list[tuple[str, str | None, str | None, float]]]:
+    """Resolve ``<linearGradient>`` stop colors and opacities for the active mode."""
+    gradients: dict[str, list[tuple[str, str | None, str | None, float]]] = {}
+
+    def walk_defs(
+        elem: ET.Element,
+        elem_tag: str,
+        ancestors: list[tuple[ET.Element, str, bool]],
+        is_first: bool,
+    ) -> None:
+        next_ancestors = [*ancestors, (elem, elem_tag, is_first)]
+        if elem_tag == "linearGradient":
+            grad_id = elem.attrib.get("id", "").strip()
+            if grad_id:
+                stops: list[tuple[str, str | None, str | None, float]] = []
+                seen_stop = False
+                for child in elem:
+                    if _local_tag(child.tag) != "stop":
+                        continue
+                    stop_first = not seen_stop
+                    seen_stop = True
+                    offset = child.attrib.get("offset", "")
+                    stop_opacity = _parse_float(child.attrib.get("stop-opacity"), 1.0)
+                    resolved_color: str | None = None
+                    missing_var: str | None = None
+                    if active_stop_rules:
+                        css_val, missing_var = _resolve_element_prop(
+                            "stop-color",
+                            active_stop_rules,
+                            custom_vars,
+                            next_ancestors,
+                            child,
+                            elem_tag="stop",
+                            is_first_of_type=stop_first,
+                        )
+                        if css_val is not None:
+                            resolved_color = css_val
+                    if missing_var is None and resolved_color is None:
+                        resolved_color = child.attrib.get("stop-color", "#000000")
+                    stops.append((offset, resolved_color, missing_var, stop_opacity))
+                gradients[grad_id] = stops
+            return
+
+        seen_tags: set[str] = set()
+        for child in elem:
+            ctag = _local_tag(child.tag)
+            child_first = ctag not in seen_tags
+            seen_tags.add(ctag)
+            walk_defs(child, ctag, next_ancestors, child_first)
+
+    walk_defs(root, _local_tag(root.tag), [], True)
+    return gradients
+
+
 def _check_svg_mode(
     source: str,
     root: ET.Element,
@@ -525,7 +658,7 @@ def _check_svg_mode(
     high_contrast: bool,
     rules: list[CssRule],
 ) -> list[ContrastFailure]:
-    """Check WCAG contrast for every ``<text>`` and ``<tspan>`` in one rendering mode."""
+    """Check WCAG contrast for every ``<text>``, ``<tspan>``, and gradient ``<rect>`` in one mode."""
     shapes: list[SvgShape] = []
     failures: list[ContrastFailure] = []
     custom_vars = _resolve_custom_vars(rules, mode) if mode != "fallback" else {}
@@ -537,6 +670,20 @@ def _check_svg_mode(
         ]
         if mode != "fallback"
         else []
+    )
+    active_stop_rules = (
+        [
+            r
+            for r in rules
+            if r.selector != ":root" and "stop-color" in r.declarations and _media_matches_mode(r.media, mode)
+        ]
+        if mode != "fallback"
+        else []
+    )
+    gradients = _collect_linear_gradients(
+        root,
+        active_stop_rules=active_stop_rules,
+        custom_vars=custom_vars,
     )
     default_canvas: RGB = (0.0, 0.0, 0.0) if mode in {"dark", "hc_dark"} else (255.0, 255.0, 255.0)
 
@@ -591,7 +738,75 @@ def _check_svg_mode(
                         detail=f"Missing CSS custom property {missing_var!r}",
                     )
                 )
-            elif fill_str and not fill_str.startswith("url(") and fill_str != "none":
+            elif fill_str and fill_str.startswith("url("):
+                url_match = URL_REF_RE.match(fill_str.strip())
+                if url_match is not None:
+                    grad_id = url_match.group(1)
+                    rx = cur_x + _parse_float(elem.attrib.get("x"))
+                    ry = cur_y + _parse_float(elem.attrib.get("y"))
+                    rw = _parse_float(elem.attrib.get("width"))
+                    rh = _parse_float(elem.attrib.get("height"))
+                    bg_rgb = _background_at(rx + rw / 2.0, ry + rh / 2.0, shapes, default_canvas)
+                    rect_opacity = _parse_float(elem.attrib.get("fill-opacity"), 1.0)
+                    prefix = f"[{mode}] " if mode != "fallback" else ""
+                    stops = gradients.get(grad_id)
+                    if not stops:
+                        failures.append(
+                            ContrastFailure(
+                                source=source,
+                                label=f'{prefix}<rect fill="url(#{grad_id})">',
+                                ratio=0.0,
+                                minimum=NON_TEXT_AA_MIN_RATIO,
+                                detail=f"Unresolved or empty <linearGradient id={grad_id!r}>",
+                            )
+                        )
+                    else:
+                        for offset, stop_color_str, stop_missing_var, stop_opacity in stops:
+                            stop_label = f'{prefix}<rect fill="url(#{grad_id})" stop="{offset}">'
+                            if stop_missing_var is not None:
+                                failures.append(
+                                    ContrastFailure(
+                                        source=source,
+                                        label=stop_label,
+                                        ratio=0.0,
+                                        minimum=NON_TEXT_AA_MIN_RATIO,
+                                        detail=f"Missing CSS custom property {stop_missing_var!r}",
+                                    )
+                                )
+                                continue
+                            parsed_stop = parse_color(stop_color_str or "")
+                            if parsed_stop is None:
+                                failures.append(
+                                    ContrastFailure(
+                                        source=source,
+                                        label=stop_label,
+                                        ratio=0.0,
+                                        minimum=NON_TEXT_AA_MIN_RATIO,
+                                        detail=f"unparseable stop-color={stop_color_str!r}",
+                                    )
+                                )
+                                continue
+                            eff_stop = composite(
+                                (
+                                    parsed_stop[0],
+                                    parsed_stop[1],
+                                    parsed_stop[2],
+                                    parsed_stop[3] * stop_opacity * rect_opacity,
+                                ),
+                                bg_rgb,
+                            )
+                            ratio = contrast_ratio(eff_stop, bg_rgb)
+                            if ratio < NON_TEXT_AA_MIN_RATIO:
+                                failures.append(
+                                    ContrastFailure(
+                                        source=source,
+                                        label=stop_label,
+                                        ratio=ratio,
+                                        minimum=NON_TEXT_AA_MIN_RATIO,
+                                        detail=f"stop-color={stop_color_str} on {_format_rgb(bg_rgb)}",
+                                    )
+                                )
+            elif fill_str and fill_str != "none":
                 parsed = parse_color(fill_str)
                 if parsed is not None:
                     opacity = _parse_float(elem.attrib.get("fill-opacity"), 1.0)
@@ -760,10 +975,14 @@ def check_svg_text(
     svg_xml: str,
     *,
     require_theme_style: bool = False,
+    require_semantics: bool = False,
 ) -> list[ContrastFailure]:
-    """Check WCAG contrast for every ``<text>`` and ``<tspan>`` in an SVG document."""
+    """Check WCAG contrast and optional accessibility semantics for an SVG document."""
     root = ET.fromstring(svg_xml)
     failures: list[ContrastFailure] = []
+
+    if require_semantics:
+        failures.extend(_check_svg_semantics(source, root))
 
     style_text = ""
     for elem in root.iter():
@@ -863,6 +1082,7 @@ def run_repo_checks(repo_root: pathlib.Path) -> tuple[int, list[ContrastFailure]
                 rel_str,
                 svg_text,
                 require_theme_style=generator is not None,
+                require_semantics=True,
             )
         )
 
@@ -991,6 +1211,97 @@ def run_self_test() -> int:
     )
     if check_svg_text("synthetic-good.svg", good_svg):
         print("SELF-TEST FAIL: expected compliant SVG text to pass", file=sys.stderr)
+        return 1
+
+    # Verify SVG semantics validation (missing role="img", broken aria-labelledby, missing <desc>).
+    missing_role_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40" aria-labelledby="svg-title svg-desc">'
+        '<title id="svg-title">Chart</title>'
+        '<desc id="svg-desc">Summary text.</desc>'
+        '<rect x="0" y="0" width="120" height="40" fill="#ffffff"/>'
+        "</svg>"
+    )
+    missing_role_failures = check_svg_text("synthetic-no-role.svg", missing_role_svg, require_semantics=True)
+    if not any('role="img"' in f.label for f in missing_role_failures):
+        print("SELF-TEST FAIL: expected missing role='img' to fail", file=sys.stderr)
+        return 1
+
+    broken_labelledby_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40" role="img" aria-labelledby="svg-title missing-id">'
+        '<title id="svg-title">Chart</title>'
+        '<desc id="svg-desc">Summary text.</desc>'
+        '<rect x="0" y="0" width="120" height="40" fill="#ffffff"/>'
+        "</svg>"
+    )
+    broken_labelledby_failures = check_svg_text(
+        "synthetic-broken-labelledby.svg", broken_labelledby_svg, require_semantics=True
+    )
+    if not any("missing-id" in f.detail for f in broken_labelledby_failures):
+        print("SELF-TEST FAIL: expected broken aria-labelledby reference to fail", file=sys.stderr)
+        return 1
+
+    missing_desc_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40" role="img" aria-labelledby="svg-title">'
+        '<title id="svg-title">Chart</title>'
+        '<rect x="0" y="0" width="120" height="40" fill="#ffffff"/>'
+        "</svg>"
+    )
+    missing_desc_failures = check_svg_text("synthetic-no-desc.svg", missing_desc_svg, require_semantics=True)
+    if not any(f.label == "<desc>" for f in missing_desc_failures):
+        print("SELF-TEST FAIL: expected missing <desc> to fail", file=sys.stderr)
+        return 1
+
+    good_semantics_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40" role="img" aria-labelledby="svg-title svg-desc">'
+        '<title id="svg-title">Chart</title>'
+        '<desc id="svg-desc">Summary text.</desc>'
+        '<rect x="0" y="0" width="120" height="40" fill="#ffffff"/>'
+        "</svg>"
+    )
+    if check_svg_text("synthetic-good-semantics.svg", good_semantics_svg, require_semantics=True):
+        print("SELF-TEST FAIL: expected valid SVG semantics to pass", file=sys.stderr)
+        return 1
+
+    if generator is not None:
+        themed_semantics = generator.transform_svg_text(good_semantics_svg)
+        title_pos = themed_semantics.find("<title")
+        desc_pos = themed_semantics.find("<desc")
+        style_pos = themed_semantics.find('<style id="skyborn-theme">')
+        if not (0 <= title_pos < desc_pos < style_pos):
+            print("SELF-TEST FAIL: generator must keep <title> and <desc> before <style>", file=sys.stderr)
+            return 1
+
+    # Verify sub-3.0:1 <linearGradient> bar stops fail in light and dark modes.
+    low_contrast_grad_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="40">'
+        '<style id="skyborn-theme">'
+        '@media (prefers-color-scheme:dark){rect[x="0"][y="0"]{fill:#161b22}'
+        '#bar-grad stop[offset="0%"]{stop-color:#484f58}#bar-grad stop[offset="100%"]{stop-color:#94a3b8}}'
+        '@media (prefers-contrast:more){rect[x="0"][y="0"]{fill:#fff}'
+        '#bar-grad stop[offset="0%"]{stop-color:#595959}#bar-grad stop[offset="100%"]{stop-color:#333}}'
+        '@media (prefers-color-scheme:dark) and (prefers-contrast:more){rect[x="0"][y="0"]{fill:#000}'
+        '#bar-grad stop[offset="0%"]{stop-color:#a1a1aa}#bar-grad stop[offset="100%"]{stop-color:#71717a}}'
+        "</style>"
+        "<defs>"
+        '<linearGradient id="bar-grad" x1="0%" y1="0%" x2="100%" y2="0%">'
+        '<stop offset="0%" stop-color="#cbd5e1"/>'
+        '<stop offset="100%" stop-color="#475569"/>'
+        "</linearGradient>"
+        "</defs>"
+        '<rect x="0" y="0" width="160" height="40" fill="#ffffff"/>'
+        '<rect x="10" y="10" width="100" height="12" fill="url(#bar-grad)"/>'
+        "</svg>"
+    )
+    grad_failures = check_svg_text("synthetic-low-grad.svg", low_contrast_grad_svg)
+    if not any(
+        "[light]" in f.label and "bar-grad" in f.label and 'stop="0%"' in f.label for f in grad_failures
+    ):
+        print("SELF-TEST FAIL: expected sub-3.0:1 light-mode gradient stop to fail", file=sys.stderr)
+        return 1
+    if not any(
+        "[dark]" in f.label and "bar-grad" in f.label and 'stop="0%"' in f.label for f in grad_failures
+    ):
+        print("SELF-TEST FAIL: expected sub-3.0:1 dark-mode gradient stop to fail", file=sys.stderr)
         return 1
 
     print("CONTRAST_SELF_TEST_OK")
