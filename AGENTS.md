@@ -24,16 +24,18 @@ pre-commit run --all-files
 Before opening a pull request, run the canonical verification gates with bytecode disabled and no on-disk caches:
 
 ```bash
-# 1. Diff-aware local static verification (auto-selects Python/Rust lints without local pytest/SSD builds)
+# 1. Diff-aware local static verification (auto-selects Python/Rust/tools/check_contrast.py checks from git diff without local pytest/SSD builds)
 PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --skip-rust --no-pytest
 
 # 2. Full CI-parity hygiene gate (direct ruff check & format --check --no-cache on src tests tools,
-#    mypy --cache-dir=/dev/null on Python 3.10 & 3.12 for src/skybornplot & tools, actionlint, guardrails & CPD <= 1.5%)
+#    mypy --cache-dir=/dev/null on Python 3.10 & 3.12 for src/skybornplot & tools, actionlint,
+#    tools/check_contrast.py, guardrails & CPD <= 1.5%)
 PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --hygiene
 ruff check --no-cache src tests tools
 ruff format --check --no-cache src tests tools
 ruff format --no-cache src tests tools  # auto-format Python files
 mypy --config-file pyproject.toml --python-version 3.12 --no-incremental --cache-dir /dev/null src/skybornplot tools
+PYTHONDONTWRITEBYTECODE=1 python3 -B tools/generate_themed_svgs.py  # regenerate/sync themed SVG assets before running tools/check_contrast.py
 
 # 3. Rust quality & tests (use --ramdisk / ./tools/with_ramdisk.sh on macOS, or run on Linux/CI/compute-node)
 PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --rust-quality --ramdisk

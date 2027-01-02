@@ -48,6 +48,18 @@ DOCS_ONLY_GLOBS: tuple[str, ...] = (
     "tools/generate_themed_svgs.py",
 )
 
+CONTRAST_CHECK_GLOBS: tuple[str, ...] = (
+    "assets/*",
+    "assets/**",
+    "docs/*",
+    "docs/**",
+    "tools/check_*contrast.py",
+    "tools/generate_themed_svgs.py",
+    "src/skybornplot/plotting.py",
+    "src/skybornplot/_core/result.py",
+    "src/skybornplot/_split_axes.py",
+)
+
 GLOBAL_TRIGGER_GLOBS: tuple[str, ...] = (
     "Cargo.toml",
     "Cargo.lock",
@@ -170,6 +182,7 @@ class VerificationPlan:
     clippy_targets: tuple[str, ...]
     type_check: bool
     python_test: bool
+    contrast_check: bool
     full_ci: bool
     use_full_matrix: bool
     rust_os_matrix: tuple[str, ...]
@@ -203,6 +216,7 @@ class VerificationPlan:
             "clippy_targets": list(self.clippy_targets),
             "type_check": self.type_check,
             "python_test": self.python_test,
+            "contrast_check": self.contrast_check,
             "full_ci": self.full_ci,
             "use_full_matrix": self.use_full_matrix,
             "rust_os_matrix": list(self.rust_os_matrix),
@@ -273,6 +287,7 @@ def build_verification_plan(
             clippy_targets=rust_crates,
             type_check=True,
             python_test=True,
+            contrast_check=True,
             full_ci=full_ci,
             use_full_matrix=use_full_matrix,
             rust_os_matrix=rust_os_matrix,
@@ -286,9 +301,12 @@ def build_verification_plan(
     rust_test = False
     type_check = False
     python_test = False
+    contrast_check = False
     has_non_doc = False
 
     for path in normalized:
+        if _matches_any(path, CONTRAST_CHECK_GLOBS):
+            contrast_check = True
         if _matches_any(path, DOCS_ONLY_GLOBS):
             continue
         has_non_doc = True
@@ -300,6 +318,7 @@ def build_verification_plan(
             rust_test = True
             type_check = True
             python_test = True
+            contrast_check = True
             continue
 
         if path.startswith("rust/"):
@@ -346,6 +365,7 @@ def build_verification_plan(
             rust_test = True
             type_check = True
             python_test = True
+            contrast_check = True
 
     rust_crates = tuple(sorted(pure_set))
     clippy_targets = tuple(sorted(clippy_set))
@@ -367,6 +387,7 @@ def build_verification_plan(
         clippy_targets=clippy_targets,
         type_check=type_check,
         python_test=python_test,
+        contrast_check=contrast_check,
         full_ci=full_ci,
         use_full_matrix=use_full_matrix,
         rust_os_matrix=rust_os_matrix,
@@ -644,6 +665,9 @@ def build_local_commands(
                     "tests/test_ci_guardrails.py",
                 ]
             )
+
+    if plan.contrast_check:
+        commands.append([py_exe, "-B", "tools/check_contrast.py"])
 
     if not skip_rust and (plan.rust_quality or plan.rust_test):
         prefix = ["./tools/with_ramdisk.sh"] if use_ramdisk and sys.platform == "darwin" else []
