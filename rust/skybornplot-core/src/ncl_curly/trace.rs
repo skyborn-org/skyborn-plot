@@ -1,6 +1,6 @@
 //! Curly-vector streamline integration, curve validation, and parallel batch tracing.
 
-use rayon::prelude::*;
+use crate::common::parallel::map_tasks_with_state;
 
 use super::grid::{jacobian_det_is_valid, sample_state, GridInfo, SampleState};
 use super::{
@@ -1619,13 +1619,11 @@ pub fn trace_ncl_glyphs_batch_with_config(
     }
 
     let n_chunks = n_centers.div_ceil(TRACE_BATCH_CHUNK_SIZE);
-    let chunks: Vec<ChunkBatchOutput> = (0..n_chunks)
-        .into_par_iter()
-        .map(|chunk_idx| {
+    let chunks: Vec<ChunkBatchOutput> =
+        map_tasks_with_state(n_chunks, &TraceScratch::new, &|scratch, chunk_idx| {
             let start = chunk_idx * TRACE_BATCH_CHUNK_SIZE;
             let end = (start + TRACE_BATCH_CHUNK_SIZE).min(n_centers);
             let count = end - start;
-            let mut scratch = TraceScratch::new();
             let mut out = ChunkBatchOutput {
                 data_points: Vec::with_capacity(count * 32),
                 display_points: Vec::with_capacity(count * 32),
@@ -1652,7 +1650,7 @@ pub fn trace_ncl_glyphs_batch_with_config(
                 viewport_width,
                 viewport_height,
                 &control,
-                &mut scratch,
+                scratch,
                 &mut out.data_points,
                 &mut out.display_points,
                 &mut out.valid_indices,
@@ -1660,8 +1658,7 @@ pub fn trace_ncl_glyphs_batch_with_config(
             );
 
             out
-        })
-        .collect();
+        });
 
     let mut total_coords = 0usize;
     let mut valid_count = 0usize;

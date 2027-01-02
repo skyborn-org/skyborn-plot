@@ -257,7 +257,7 @@ jobs:
           SIZE=$(python -B -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$WHL")
           echo "Wheel: $WHL ($SIZE bytes)"
           if [ "${FULL_CI}" = "true" ]; then
-            test "$SIZE" -le 4194304
+            test "$SIZE" -le 3145728
           fi
           python -B -m pip install --no-deps --force-reinstall --no-cache-dir "$WHL"
           python -B -c 'import sys, zipfile; names = set(zipfile.ZipFile(sys.argv[1]).namelist()); assert "skybornplot/py.typed" in names and "skybornplot/_plot_rs.pyi" in names, sorted(n for n in names if n.endswith(("py.typed", ".pyi")))' "$WHL"
@@ -265,6 +265,9 @@ jobs:
             SO=$(python -B -c 'import skybornplot._plot_rs as m; print(m.__file__)')
             if ldd "$SO" | grep -iE '(^|[[:space:]/])lib(gfortran|openblas|gomp|omp|cairo|png|freetype|geos|proj|eccodes|netcdf|hdf5)'; then
               exit 1
+            fi
+            if [ "${FULL_CI}" = "true" ]; then
+              python -B tools/profile_rust_symbols.py --so "$SO" --wheel "$WHL" --max-wheel-bytes 3145728 --max-rayon-syms 120 --summary "$GITHUB_STEP_SUMMARY"
             fi
           fi
 
@@ -354,7 +357,7 @@ jobs:
           test -n "$WHL"
           SIZE=$(python -B -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$WHL")
           echo "Wheel: $WHL ($SIZE bytes)"
-          test "$SIZE" -le 4194304
+          test "$SIZE" -le 3145728
           python -B -m pip install --no-deps --force-reinstall --no-cache-dir "$WHL"
           python -B -c 'import sys, zipfile; names = set(zipfile.ZipFile(sys.argv[1]).namelist()); assert "skybornplot/py.typed" in names and "skybornplot/_plot_rs.pyi" in names, sorted(n for n in names if n.endswith(("py.typed", ".pyi")))' "$WHL"
           SO=$(python -B -c 'import skybornplot._plot_rs as m; print(m.__file__)')

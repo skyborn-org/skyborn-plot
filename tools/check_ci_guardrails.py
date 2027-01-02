@@ -51,6 +51,11 @@ RUST_MILESTONE_TEST_RE = re.compile(r"\bfn\s+test_(?:phase|audit)")
 PY_MILESTONE_TEST_RE = re.compile(r"\bdef\s+test_(?:phase|audit)")
 INTERNAL_LIB_NAME_RE = re.compile(r"(?:^|_)(?:numpy|np|xarray|xr|dask)(?:_|$)", re.IGNORECASE)
 APPROVED_INTERNAL_LIB_SHIMS = frozenset({"_is_xarray_dataarray"})
+BARE_RAYON_ALLOWLIST = frozenset({"rust/skybornplot-core/src/common/parallel.rs"})
+BARE_RAYON_RE = re.compile(
+    r"\.(?:into_par_iter|par_iter(?:_mut)?|par_chunks(?:_exact)?(?:_mut)?)\s*\(|\brayon::|\buse\s+rayon\b"
+)
+CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 OVERSIZED_FILE_LINE_THRESHOLD = 3000
 TEST_ISSUE_SUFFIX_RE = re.compile(r"^test_.*_[0-9]+\.py$")
 ROADMAP_STAGE_FILENAME_RE = re.compile(
@@ -1043,6 +1048,68 @@ def check_workflow_pinning_source(source: str, label: str) -> list[str]:
     return errors
 
 
+def check_bare_rayon_source(source: str, label: str) -> list[str]:
+    """Flag bare Rayon calls outside the centralized parallel dispatcher and #[cfg(test)]."""
+    if label in BARE_RAYON_ALLOWLIST:
+        return []
+    errors: list[str] = []
+    pending_cfg_test = False
+    in_cfg_test = False
+    cfg_brace_depth = 0
+    cfg_saw_open_brace = False
+    for lineno, raw_line in enumerate(source.splitlines(), 1):
+        code = raw_line.split("//", 1)[0]
+        stripped = code.strip()
+        if pending_cfg_test or in_cfg_test:
+            opens = code.count("{")
+            closes = code.count("}")
+            if pending_cfg_test:
+                if opens > 0:
+                    pending_cfg_test = False
+                    in_cfg_test = True
+                    cfg_saw_open_brace = True
+                    cfg_brace_depth = opens - closes
+                    if cfg_brace_depth <= 0:
+                        in_cfg_test = False
+                        cfg_saw_open_brace = False
+                elif stripped.endswith(";"):
+                    pending_cfg_test = False
+                continue
+            cfg_brace_depth += opens - closes
+            if cfg_saw_open_brace and cfg_brace_depth <= 0:
+                in_cfg_test = False
+                cfg_saw_open_brace = False
+            continue
+        if CFG_TEST_RE.search(stripped):
+            opens = code.count("{")
+            closes = code.count("}")
+            if opens > 0:
+                in_cfg_test = (opens - closes) > 0
+                cfg_saw_open_brace = in_cfg_test
+                cfg_brace_depth = max(0, opens - closes)
+            else:
+                pending_cfg_test = True
+            continue
+        if BARE_RAYON_RE.search(code):
+            errors.append(
+                f"bare Rayon usage outside centralized dispatcher: {label}:{lineno}: {stripped} "
+                "(route through rust/skybornplot-core/src/common/parallel.rs)"
+            )
+    return errors
+
+
+def scan_bare_rayon_usage(root: pathlib.Path) -> list[str]:
+    """Enforce centralized Rayon dispatch across non-test Rust source files."""
+    errors: list[str] = []
+    for path in _iter_tracked_files(root, ("rust",)):
+        if path.suffix != ".rs" or path.name == "tests.rs":
+            continue
+        rel = path.relative_to(root).as_posix()
+        source = path.read_text(encoding="utf-8", errors="ignore")
+        errors.extend(check_bare_rayon_source(source, rel))
+    return errors
+
+
 def scan_workflow_pinning(root: pathlib.Path) -> list[str]:
     """Fail if GitHub Actions workflows use floating refs, :latest images, or unverified downloads."""
     errors: list[str] = []
@@ -1192,6 +1259,18 @@ def run_self_test() -> None:
     )
     assert check_diff_added_line("rust/skybornplot-py/src/contour_py.rs", "20", "py.detach(|| work())")
     assert check_diff_added_line("rust/skybornplot-py/src/lib.rs", "20", "py.detach(|| work())") is None
+    assert check_bare_rayon_source(
+        "use rayon::prelude::*;\nfn f(x: &mut [f64]) { x.par_chunks_mut(4); }\n",
+        "rust/skybornplot-core/src/contour.rs",
+    )
+    assert not check_bare_rayon_source(
+        "rayon::scope(|_| {});\n",
+        "rust/skybornplot-core/src/common/parallel.rs",
+    )
+    assert not check_bare_rayon_source(
+        "#[cfg(test)]\nmod tests { use rayon::prelude::*; }\n",
+        "rust/skybornplot-core/src/contour.rs",
+    )
     assert check_oversized_file_growth("src/skybornplot/vector.py", 3050, 3100) is not None
     assert check_oversized_file_growth("src/skybornplot/vector.py", 3100, 3050) is None
 
@@ -1235,6 +1314,7 @@ def run_all(root: pathlib.Path, base_ref: str | None = None) -> list[str]:
     errors.extend(scan_internal_lib_helper_names(root))
     errors.extend(scan_test_filename_issue_suffixes(root))
     errors.extend(scan_roadmap_stage_filenames(root))
+    errors.extend(scan_bare_rayon_usage(root))
     errors.extend(scan_workflow_pinning(root))
     if base_ref:
         errors.extend(scan_pr_diff(root, base_ref))

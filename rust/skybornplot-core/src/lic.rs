@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use rayon::prelude::*;
+use crate::common::parallel::{for_each_chunks_mut, for_each_chunks_mut_2};
 
 use crate::common::prng::splitmix64_f64;
 use crate::common::rgba::map_scalar_to_rgba_lut;
@@ -437,13 +437,11 @@ fn run_lic_rk2_grid(grid: &[LicPixel], width: usize, height: usize, cfg: &LicCon
 
     let mut lic = vec![f64::NAN; total];
     if total >= cfg.parallel_min_pixels {
-        lic.par_chunks_exact_mut(width)
-            .enumerate()
-            .for_each(|(row, dst)| {
-                for (col, slot) in dst.iter_mut().enumerate() {
-                    *slot = integrate_lic_pixel(col, row, width, height, grid, &weights, step_f32);
-                }
-            });
+        for_each_chunks_mut(&mut lic, width, &|row, dst| {
+            for (col, slot) in dst.iter_mut().enumerate() {
+                *slot = integrate_lic_pixel(col, row, width, height, grid, &weights, step_f32);
+            }
+        });
     } else {
         for (row, dst) in lic.chunks_exact_mut(width).enumerate() {
             for (col, slot) in dst.iter_mut().enumerate() {
@@ -476,12 +474,15 @@ where
     let mut scalar_out = vec![f64::NAN; total];
 
     if total >= cfg.parallel_min_pixels {
-        grid.par_chunks_exact_mut(width)
-            .zip(scalar_out.par_chunks_exact_mut(width))
-            .enumerate()
-            .for_each(|(row, (grid_row, sc_row))| {
+        for_each_chunks_mut_2(
+            &mut grid,
+            width,
+            &mut scalar_out,
+            width,
+            &|row, grid_row, sc_row| {
                 fill_row(row, grid_row, sc_row);
-            });
+            },
+        );
     } else {
         for (row, (grid_row, sc_row)) in grid
             .chunks_exact_mut(width)
@@ -698,19 +699,16 @@ pub fn compute_lic_projected(
             let mut lbuf = vec![f64::NAN; total];
             let mut tbuf = vec![f64::NAN; total];
             if total >= cfg.parallel_min_pixels {
-                lbuf.par_chunks_exact_mut(width)
-                    .zip(tbuf.par_chunks_exact_mut(width))
-                    .enumerate()
-                    .for_each(|(row, (lr, tr))| {
-                        let py = ext[1] + ((row as f64) + 0.5) * dy;
-                        for col in 0..width {
-                            let px = ext[0] + ((col as f64) + 0.5) * dx;
-                            if let Some((lon_v, lat_v)) = p.inverse(px, py, &rcfg) {
-                                lr[col] = lon_v;
-                                tr[col] = lat_v;
-                            }
+                for_each_chunks_mut_2(&mut lbuf, width, &mut tbuf, width, &|row, lr, tr| {
+                    let py = ext[1] + ((row as f64) + 0.5) * dy;
+                    for col in 0..width {
+                        let px = ext[0] + ((col as f64) + 0.5) * dx;
+                        if let Some((lon_v, lat_v)) = p.inverse(px, py, &rcfg) {
+                            lr[col] = lon_v;
+                            tr[col] = lat_v;
                         }
-                    });
+                    }
+                });
             } else {
                 for (row, (lr, tr)) in lbuf
                     .chunks_exact_mut(width)
@@ -946,9 +944,13 @@ pub fn blend_lic_rgba(
     };
 
     if n_pix >= cfg.parallel_min_pixels {
-        out.par_chunks_exact_mut(4)
-            .enumerate()
-            .for_each(|(i, dst)| write_pixel(i, dst));
+        const PIXEL_CHUNK: usize = 256;
+        for_each_chunks_mut(&mut out, PIXEL_CHUNK * 4, &|chunk_idx, dst_chunk| {
+            let start = chunk_idx * PIXEL_CHUNK;
+            for (offset, dst) in dst_chunk.chunks_exact_mut(4).enumerate() {
+                write_pixel(start + offset, dst);
+            }
+        });
     } else {
         for (i, dst) in out.chunks_exact_mut(4).enumerate() {
             write_pixel(i, dst);

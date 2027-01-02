@@ -1,7 +1,7 @@
 //! Native irregular rectilinear grid transforms (`compc <-> data`, `compc <-> display`),
 //! damped 2D Newton inverse stepping, and `<= 24`-step binary-search boundary clipping.
 
-use rayon::prelude::*;
+use crate::common::parallel::for_each_chunks_mut;
 
 use crate::ncl_curly::grid::{
     compute_seam_baselines, edge_dot_nonpositive, finalize_seam_edge, EdgeChunkStats,
@@ -900,16 +900,13 @@ pub fn sample_rectilinear_field_array(
     let point_count = points.len() / 2;
     let mut output = vec![f64::NAN; point_count];
     if point_count >= PARALLEL_SAMPLE_THRESHOLD {
-        output
-            .par_chunks_mut(512)
-            .enumerate()
-            .for_each(|(chunk_idx, out_chunk)| {
-                let start = chunk_idx * 512;
-                for (offset, out_val) in out_chunk.iter_mut().enumerate() {
-                    let idx = start + offset;
-                    *out_val = sample_one(points[idx * 2], points[idx * 2 + 1]);
-                }
-            });
+        for_each_chunks_mut(&mut output, 512, &|chunk_idx, out_chunk| {
+            let start = chunk_idx * 512;
+            for (offset, out_val) in out_chunk.iter_mut().enumerate() {
+                let idx = start + offset;
+                *out_val = sample_one(points[idx * 2], points[idx * 2 + 1]);
+            }
+        });
     } else {
         for (idx, out_val) in output.iter_mut().enumerate() {
             *out_val = sample_one(points[idx * 2], points[idx * 2 + 1]);
@@ -1479,10 +1476,9 @@ pub fn compute_rectilinear_display_cell_valid_with_config(
     };
 
     if use_parallel {
-        cell_valid
-            .par_chunks_mut(cell_nx)
-            .enumerate()
-            .for_each(|(iy, row_out)| eval_row(iy, row_out));
+        for_each_chunks_mut(&mut cell_valid, cell_nx, &|iy, row_out| {
+            eval_row(iy, row_out);
+        });
     } else {
         for (iy, row_out) in cell_valid.chunks_mut(cell_nx).enumerate() {
             eval_row(iy, row_out);

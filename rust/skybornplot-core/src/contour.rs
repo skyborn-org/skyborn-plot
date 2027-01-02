@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 
-use rayon::prelude::*;
+use crate::common::parallel::for_each_chunks_mut_with_state;
 
 use crate::contour_arrows::{
     build_single_path_arrows, fast_hypot, ContourArrowStyle, PathProfile,
@@ -421,6 +421,7 @@ fn build_gaussian_kernel_1d(sigma_pixels: f64, radius: usize) -> Vec<f32> {
         .collect()
 }
 
+#[inline]
 fn blur_horizontal_row<T: RgbaChannel>(
     src_row: &[T],
     x0: usize,
@@ -452,6 +453,7 @@ fn blur_horizontal_row<T: RgbaChannel>(
     }
 }
 
+#[inline]
 fn blur_vertical_and_pack_row(
     r: usize,
     tmp: &[f32],
@@ -573,29 +575,27 @@ fn blur_shadow_rgba_impl<T: RgbaChannel>(
 
     let padded_len = crop_w + 2 * radius;
     if use_parallel {
-        tmp[active_r0 * crop_w..active_r1 * crop_w]
-            .par_chunks_exact_mut(crop_w)
-            .enumerate()
-            .for_each_init(
-                || vec![0.0_f32; padded_len],
-                |padded_row, (rel_r, out_row)| {
-                    let src_r = scan.r0 + rel_r;
-                    let src_row = &rgba[src_r * row_stride..(src_r + 1) * row_stride];
-                    blur_horizontal_row(src_row, x0, crop_w, radius, &kernel, padded_row, out_row);
-                },
-            );
+        for_each_chunks_mut_with_state(
+            &mut tmp[active_r0 * crop_w..active_r1 * crop_w],
+            crop_w,
+            &|| vec![0.0_f32; padded_len],
+            &|padded_row, rel_r, out_row| {
+                let src_r = scan.r0 + rel_r;
+                let src_row = &rgba[src_r * row_stride..(src_r + 1) * row_stride];
+                blur_horizontal_row(src_row, x0, crop_w, radius, &kernel, padded_row, out_row);
+            },
+        );
 
-        out.par_chunks_exact_mut(crop_w * 4)
-            .enumerate()
-            .for_each_init(
-                || vec![0.0_f32; crop_w],
-                |row_acc, (r, out_row)| {
-                    blur_vertical_and_pack_row(
-                        r, &tmp, crop_w, active_r0, active_r1, radius, &kernel, rgb, row_acc,
-                        out_row,
-                    );
-                },
-            );
+        for_each_chunks_mut_with_state(
+            &mut out,
+            crop_w * 4,
+            &|| vec![0.0_f32; crop_w],
+            &|row_acc, r, out_row| {
+                blur_vertical_and_pack_row(
+                    r, &tmp, crop_w, active_r0, active_r1, radius, &kernel, rgb, row_acc, out_row,
+                );
+            },
+        );
     } else {
         let mut padded_row = vec![0.0_f32; padded_len];
         for (rel_r, out_row) in tmp[active_r0 * crop_w..active_r1 * crop_w]

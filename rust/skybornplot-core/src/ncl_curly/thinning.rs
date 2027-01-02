@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use rayon::prelude::*;
+use crate::common::parallel::{map_tasks, reduce_tree};
 
 use super::spatial_hash::{
     clamp_f64_to_i64, hash_point_seed, validate_viewport_bounds, viewport_inv_scales,
@@ -482,38 +482,37 @@ fn thin_hexbin(
     let winner_map = if point_count >= PARALLEL_HEXBIN_THRESHOLD {
         const CHUNK: usize = 4096;
         let n_chunks = point_count.div_ceil(CHUNK);
-        (0..n_chunks)
-            .into_par_iter()
-            .map(|c| {
-                let start = c * CHUNK;
-                let end = (start + CHUNK).min(point_count);
-                build_hex_map_slice(
-                    display_points,
-                    start,
-                    end,
-                    origin_x,
-                    origin_y,
-                    inv_x,
-                    inv_y,
-                    spacing,
-                    inv_spacing,
-                    priority,
-                )
-            })
-            .reduce(HashMap::new, |mut acc, part| {
-                if acc.len() < part.len() {
-                    let mut big = part;
-                    for (_k, v) in acc {
-                        insert_hex_winner(&mut big, v);
-                    }
-                    big
-                } else {
-                    for (_k, v) in part {
-                        insert_hex_winner(&mut acc, v);
-                    }
-                    acc
+        let parts = map_tasks(n_chunks, &|c| {
+            let start = c * CHUNK;
+            let end = (start + CHUNK).min(point_count);
+            build_hex_map_slice(
+                display_points,
+                start,
+                end,
+                origin_x,
+                origin_y,
+                inv_x,
+                inv_y,
+                spacing,
+                inv_spacing,
+                priority,
+            )
+        });
+        reduce_tree(parts, &|mut acc, part| {
+            if acc.len() < part.len() {
+                let mut big = part;
+                for (_k, v) in acc {
+                    insert_hex_winner(&mut big, v);
                 }
-            })
+                big
+            } else {
+                for (_k, v) in part {
+                    insert_hex_winner(&mut acc, v);
+                }
+                acc
+            }
+        })
+        .unwrap_or_default()
     } else {
         build_hex_map_slice(
             display_points,

@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 
-use rayon::prelude::*;
+use crate::common::parallel::{for_each_chunks_mut_2_with_state, map_tasks_with_state};
 
 use crate::common::spatial_hash::{point_cell_key, DynamicOverflowBuckets};
 
@@ -1229,14 +1229,14 @@ pub fn build_contour_arrows_batch(
     }
 
     let n_chunks = n_segs.div_ceil(CONTOUR_BATCH_CHUNK_SIZE);
-    let chunks: Vec<ChunkArrowOutput> = (0..n_chunks)
-        .into_par_iter()
-        .map(|chunk_idx| {
+    let chunks: Vec<ChunkArrowOutput> = map_tasks_with_state(
+        n_chunks,
+        &ContourArrowScratch::default,
+        &|scratch, chunk_idx| {
             let seg_start = chunk_idx * CONTOUR_BATCH_CHUNK_SIZE;
             let seg_end = (seg_start + CONTOUR_BATCH_CHUNK_SIZE).min(n_segs);
             let seg_count = seg_end - seg_start;
             let est_arrows = seg_count.saturating_mul(arrow_count);
-            let mut scratch = ContourArrowScratch::default();
             let mut heads = Vec::with_capacity(est_arrows.saturating_mul(head_floats));
             let mut meta = Vec::with_capacity(est_arrows.saturating_mul(4));
             let mut counts = Vec::with_capacity(seg_count);
@@ -1261,7 +1261,7 @@ pub fn build_contour_arrows_batch(
                         cos_t,
                         sin_t,
                         min_spacing_override,
-                        &mut scratch,
+                        scratch,
                         &mut heads,
                         &mut meta,
                     )
@@ -1276,8 +1276,8 @@ pub fn build_contour_arrows_batch(
                 meta,
                 counts,
             }
-        })
-        .collect();
+        },
+    );
 
     let total_head_floats: usize = chunks.iter().map(|c| c.heads.len()).sum();
     let total_meta_floats: usize = chunks.iter().map(|c| c.meta.len()).sum();
@@ -2017,14 +2017,14 @@ pub fn select_contour_label_anchors_batch(
             }
         }
     } else {
-        anchors
-            .par_chunks_mut(CONTOUR_BATCH_CHUNK_SIZE * 2)
-            .zip(valid.par_chunks_mut(CONTOUR_BATCH_CHUNK_SIZE))
-            .enumerate()
-            .for_each(|(chunk_idx, (a_chunk, v_chunk))| {
+        for_each_chunks_mut_2_with_state(
+            &mut anchors,
+            CONTOUR_BATCH_CHUNK_SIZE * 2,
+            &mut valid,
+            CONTOUR_BATCH_CHUNK_SIZE,
+            &|| (PathProfile::default(), Vec::with_capacity(16)),
+            &|(profile, occupied), chunk_idx, a_chunk, v_chunk| {
                 let base = chunk_idx * CONTOUR_BATCH_CHUNK_SIZE;
-                let mut profile = PathProfile::default();
-                let mut occupied = Vec::with_capacity(16);
                 for offset in 0..v_chunk.len() {
                     let i = base + offset;
                     let v0 = path_offsets[i];
@@ -2037,15 +2037,16 @@ pub fn select_contour_label_anchors_batch(
                         &arrow_midpoints[m0 * 2..m1 * 2],
                         closed_flags[i],
                         n_candidates,
-                        &mut profile,
-                        &mut occupied,
+                        profile,
+                        occupied,
                     ) {
                         a_chunk[offset * 2] = pt[0];
                         a_chunk[offset * 2 + 1] = pt[1];
                         v_chunk[offset] = true;
                     }
                 }
-            });
+            },
+        );
     }
 
     Ok(LabelAnchorsBatchResult { anchors, valid })

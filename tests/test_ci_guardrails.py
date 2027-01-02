@@ -486,3 +486,57 @@ def test_workflow_hardening_guardrails() -> None:
         "    timeout-minutes: 45\n"
     )
     assert guardrails.check_workflow_pinning_source(valid_block, ".github/workflows/build-wheels.yml") == []
+
+
+def test_bare_rayon_guard_blocks_outside_dispatcher_and_ignores_cfg_test() -> None:
+    assert guardrails.check_bare_rayon_source(
+        "use rayon::prelude::*;\nfn f(buf: &mut [f64]) { buf.par_chunks_mut(8); }\n",
+        "rust/skybornplot-core/src/contour.rs",
+    )
+    assert (
+        guardrails.check_bare_rayon_source(
+            "rayon::join(|| {}, || {});\n",
+            "rust/skybornplot-core/src/common/parallel.rs",
+        )
+        == []
+    )
+    assert (
+        guardrails.check_bare_rayon_source(
+            "#[cfg(test)]\nmod tests {\n    use rayon::prelude::*;\n}\n"
+            "fn bad(v: &[f64]) { let _ = v.par_iter(); }\n",
+            "rust/skybornplot-core/src/contour.rs",
+        )
+        != []
+    )
+    assert guardrails.scan_bare_rayon_usage(REPO_ROOT) == []
+
+
+def test_profile_rust_symbols_formatter_and_prefix_extraction() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "skybornplot_profile_rust_symbols", REPO_ROOT / "tools" / "profile_rust_symbols.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert (
+        mod._extract_prefix("_RNvMs8_NtCsl9rkzLBbpYl_10rayon_core8registryNtB5_12WorkerThread")
+        == "rayon_core"
+    )
+    assert mod._extract_prefix("rayon_core::registry::WorkerThread") == "rayon_core::registry"
+    report = mod.format_report(
+        so_path=None,
+        wheel_path=None,
+        sections={".text": 1_250_000, ".eh_frame": 95_000},
+        total_syms=1690,
+        rayon_syms=72,
+        rayon_bytes=32768,
+        top=[("skybornplot_core", 380_000, 300)],
+        max_wheel_bytes=3_145_728,
+        max_rayon_syms=120,
+    )
+    assert "Rayon: **72**" in report
+    assert "`.text`=1,250,000 B" in report
+    assert "skybornplot_core" in report

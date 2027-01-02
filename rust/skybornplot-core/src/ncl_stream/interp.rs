@@ -259,11 +259,18 @@ impl VectorField2D {
                 }
             };
             if n_nodes >= 16_384 {
-                use rayon::prelude::*;
-                u_scaled
-                    .par_iter_mut()
-                    .zip(v_scaled.par_iter_mut())
-                    .for_each(|(ux, vy)| scale_node(ux, vy));
+                const NODE_CHUNK: usize = 512;
+                crate::common::parallel::for_each_chunks_mut_2(
+                    &mut u_scaled,
+                    NODE_CHUNK,
+                    &mut v_scaled,
+                    NODE_CHUNK,
+                    &|_chunk_idx, u_chunk, v_chunk| {
+                        for (ux, vy) in u_chunk.iter_mut().zip(v_chunk.iter_mut()) {
+                            scale_node(ux, vy);
+                        }
+                    },
+                );
             } else {
                 for (ux, vy) in u_scaled.iter_mut().zip(v_scaled.iter_mut()) {
                     scale_node(ux, vy);

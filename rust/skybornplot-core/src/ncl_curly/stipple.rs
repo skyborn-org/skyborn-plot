@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use rayon::prelude::*;
+use crate::common::parallel::for_each_offset_chunks_mut_2;
 
 use super::spatial_hash::{
     clamp_f64_to_i64, normalize_viewport_dims, splitmix64, splitmix64_f64,
@@ -280,35 +280,17 @@ pub fn generate_cell_candidates(
 
         let mut candidate_points = vec![0.0; total_count * 2];
         let mut source_positions = vec![0usize; total_count];
-        let pts_ptr = candidate_points.as_mut_ptr() as usize;
-        let pos_ptr = source_positions.as_mut_ptr() as usize;
 
         const CELL_CHUNK: usize = 256;
-        cell_plans
-            .par_chunks(CELL_CHUNK)
-            .enumerate()
-            .for_each(|(chunk_idx, plan_chunk)| {
-                let base_cell = chunk_idx * CELL_CHUNK;
-                let chunk_start = offsets[base_cell];
-                let chunk_end = offsets[base_cell + plan_chunk.len()];
-                let chunk_total = chunk_end - chunk_start;
-                // Safety: each chunk owns a strictly disjoint [chunk_start, chunk_end) range.
-                let pts_chunk = unsafe {
-                    std::slice::from_raw_parts_mut(
-                        (pts_ptr as *mut f64).add(chunk_start * 2),
-                        chunk_total * 2,
-                    )
-                };
-                // Safety: each chunk owns a strictly disjoint [chunk_start, chunk_end) range.
-                let pos_chunk = unsafe {
-                    std::slice::from_raw_parts_mut(
-                        (pos_ptr as *mut usize).add(chunk_start),
-                        chunk_total,
-                    )
-                };
-
+        for_each_offset_chunks_mut_2(
+            &mut candidate_points,
+            2,
+            &mut source_positions,
+            &offsets,
+            CELL_CHUNK,
+            &|base_cell, end_cell, pts_chunk, pos_chunk| {
                 let mut local_pos = 0usize;
-                for (offset, &plan) in plan_chunk.iter().enumerate() {
+                for (offset, &plan) in cell_plans[base_cell..end_cell].iter().enumerate() {
                     let count = plan_count(plan);
                     fill_cell(
                         base_cell + offset,
@@ -320,7 +302,8 @@ pub fn generate_cell_candidates(
                     );
                     local_pos += count;
                 }
-            });
+            },
+        );
 
         return Ok(CellCandidatesResult {
             candidate_points,

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use rayon::prelude::*;
+use crate::common::parallel::{for_each_chunks_mut, for_each_chunks_mut_2};
 
 use crate::common::rgba::values_to_rgba_slice;
 
@@ -187,17 +187,14 @@ fn eval_scanline_projected<P: InverseProjection, S: GeoGridSampler>(
     }
 }
 
-#[inline]
-fn run_scanlines<F>(
+#[inline(never)]
+fn run_scanlines(
     width: usize,
     n_pix: usize,
     emit_cell_ids: bool,
     cfg: &RasterConfig,
-    row_fn: F,
-) -> RasterOutput
-where
-    F: Fn(usize, &mut [f64], Option<&mut [i64]>) + Sync,
-{
+    row_fn: &(dyn Fn(usize, &mut [f64], Option<&mut [i64]>) + Sync),
+) -> RasterOutput {
     let mut values = vec![f64::NAN; n_pix];
     let mut cell_ids = if emit_cell_ids {
         Some(vec![-1i64; n_pix])
@@ -207,16 +204,13 @@ where
 
     if n_pix >= cfg.parallel_min_pixels {
         if let Some(ids_buf) = cell_ids.as_mut() {
-            values
-                .par_chunks_exact_mut(width)
-                .zip(ids_buf.par_chunks_exact_mut(width))
-                .enumerate()
-                .for_each(|(row, (vrow, irow))| row_fn(row, vrow, Some(irow)));
+            for_each_chunks_mut_2(&mut values, width, ids_buf, width, &|row, vrow, irow| {
+                row_fn(row, vrow, Some(irow));
+            });
         } else {
-            values
-                .par_chunks_exact_mut(width)
-                .enumerate()
-                .for_each(|(row, vrow)| row_fn(row, vrow, None));
+            for_each_chunks_mut(&mut values, width, &|row, vrow| {
+                row_fn(row, vrow, None);
+            });
         }
     } else if let Some(ids_buf) = cell_ids.as_mut() {
         for (row, (vrow, irow)) in values
@@ -262,7 +256,7 @@ pub fn rasterize_projected<P: InverseProjection, S: GeoGridSampler>(
         n_pix,
         emit_cell_ids,
         cfg,
-        |row, vrow, irow| {
+        &|row, vrow, irow| {
             eval_scanline_projected(row, width, x0, dx, y0, dy, proj, sampler, cfg, vrow, irow);
         },
     ))
@@ -315,7 +309,7 @@ pub fn rasterize_lonlat_grid<S: GeoGridSampler>(
         n_pix,
         emit_cell_ids,
         cfg,
-        |row, vrow, irow| {
+        &|row, vrow, irow| {
             let start = row * width;
             let end = start + width;
             eval_scanline_lonlat(
@@ -385,11 +379,9 @@ pub fn build_cell_edge_rgba(
     let mut out = vec![0u8; out_len];
     let row_bytes = width * 4;
     if n_pix >= cfg.parallel_min_pixels {
-        out.par_chunks_exact_mut(row_bytes)
-            .enumerate()
-            .for_each(|(row, dst_row)| {
-                eval_edge_row(row, width, height, cell_ids, edge_rgba, dst_row);
-            });
+        for_each_chunks_mut(&mut out, row_bytes, &|row, dst_row| {
+            eval_edge_row(row, width, height, cell_ids, edge_rgba, dst_row);
+        });
     } else {
         for (row, dst_row) in out.chunks_exact_mut(row_bytes).enumerate() {
             eval_edge_row(row, width, height, cell_ids, edge_rgba, dst_row);

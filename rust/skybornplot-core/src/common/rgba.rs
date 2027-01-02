@@ -1,6 +1,6 @@
 //! Shared RGBA colormap lookup and alpha-compositing primitives.
 
-use rayon::prelude::*;
+use crate::common::parallel::for_each_chunks_mut;
 
 /// Map one finite scalar value to RGBA bytes using a dense RGBA LUT `(M, 4)`.
 ///
@@ -59,9 +59,10 @@ pub(crate) fn values_to_rgba_slice(
     let inv_span = if span > 0.0 { 1.0 / span } else { 0.0 };
     let mut out = vec![0u8; values.len() * 4];
     if values.len() >= parallel_min_pixels {
-        out.par_chunks_exact_mut(4)
-            .zip(values.par_iter())
-            .for_each(|(dst, &val)| {
+        const PIXEL_CHUNK: usize = 256;
+        for_each_chunks_mut(&mut out, PIXEL_CHUNK * 4, &|chunk_idx, dst_chunk| {
+            let start = chunk_idx * PIXEL_CHUNK;
+            for (dst, &val) in dst_chunk.chunks_exact_mut(4).zip(&values[start..]) {
                 dst.copy_from_slice(&map_scalar_to_rgba_lut(
                     val,
                     vmin,
@@ -69,7 +70,8 @@ pub(crate) fn values_to_rgba_slice(
                     lut,
                     alpha_scale,
                 ));
-            });
+            }
+        });
     } else {
         for (dst, &val) in out.chunks_exact_mut(4).zip(values.iter()) {
             dst.copy_from_slice(&map_scalar_to_rgba_lut(
