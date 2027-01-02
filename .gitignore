@@ -80,6 +80,9 @@ rust/target/
 /*.md
 !README.md
 !AGENTS.md
+!CHANGELOG.md
+!CONTRIBUTING.md
+!SECURITY.md
 
 # Temporary scripts and tools
 /tools/*
