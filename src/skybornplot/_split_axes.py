@@ -96,6 +96,20 @@ def _extract_mappable_target(result: Any, *, require_array: bool = True) -> tupl
     return None
 
 
+def _resolve_colorbar_mappable(mappable: Any) -> ScalarMappable | None:
+    """Resolve a single artist or plotting helper result sequence to a ``ScalarMappable``."""
+    extracted = _extract_mappable_target(mappable, require_array=False)
+    if extracted is not None:
+        return extracted[1]
+    if isinstance(mappable, Sequence) and not isinstance(mappable, (str, bytes, bytearray)):
+        for require_array in (True, False):
+            for item in mappable:
+                extracted = _extract_mappable_target(item, require_array=require_array)
+                if extracted is not None:
+                    return extracted[1]
+    return None
+
+
 class SplitVerticalAxes:
     """A stack of axes ordered visually from top to bottom.
 
@@ -340,16 +354,17 @@ class SplitVerticalAxes:
         """Add a colorbar spanning the whole stack using `add_equal_axes`.
 
         If omitted, `mappable` is the last scalar-mapped result produced by a
-        plotting helper. A Skyborn image or vector result can also be passed
-        explicitly. Pad and width are in figure (or subfigure) coordinates.
+        plotting helper. A Matplotlib scalar mappable, a Skyborn image or vector
+        result, or a tuple returned by a `SplitVerticalAxes` plotting helper can
+        also be passed explicitly. Pad and width are in figure (or subfigure)
+        coordinates.
         """
         from .plotting import add_equal_axes
 
         if mappable is None:
             resolved = self._mappable
         else:
-            extracted = _extract_mappable_target(mappable, require_array=False)
-            resolved = extracted[1] if extracted is not None else None
+            resolved = _resolve_colorbar_mappable(mappable)
         if resolved is None:
             raise ValueError("No scalar mappable available; pass mappable or plot scalar data first")
         if loc not in {"left", "right", "top", "bottom"}:
