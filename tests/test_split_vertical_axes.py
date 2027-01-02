@@ -539,6 +539,55 @@ def test_split_vertical_axes_shadow_contourf_unfixed_norm_updates_proxy_colors(f
     plt.close(split.figure)
 
 
+def test_colorbar_accepts_helper_result_tuples_and_earlier_layer(field):
+    x, y, z = field
+    u = np.ones_like(z)
+    v = np.full_like(z, 0.2)
+
+    split = split_vertical_axes(upper_scale="log")
+    cf_results = split.contourf(x, y, z, levels=7, cmap="plasma")
+    assert split.colorbar(cf_results).mappable is cf_results[0]
+
+    # Overlaying another scalar layer updates self._mappable, but passing the
+    # earlier contourf tuple still attaches the colorbar to the contourf layer.
+    cv_results = split.curly_vector(x, y, u, v, color=z, cmap="viridis", density=0.5)
+    assert split.colorbar().mappable is cv_results[0].lines
+    assert split.colorbar(cv_results).mappable is cv_results[0].lines
+    assert split.colorbar(cf_results).mappable is cf_results[0]
+
+    st_results = split.streamline(x, y, u, v, color=z, cmap="cividis", density=0.5)
+    assert split.colorbar(st_results).mappable is st_results[0].lines
+
+    lic_results = split.lic_plot(x, y, u, v, scalar=z, cmap="magma", resolution=(32, 24), dynamic=False)
+    assert split.colorbar(lic_results).mappable is lic_results[0]._mappable
+
+    # Prefer a populated scalar mappable over an arrayless one in a sequence,
+    # while still accepting a sequence of arrayless ScalarMappable objects.
+    empty_sm = ScalarMappable(norm=Normalize(0.0, 1.0), cmap="viridis")
+    populated_sm = ScalarMappable(norm=Normalize(0.0, 10.0), cmap="plasma")
+    populated_sm.set_array(np.array([1.0, 5.0]))
+    assert split.colorbar((empty_sm, populated_sm)).mappable is populated_sm
+    assert split.colorbar((empty_sm,)).mappable is empty_sm
+
+    plt.close(split.figure)
+
+
+def test_colorbar_rejects_empty_grayscale_and_non_mappable_sequences(field):
+    x, y, z = field
+    u = np.ones_like(z)
+    v = np.full_like(z, 0.2)
+
+    split = split_vertical_axes(upper_scale="log")
+    gray_lic = split.lic_plot(x, y, u, v, scalar=False, resolution=(32, 24), dynamic=False)
+    line_results = split.plot_both(Axes.plot, x, np.linspace(20, 500, len(x)))
+
+    for invalid in ((), [], gray_lic, line_results, (object(), None), "viridis", b"abc", bytearray(b"abc")):
+        with pytest.raises(ValueError, match="No scalar mappable"):
+            split.colorbar(invalid)
+
+    plt.close(split.figure)
+
+
 def test_cold_import_remains_lazy():
     code = (
         "import sys, skybornplot; "
