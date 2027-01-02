@@ -234,8 +234,11 @@ def _resolve_curly_style_aliases(
     norm: Any,
     vmin: Any,
     vmax: Any,
+    hue: Any = None,
 ) -> tuple[Any, Any, Any, Any, float | None, float | None]:
     """Resolve Matplotlib-style curly-vector aliases onto canonical names."""
+    if hue is not None and (color is not None or c is not None):
+        raise ValueError("Use only one of 'hue', 'color', or 'c'")
     if color is not None and c is not None:
         raise ValueError("Use only one of 'c' or 'color'")
     if linewidth is not None and linewidths is not None:

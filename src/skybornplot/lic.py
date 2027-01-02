@@ -105,14 +105,9 @@ def _resolve_lic_dataset_inputs(
     )
     _validate_lic_rectilinear_coords(x_arr, y_arr)
 
-    scalar_source = scalar
-    if isinstance(scalar_source, str):
-        if scalar_source not in dataset:
-            raise KeyError(f"scalar variable {scalar_source!r} not found in Dataset")
-        scalar_source = dataset[scalar_source]
-
     resolved_scalar = _dataset_adapter._prepare_dataset_style_field(
-        scalar_source,
+        scalar,
+        ds=dataset,
         isel=isel,
         expected_shape=u_arr.shape,
         vector_dims=metadata["vector_dims"],

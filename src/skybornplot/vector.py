@@ -54,6 +54,7 @@ if TYPE_CHECKING:  # pragma: no cover
         density: Any
         linewidth: Any
         linewidths: Any
+        hue: Hashable | None
         color: Any
         c: Any
         cmap: Any
@@ -1061,6 +1062,7 @@ _CURLY_VECTOR_OMIT_WHEN_NONE = (
     "v",
     "ax",
     "isel",
+    "hue",
     "color",
     "c",
     "linewidth",
@@ -1183,6 +1185,7 @@ def curly_vector(
     density: Any = 1,
     linewidth: Any = None,
     linewidths: Any = None,
+    hue: Hashable | None = None,
     color: Any = None,
     c: Any = None,
     cmap: Any = None,
@@ -1251,15 +1254,21 @@ def curly_vector(
         low-level engine, ``density=1`` corresponds to the default NCL-like
         sampling density, and a tuple ``(density_x, density_y)`` can be used
         for anisotropic spacing.
-    linewidth : float or 2D array, optional
+    linewidth : float, 2D array, or hashable, optional
         Width of the curved vector shafts. A field array must match the vector
-        grid shape.
-    linewidths : float or 2D array, optional
+        grid shape. On Dataset calls, a variable name in ``ds`` is also
+        accepted.
+    linewidths : float, 2D array, or hashable, optional
         Matplotlib ``quiver``-style alias for ``linewidth``.
-    color : color-like or 2D array, optional
-        Shaft color. If a 2D scalar field is supplied, Skyborn maps it through
-        ``cmap`` and ``norm``.
-    c : color-like or 2D array, optional
+    hue : hashable, optional
+        Dataset-only variable name in ``ds`` used to color the curved vectors
+        through ``cmap`` and ``norm``. Cannot be combined with ``color`` or
+        ``c``.
+    color : color-like, 2D array, or hashable, optional
+        Shaft color. If a 2D scalar field (or a non-color Dataset variable
+        name on Dataset calls) is supplied, Skyborn maps it through ``cmap``
+        and ``norm``.
+    c : color-like, 2D array, or hashable, optional
         Matplotlib-style alias for ``color``.
     cmap, norm
         Colormap and normalization controls used when ``color``/``c`` is a
