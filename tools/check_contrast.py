@@ -23,6 +23,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from types import ModuleType
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -1049,8 +1050,406 @@ def _load_svg_generator(repo_root: pathlib.Path) -> ModuleType | None:
     return module
 
 
+VAR_IN_DECL_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9_-]+)\s*\)")
+
+_DOCS_TEXT_TOKEN_PAIRS: tuple[tuple[str, str], ...] = (
+    ("--ink", "--bg"),
+    ("--ink", "--bg-raised"),
+    ("--ink", "--code-bg"),
+    ("--ink-strong", "--bg"),
+    ("--ink-strong", "--bg-raised"),
+    ("--muted", "--bg"),
+    ("--muted", "--bg-raised"),
+    ("--faint", "--bg"),
+    ("--faint", "--bg-raised"),
+    ("--app-ink", "--bg"),
+    ("--app-ink", "--bg-raised"),
+    ("--invert-fg", "--invert-bg"),
+)
+
+_DOCS_CONTROL_TOKEN_PAIRS: tuple[tuple[str, str], ...] = (
+    ("--line-control", "--bg"),
+    ("--line-control", "--bg-raised"),
+)
+
+
+class _DocsHtmlInspector(HTMLParser):
+    """Collect inline styles and WCAG markup invariants from ``docs/index.html``."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.style_blocks: list[str] = []
+        self._in_style = False
+        self._style_chunks: list[str] = []
+        self.scroll_regions: list[tuple[str, dict[str, str]]] = []
+        self.theme_toggle: dict[str, str] | None = None
+        self.tables: list[dict[str, object]] = []
+        self._table_stack: list[dict[str, object]] = []
+        self._in_caption = False
+        self._caption_chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v if v is not None else "") for k, v in attrs}
+        if tag_l == "style":
+            self._in_style = True
+            self._style_chunks = []
+            return
+        if tag_l == "pre" or (tag_l == "div" and "table-wrap" in attr_map.get("class", "").split()):
+            self.scroll_regions.append((tag_l, attr_map))
+        if attr_map.get("id") == "theme-toggle":
+            self.theme_toggle = attr_map
+        if tag_l == "table":
+            entry: dict[str, object] = {"caption": "", "th_scopes": []}
+            self.tables.append(entry)
+            self._table_stack.append(entry)
+        elif tag_l == "caption" and self._table_stack:
+            self._in_caption = True
+            self._caption_chunks = []
+        elif tag_l == "th" and self._table_stack:
+            scopes = self._table_stack[-1]["th_scopes"]
+            if isinstance(scopes, list):
+                scopes.append(attr_map.get("scope", ""))
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l == "style" and self._in_style:
+            self.style_blocks.append("".join(self._style_chunks))
+            self._in_style = False
+            self._style_chunks = []
+        elif tag_l == "caption" and self._in_caption:
+            if self._table_stack:
+                self._table_stack[-1]["caption"] = "".join(self._caption_chunks).strip()
+            self._in_caption = False
+            self._caption_chunks = []
+        elif tag_l == "table" and self._table_stack:
+            self._table_stack.pop()
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self._style_chunks.append(data)
+        if self._in_caption:
+            self._caption_chunks.append(data)
+
+
+def _extract_docs_theme_tokens(rules: list[CssRule]) -> tuple[dict[str, str], dict[str, str]]:
+    """Extract light and dark CSS custom property maps from parsed HTML ``<style>`` rules."""
+    light_tokens: dict[str, str] = {}
+    dark_tokens: dict[str, str] = {}
+    for rule in rules:
+        if rule.media is not None:
+            continue
+        if rule.selector in {":root", '[data-theme="light"]'}:
+            for prop, val in rule.declarations.items():
+                if prop.startswith("--"):
+                    light_tokens[prop] = val
+        elif rule.selector == '[data-theme="dark"]':
+            for prop, val in rule.declarations.items():
+                if prop.startswith("--"):
+                    dark_tokens[prop] = val
+    return light_tokens, dark_tokens
+
+
+def _resolve_docs_token_color(
+    raw: str,
+    tokens: dict[str, str],
+) -> tuple[RGBA | None, str]:
+    """Resolve a CSS color or ``var(--token)`` expression against ``tokens``."""
+    cleaned = raw.strip()
+    var_match = VAR_REF_RE.match(cleaned)
+    if var_match:
+        tok = var_match.group(1)
+        resolved = tokens.get(tok)
+        if resolved is None:
+            return (None, f"missing CSS token {tok}")
+        parsed = parse_color(resolved)
+        if parsed is None:
+            return (None, f"unparseable color {resolved!r} for {tok}")
+        return (parsed, f"{tok}={resolved}")
+    parsed = parse_color(cleaned)
+    if parsed is None:
+        return (None, f"unparseable color {cleaned!r}")
+    return (parsed, cleaned)
+
+
+def _check_docs_token_pair(
+    source: str,
+    theme: str,
+    tokens: dict[str, str],
+    fg_expr: str,
+    bg_token: str,
+    minimum: float,
+    *,
+    label: str | None = None,
+    opacity: float = 1.0,
+) -> ContrastFailure | None:
+    """Check contrast of ``fg_expr`` (with optional ``opacity``) over ``bg_token``."""
+    fg_rgba, fg_desc = _resolve_docs_token_color(fg_expr, tokens)
+    bg_rgba, bg_desc = _resolve_docs_token_color(f"var({bg_token})", tokens)
+    pair_label = label or f"[{theme}] {fg_expr} on {bg_token}"
+    if fg_rgba is None or bg_rgba is None:
+        return ContrastFailure(
+            source=source,
+            label=pair_label,
+            ratio=0.0,
+            minimum=minimum,
+            detail=f"{fg_desc}; {bg_desc}",
+        )
+    bg_rgb: RGB = (bg_rgba[0], bg_rgba[1], bg_rgba[2])
+    eff_rgba: RGBA = (fg_rgba[0], fg_rgba[1], fg_rgba[2], fg_rgba[3] * max(0.0, min(1.0, opacity)))
+    eff_fg = composite(eff_rgba, bg_rgb)
+    ratio = contrast_ratio(eff_fg, bg_rgb)
+    if ratio < minimum:
+        return ContrastFailure(
+            source=source,
+            label=pair_label,
+            ratio=ratio,
+            minimum=minimum,
+            detail=f"{fg_desc} (opacity={opacity:g}) on {bg_desc}",
+        )
+    return None
+
+
+def _check_docs_css(source: str, rules: list[CssRule]) -> list[ContrastFailure]:
+    """Verify light/dark token contrast, button border, footer opacity, sticky offset, and reduced motion."""
+    failures: list[ContrastFailure] = []
+    light_tokens, dark_tokens = _extract_docs_theme_tokens(rules)
+    themes = (("light", light_tokens), ("dark", dark_tokens))
+
+    for theme_name, tokens in themes:
+        for fg_tok, bg_tok in _DOCS_TEXT_TOKEN_PAIRS:
+            err = _check_docs_token_pair(
+                source, theme_name, tokens, f"var({fg_tok})", bg_tok, NORMAL_AA_MIN_RATIO
+            )
+            if err is not None:
+                failures.append(err)
+        for fg_tok, bg_tok in _DOCS_CONTROL_TOKEN_PAIRS:
+            err = _check_docs_token_pair(
+                source, theme_name, tokens, f"var({fg_tok})", bg_tok, NON_TEXT_AA_MIN_RATIO
+            )
+            if err is not None:
+                failures.append(err)
+
+    # Check .btn border uses --line-control and meets >= 3.0:1 non-text contrast.
+    btn_border_decl = ""
+    for rule in rules:
+        if rule.media is None and rule.selector == ".btn":
+            if "border-color" in rule.declarations:
+                btn_border_decl = rule.declarations["border-color"]
+            elif "border" in rule.declarations:
+                btn_border_decl = rule.declarations["border"]
+    btn_var_match = VAR_IN_DECL_RE.search(btn_border_decl)
+    btn_token = btn_var_match.group(1) if btn_var_match else ""
+    if btn_token != "--line-control":
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label=".btn border token",
+                ratio=0.0,
+                minimum=NON_TEXT_AA_MIN_RATIO,
+                detail=f"Expected .btn border to use var(--line-control), got {btn_border_decl!r}",
+            )
+        )
+    else:
+        for theme_name, tokens in themes:
+            for bg_tok in ("--bg", "--bg-raised"):
+                err = _check_docs_token_pair(
+                    source,
+                    theme_name,
+                    tokens,
+                    f"var({btn_token})",
+                    bg_tok,
+                    NON_TEXT_AA_MIN_RATIO,
+                    label=f"[{theme_name}] .btn border on {bg_tok}",
+                )
+                if err is not None:
+                    failures.append(err)
+
+    # Check .footer-ecosystem__links a span opacity and contrast.
+    footer_span_opacity = 1.0
+    footer_span_color = "var(--muted)"
+    footer_current_span_color = ""
+    for rule in rules:
+        if rule.media is not None:
+            continue
+        if rule.selector == ".footer-ecosystem__links a span":
+            if "opacity" in rule.declarations:
+                footer_span_opacity = _parse_float(rule.declarations["opacity"], 1.0)
+            if "color" in rule.declarations:
+                footer_span_color = rule.declarations["color"]
+        elif rule.selector == '.footer-ecosystem__links a[aria-current="page"] span':
+            if "color" in rule.declarations:
+                footer_current_span_color = rule.declarations["color"]
+
+    if footer_span_opacity < 1.0:
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label=".footer-ecosystem__links a span opacity",
+                ratio=footer_span_opacity,
+                minimum=1.0,
+                detail=f"Compounded opacity={footer_span_opacity:g} lowers footer text contrast; use opacity: 1",
+            )
+        )
+    for theme_name, tokens in themes:
+        err = _check_docs_token_pair(
+            source,
+            theme_name,
+            tokens,
+            footer_span_color,
+            "--bg",
+            NORMAL_AA_MIN_RATIO,
+            label=f"[{theme_name}] .footer-ecosystem__links a span on --bg",
+            opacity=footer_span_opacity,
+        )
+        if err is not None:
+            failures.append(err)
+        if footer_current_span_color:
+            cur_err = _check_docs_token_pair(
+                source,
+                theme_name,
+                tokens,
+                footer_current_span_color,
+                "--bg",
+                NORMAL_AA_MIN_RATIO,
+                label=f'[{theme_name}] .footer-ecosystem__links a[aria-current="page"] span on --bg',
+            )
+            if cur_err is not None:
+                failures.append(cur_err)
+
+    # Check sticky focus clearance (scroll-padding-top on html) and prefers-reduced-motion override.
+    has_scroll_padding = any(
+        rule.media is None
+        and rule.selector == "html"
+        and _parse_float(rule.declarations.get("scroll-padding-top"), 0.0) > 0.0
+        for rule in rules
+    )
+    if not has_scroll_padding:
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label="html scroll-padding-top",
+                ratio=0.0,
+                minimum=1.0,
+                detail="Missing positive scroll-padding-top on html to clear sticky .topbar (WCAG 2.4.11)",
+            )
+        )
+
+    has_reduced_motion = any(
+        rule.media is not None
+        and "prefers-reduced-motion" in rule.media.lower()
+        and "reduce" in rule.media.lower()
+        and rule.selector == "html"
+        and rule.declarations.get("scroll-behavior") == "auto"
+        for rule in rules
+    )
+    if not has_reduced_motion:
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label="@media (prefers-reduced-motion: reduce)",
+                ratio=0.0,
+                minimum=1.0,
+                detail="Missing @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }",
+            )
+        )
+
+    return failures
+
+
+def check_docs_html(source: str, html_text: str) -> list[ContrastFailure]:
+    """Check WCAG 2.2 contrast and markup invariants for ``docs/index.html``."""
+    inspector = _DocsHtmlInspector()
+    inspector.feed(html_text)
+    inspector.close()
+
+    failures: list[ContrastFailure] = []
+    if not inspector.style_blocks:
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label="<style>",
+                ratio=0.0,
+                minimum=NORMAL_AA_MIN_RATIO,
+                detail="Missing inline <style> block in docs HTML",
+            )
+        )
+    else:
+        rules = _parse_css_rules("\n".join(inspector.style_blocks))
+        failures.extend(_check_docs_css(source, rules))
+
+    for idx, (tag, attrs) in enumerate(inspector.scroll_regions, start=1):
+        missing_parts: list[str] = []
+        if attrs.get("tabindex") != "0":
+            missing_parts.append('tabindex="0"')
+        if attrs.get("role") != "region":
+            missing_parts.append('role="region"')
+        if not attrs.get("aria-label", "").strip():
+            missing_parts.append("aria-label")
+        if missing_parts:
+            failures.append(
+                ContrastFailure(
+                    source=source,
+                    label=f"<{tag}> scroll region #{idx}",
+                    ratio=0.0,
+                    minimum=1.0,
+                    detail=f"Missing {', '.join(missing_parts)} for keyboard scrollability (WCAG 2.1.1/1.3.1)",
+                )
+            )
+
+    if inspector.theme_toggle is None:
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label="#theme-toggle",
+                ratio=0.0,
+                minimum=1.0,
+                detail="Missing #theme-toggle button",
+            )
+        )
+    elif inspector.theme_toggle.get("aria-pressed") not in {"true", "false"}:
+        failures.append(
+            ContrastFailure(
+                source=source,
+                label="#theme-toggle aria-pressed",
+                ratio=0.0,
+                minimum=1.0,
+                detail="Missing aria-pressed='true'|'false' on #theme-toggle (WCAG 4.1.2)",
+            )
+        )
+
+    valid_scopes = {"col", "row", "colgroup", "rowgroup"}
+    for idx, table in enumerate(inspector.tables, start=1):
+        caption = table["caption"]
+        if not isinstance(caption, str) or not caption:
+            failures.append(
+                ContrastFailure(
+                    source=source,
+                    label=f"<table> #{idx} <caption>",
+                    ratio=0.0,
+                    minimum=1.0,
+                    detail="Missing non-empty <caption> inside <table> (WCAG 1.3.1)",
+                )
+            )
+        th_scopes = table["th_scopes"]
+        if isinstance(th_scopes, list):
+            for th_idx, scope in enumerate(th_scopes, start=1):
+                if scope not in valid_scopes:
+                    failures.append(
+                        ContrastFailure(
+                            source=source,
+                            label=f"<table> #{idx} <th> #{th_idx} scope",
+                            ratio=0.0,
+                            minimum=1.0,
+                            detail="Missing scope='col' on <th> header cell (WCAG 1.3.1)",
+                        )
+                    )
+
+    return failures
+
+
 def run_repo_checks(repo_root: pathlib.Path) -> tuple[int, list[ContrastFailure]]:
-    """Run WCAG AA/AAA contrast and generator sync checks for all ``assets/*.svg``."""
+    """Run WCAG AA/AAA contrast and sync checks for ``assets/*.svg`` and ``docs/index.html``."""
     checked = 0
     failures: list[ContrastFailure] = []
 
@@ -1085,6 +1484,11 @@ def run_repo_checks(repo_root: pathlib.Path) -> tuple[int, list[ContrastFailure]
                 require_semantics=True,
             )
         )
+
+    docs_html = repo_root / "docs" / "index.html"
+    if docs_html.is_file():
+        checked += 1
+        failures.extend(check_docs_html("docs/index.html", docs_html.read_text(encoding="utf-8")))
 
     return checked, failures
 
@@ -1303,6 +1707,62 @@ def run_self_test() -> int:
     ):
         print("SELF-TEST FAIL: expected sub-3.0:1 dark-mode gradient stop to fail", file=sys.stderr)
         return 1
+
+    # Verify docs/index.html WCAG contrast and markup invariants.
+    good_docs_html = (
+        '<!DOCTYPE html><html lang="en" data-theme="light"><head><style>'
+        ':root, [data-theme="light"] {'
+        "--bg: #f2f1ee; --bg-raised: #faf9f7; --code-bg: #f7f6f2;"
+        "--ink: #101014; --ink-strong: #000000;"
+        "--muted: rgba(16, 16, 20, 0.68); --faint: rgba(16, 16, 20, 0.60);"
+        "--line: rgba(16, 16, 20, 0.16); --line-control: rgba(16, 16, 20, 0.48);"
+        "--app-ink: #0d4f8b; --invert-bg: #101014; --invert-fg: #f2f1ee;"
+        "}"
+        '[data-theme="dark"] {'
+        "--bg: #121316; --bg-raised: #101014; --code-bg: #16181d;"
+        "--ink: #f2f1ee; --ink-strong: #ffffff;"
+        "--muted: rgba(242, 241, 238, 0.68); --faint: rgba(242, 241, 238, 0.58);"
+        "--line: rgba(242, 241, 238, 0.16); --line-control: rgba(242, 241, 238, 0.46);"
+        "--app-ink: #38bdf8; --invert-bg: #ffffff; --invert-fg: #0b0b0c;"
+        "}"
+        "html { scroll-behavior: smooth; scroll-padding-top: 72px; }"
+        "@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }"
+        ".btn { border: 1px solid var(--line-control); }"
+        ".footer-ecosystem__links a span { opacity: 1; color: var(--faint); }"
+        '.footer-ecosystem__links a[aria-current="page"] span { color: var(--app-ink); }'
+        "</style></head><body>"
+        '<button type="button" id="theme-toggle" aria-pressed="false">Theme</button>'
+        '<div class="table-wrap" tabindex="0" role="region" aria-label="API table">'
+        '<table><caption class="sr-only">API</caption><thead><tr><th scope="col">Name</th></tr></thead></table>'
+        "</div>"
+        '<pre tabindex="0" role="region" aria-label="Code example"><code>print(1)</code></pre>'
+        "</body></html>"
+    )
+    if check_docs_html("synthetic-good.html", good_docs_html):
+        print("SELF-TEST FAIL: expected compliant docs HTML to pass", file=sys.stderr)
+        return 1
+
+    html_mutations: tuple[tuple[str, str, str, str], ...] = (
+        ("btn-border", "var(--line-control)", "var(--line)", ".btn border token"),
+        ("footer-opacity", "opacity: 1;", "opacity: 0.72;", ".footer-ecosystem__links a span opacity"),
+        ("scroll-padding", "scroll-padding-top: 72px;", "", "html scroll-padding-top"),
+        (
+            "reduced-motion",
+            "@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }",
+            "",
+            "prefers-reduced-motion",
+        ),
+        ("theme-pressed", 'aria-pressed="false"', "", "#theme-toggle aria-pressed"),
+        ("pre-focus", 'tabindex="0" role="region" aria-label="Code example"', "", "<pre> scroll region"),
+        ("table-caption", '<caption class="sr-only">API</caption>', "", "<caption>"),
+        ("th-scope", 'scope="col"', "", "<th> #1 scope"),
+    )
+    for case_name, old, new, expected_label in html_mutations:
+        mutated = good_docs_html.replace(old, new, 1)
+        mut_failures = check_docs_html(f"synthetic-{case_name}.html", mutated)
+        if not any(expected_label in f.label for f in mut_failures):
+            print(f"SELF-TEST FAIL: expected docs HTML defect {case_name!r} to fail", file=sys.stderr)
+            return 1
 
     print("CONTRAST_SELF_TEST_OK")
     return 0
