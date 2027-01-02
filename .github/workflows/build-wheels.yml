@@ -193,7 +193,8 @@ jobs:
                 fi
               done
               CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_DIST_STRIP=none \
-                /opt/python/cp312-cp312/bin/maturin build --profile "$PROFILE" --strip --out dist --compatibility manylinux2014 -i "${INTERPS[@]}"
+                /opt/python/cp312-cp312/bin/maturin build --profile "$PROFILE" --out dist --compatibility manylinux2014 -i "${INTERPS[@]}"
+              /opt/python/cp312-cp312/bin/python -B tools/strip_wheel.py dist/*.whl
               chmod -R a+rX dist
             '
 
