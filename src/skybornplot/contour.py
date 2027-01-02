@@ -138,21 +138,104 @@ def _gaussian_blur_2d_fallback(
     return blurred
 
 
-def _blur_filter_factory(sigma_points: float, color: Any = None):
+def _get_native_blur_shadow_rgba() -> Any:
+    try:
+        from .contour_core import blur_shadow_rgba
+
+        return blur_shadow_rgba
+    except ImportError:
+        return None
+
+
+def _axes_cache_key(ax: Any) -> Any:
+    if ax is None:
+        return None
+    xlim = ax.get_xlim() if hasattr(ax, "get_xlim") else None
+    ylim = ax.get_ylim() if hasattr(ax, "get_ylim") else None
+    bbox = getattr(ax, "bbox", None)
+    bounds = tuple(float(v) for v in bbox.bounds) if bbox is not None and hasattr(bbox, "bounds") else None
+    return (
+        (float(xlim[0]), float(xlim[1])) if xlim is not None else None,
+        (float(ylim[0]), float(ylim[1])) if ylim is not None else None,
+        bounds,
+    )
+
+
+def _blur_filter_factory(sigma_points: float, color: Any = None, *, ax: Any = None):
     if not np.isfinite(sigma_points) or sigma_points <= 0:
         return None
 
     shadow_rgb: np.ndarray | None = None
+    shadow_rgb_tuple: tuple[float, float, float] | None = None
     if color is not None:
         try:
             shadow_rgb = np.asarray(mcolors.to_rgb(color), dtype=np.float32)
+            shadow_rgb_tuple = (
+                float(shadow_rgb[0]),
+                float(shadow_rgb[1]),
+                float(shadow_rgb[2]),
+            )
         except ValueError:
             shadow_rgb = None
+            shadow_rgb_tuple = None
 
     gaussian_filter_fn: Any = None
+    # Bounded cache for the active (shape, dpi, axes_bounds) key:
+    # (cache_key, {digest: (out, ox, oy)}) with at most 2 digests per key
+    # to avoid ping-pong when Matplotlib's PathCollection triggers agg_filter twice.
+    cache_state: tuple[Any, dict[Any, tuple[np.ndarray, int, int]]] | None = None
 
     def _blur_filter(image, dpi):
-        nonlocal gaussian_filter_fn
+        nonlocal gaussian_filter_fn, cache_state
+        dpi_f = float(dpi)
+        sigma_pixels = sigma_points * dpi_f / 72.0
+        if not np.isfinite(sigma_pixels) or sigma_pixels <= 0.0 or image.size == 0:
+            return image, 0, 0
+
+        cache_key = (image.shape, dpi_f, _axes_cache_key(ax))
+        active_entries = cache_state[1] if (cache_state is not None and cache_state[0] == cache_key) else None
+
+        native_blur = _get_native_blur_shadow_rgba()
+        if native_blur is not None:
+            cached_digest: int | None = None
+            if active_entries:
+                if len(active_entries) == 1:
+                    only_key = next(iter(active_entries))
+                    if isinstance(only_key, int):
+                        cached_digest = only_key
+                else:
+                    # Peek the least-recently-used entry first (alternating D1 -> D2 -> D1 -> D2).
+                    first_key = next(iter(active_entries))
+                    if isinstance(first_key, int):
+                        cached_digest = first_key
+            result = native_blur(
+                image,
+                sigma_pixels,
+                color_rgb=shadow_rgb_tuple,
+                truncate=4.0,
+                cached_digest=cached_digest,
+            )
+            if result is None:
+                cache_state = None
+                return image, 0, 0
+            out, ox, oy, digest = result
+            if out is None and active_entries is not None and digest in active_entries:
+                hit = active_entries.pop(digest)
+                active_entries[digest] = hit
+                return hit
+            if active_entries is not None and digest in active_entries:
+                hit = active_entries.pop(digest)
+                active_entries[digest] = hit
+                return hit
+            entry = (out, int(ox), int(oy))
+            if active_entries is None:
+                cache_state = (cache_key, {digest: entry})
+            else:
+                if len(active_entries) >= 2:
+                    active_entries.pop(next(iter(active_entries)))
+                active_entries[digest] = entry
+            return entry
+
         if gaussian_filter_fn is None:
             try:
                 from scipy.ndimage import gaussian_filter
@@ -161,13 +244,10 @@ def _blur_filter_factory(sigma_points: float, color: Any = None):
             except ImportError:
                 gaussian_filter_fn = _gaussian_blur_2d_fallback
 
-        sigma_pixels = sigma_points * dpi / 72.0
-        if not np.isfinite(sigma_pixels) or sigma_pixels <= 0.0 or image.size == 0:
-            return image, 0, 0
-
         alpha = image[..., 3]
         row_mask = np.any(alpha > 0.0, axis=1)
         if not bool(np.any(row_mask)):
+            cache_state = None
             return image, 0, 0
         col_mask = np.any(alpha > 0.0, axis=0)
 
@@ -184,6 +264,21 @@ def _blur_filter_factory(sigma_points: float, color: Any = None):
         x1 = min(w, c1 + pad)
 
         alpha_crop = np.ascontiguousarray(alpha[y0:y1, x0:x1], dtype=np.float32)
+        rgb = shadow_rgb
+        if rgb is None:
+            nz_cols = np.flatnonzero(alpha[r0] > 0.0)
+            rgb = np.asarray(image[r0, int(nz_cols[0]), :3], dtype=np.float32)
+
+        fallback_digest = (
+            (y0, y1, x0, x1),
+            hash(alpha_crop.tobytes()),
+            tuple(float(c) for c in rgb),
+        )
+        if active_entries is not None and fallback_digest in active_entries:
+            hit = active_entries.pop(fallback_digest)
+            active_entries[fallback_digest] = hit
+            return hit
+
         blurred_alpha = gaussian_filter_fn(
             alpha_crop,
             sigma=sigma_pixels,
@@ -192,18 +287,25 @@ def _blur_filter_factory(sigma_points: float, color: Any = None):
         )
         np.clip(blurred_alpha, 0.0, 1.0, out=blurred_alpha)
 
-        rgb = shadow_rgb
-        if rgb is None:
-            nz_cols = np.flatnonzero(alpha[r0] > 0.0)
-            rgb = np.asarray(image[r0, int(nz_cols[0]), :3], dtype=np.float32)
-
         out = np.empty((y1 - y0, x1 - x0, 4), dtype=np.float32)
         out[..., 0] = rgb[0]
         out[..., 1] = rgb[1]
         out[..., 2] = rgb[2]
         out[..., 3] = blurred_alpha
-        return out, x0, h - y1
+        entry = (out, x0, h - y1)
+        if active_entries is None:
+            cache_state = (cache_key, {fallback_digest: entry})
+        else:
+            if len(active_entries) >= 2:
+                active_entries.pop(next(iter(active_entries)))
+            active_entries[fallback_digest] = entry
+        return entry
 
+    def _clear_cache() -> None:
+        nonlocal cache_state
+        cache_state = None
+
+    setattr(_blur_filter, "_clear_cache", _clear_cache)
     return _blur_filter
 
 
@@ -364,7 +466,9 @@ def _add_layered_shadow_artists(
         dy / 72.0,
         ax.figure.dpi_scale_trans,
     )
-    agg_filter = _blur_filter_factory(float(blur), color=color)
+    blur_f = float(blur)
+    blur_enabled = bool(np.isfinite(blur_f) and blur_f > 0.0)
+    ax_patch = getattr(ax, "patch", None)
 
     # Hoist loop-invariant view bounds, DPI-aware edge width, and hatch color
     view_bounds = _compute_view_bounds(ax, boundary_margin)
@@ -395,7 +499,12 @@ def _add_layered_shadow_artists(
                 transform=transform + offset_transform,
                 zorder=layer_zorder,
             )
-            _apply_artist_filter(shadow_collection, agg_filter)
+            shadow_collection.set_clip_on(True)
+            if ax_patch is not None:
+                shadow_collection.set_clip_path(ax_patch)
+            if blur_enabled:
+                layer_filter = _blur_filter_factory(blur_f, color=color, ax=ax)
+                _apply_artist_filter(shadow_collection, layer_filter)
             ax.add_collection(shadow_collection)
             artists.append(shadow_collection)
 
@@ -435,6 +544,10 @@ def _install_layered_remove_hook(contour_set: Any, artists: list[Any]) -> None:
 
     def _remove(self):
         for artist in list(artists):
+            agg_filter = artist.get_agg_filter() if hasattr(artist, "get_agg_filter") else None
+            clear_cache = getattr(agg_filter, "_clear_cache", None)
+            if callable(clear_cache):
+                clear_cache()
             try:
                 artist.remove()
             except ValueError:

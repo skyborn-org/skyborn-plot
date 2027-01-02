@@ -5,6 +5,8 @@
 
 use std::cmp::Ordering;
 
+use rayon::prelude::*;
+
 use crate::contour_arrows::{
     build_single_path_arrows, fast_hypot, ContourArrowStyle, PathProfile,
     INCOMING_TANGENT_PROBE_FRACTION,
@@ -254,6 +256,438 @@ pub fn build_swept_arrow_segments(
     }
 }
 
+/// Cropped `float32` RGBA shadow buffer and Matplotlib Agg filter offsets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowBlurResult {
+    /// Cropped `float32` RGBA pixels in row-major `(height, width, 4)` order.
+    pub rgba: Vec<f32>,
+    /// Cropped output height.
+    pub height: usize,
+    /// Cropped output width.
+    pub width: usize,
+    /// Horizontal Matplotlib Agg filter offset (`x0`).
+    pub offset_x: isize,
+    /// Vertical Matplotlib Agg filter offset (`full_height - y1`).
+    pub offset_y: isize,
+}
+
+/// Outcome of [`blur_shadow_rgba_f64`] / [`blur_shadow_rgba_f32`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShadowBlurOutcome {
+    /// Empty image, non-positive/non-finite sigma, or no non-zero alpha pixels.
+    Empty,
+    /// Input alpha digest matched `cached_digest`; caller can reuse cached output.
+    CacheHit { digest: u64 },
+    /// Freshly blurred cropped RGBA shadow image and its alpha digest.
+    Blurred {
+        result: ShadowBlurResult,
+        digest: u64,
+    },
+}
+
+const SHADOW_PAR_MIN_PIXELS: usize = 32_768;
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[inline]
+fn fnv_mix_u64(mut hash: u64, value: u64) -> u64 {
+    hash ^= value;
+    hash.wrapping_mul(FNV_PRIME)
+}
+
+trait RgbaChannel: Copy + Sync {
+    fn to_f32(self) -> f32;
+    fn is_positive(self) -> bool;
+}
+
+impl RgbaChannel for f64 {
+    #[inline]
+    fn to_f32(self) -> f32 {
+        self as f32
+    }
+
+    #[inline]
+    fn is_positive(self) -> bool {
+        self > 0.0
+    }
+}
+
+impl RgbaChannel for f32 {
+    #[inline]
+    fn to_f32(self) -> f32 {
+        self
+    }
+
+    #[inline]
+    fn is_positive(self) -> bool {
+        self > 0.0
+    }
+}
+
+struct AlphaBoundsScan {
+    r0: usize,
+    r1: usize,
+    c0: usize,
+    c1: usize,
+    first_rgb: [f32; 3],
+    digest: u64,
+}
+
+fn scan_alpha_bounds_and_digest<T: RgbaChannel>(
+    rgba: &[T],
+    height: usize,
+    width: usize,
+    include_first_rgb_in_digest: bool,
+) -> Option<AlphaBoundsScan> {
+    let mut found = false;
+    let mut r_min = usize::MAX;
+    let mut r_max = 0usize;
+    let mut c_min = usize::MAX;
+    let mut c_max = 0usize;
+    let mut first_rgb = [0.0_f32; 3];
+    let mut hash = fnv_mix_u64(FNV_OFFSET_BASIS, height as u64);
+    hash = fnv_mix_u64(hash, width as u64);
+
+    let row_stride = width.checked_mul(4)?;
+    for (r, row) in rgba.chunks_exact(row_stride).take(height).enumerate() {
+        for (c, px) in row.chunks_exact(4).enumerate() {
+            let alpha = px[3];
+            if alpha.is_positive() {
+                if !found {
+                    found = true;
+                    r_min = r;
+                    first_rgb = [px[0].to_f32(), px[1].to_f32(), px[2].to_f32()];
+                }
+                r_max = r;
+                if c < c_min {
+                    c_min = c;
+                }
+                if c > c_max {
+                    c_max = c;
+                }
+                let a32 = alpha.to_f32();
+                let a_bits = if a32 == 0.0 { 0u32 } else { a32.to_bits() };
+                hash = fnv_mix_u64(hash, ((r as u64) << 32) | (c as u64));
+                hash = fnv_mix_u64(hash, u64::from(a_bits));
+            }
+        }
+    }
+
+    if !found {
+        return None;
+    }
+
+    let r0 = r_min;
+    let r1 = r_max + 1;
+    let c0 = c_min;
+    let c1 = c_max + 1;
+    hash = fnv_mix_u64(hash, r0 as u64);
+    hash = fnv_mix_u64(hash, r1 as u64);
+    hash = fnv_mix_u64(hash, c0 as u64);
+    hash = fnv_mix_u64(hash, c1 as u64);
+    if include_first_rgb_in_digest {
+        for &ch in &first_rgb {
+            let bits = if ch == 0.0 { 0u32 } else { ch.to_bits() };
+            hash = fnv_mix_u64(hash, u64::from(bits));
+        }
+    }
+
+    Some(AlphaBoundsScan {
+        r0,
+        r1,
+        c0,
+        c1,
+        first_rgb,
+        digest: hash,
+    })
+}
+
+fn build_gaussian_kernel_1d(sigma_pixels: f64, radius: usize) -> Vec<f32> {
+    let klen = radius * 2 + 1;
+    let mut kernel_f64 = Vec::with_capacity(klen);
+    let inv_sigma = 1.0 / sigma_pixels;
+    let mut sum = 0.0_f64;
+    let r_isize = radius as isize;
+    for k in -r_isize..=r_isize {
+        let x = (k as f64) * inv_sigma;
+        let w = (-0.5 * x * x).exp();
+        kernel_f64.push(w);
+        sum += w;
+    }
+    let inv_sum = 1.0 / sum;
+    kernel_f64
+        .into_iter()
+        .map(|w| (w * inv_sum) as f32)
+        .collect()
+}
+
+fn blur_horizontal_row<T: RgbaChannel>(
+    src_row: &[T],
+    x0: usize,
+    crop_w: usize,
+    radius: usize,
+    kernel: &[f32],
+    padded_row: &mut [f32],
+    out_row: &mut [f32],
+) {
+    let klen = kernel.len();
+    for v in &mut padded_row[..radius] {
+        *v = 0.0;
+    }
+    for (dst, px) in padded_row[radius..radius + crop_w]
+        .iter_mut()
+        .zip(src_row[x0 * 4..].chunks_exact(4).take(crop_w))
+    {
+        *dst = px[3].to_f32();
+    }
+    for v in &mut padded_row[radius + crop_w..crop_w + 2 * radius] {
+        *v = 0.0;
+    }
+    for (c, out_val) in out_row.iter_mut().enumerate() {
+        let mut acc = 0.0_f32;
+        for (&v, &w) in padded_row[c..c + klen].iter().zip(kernel.iter()) {
+            acc += v * w;
+        }
+        *out_val = acc;
+    }
+}
+
+fn blur_vertical_and_pack_row(
+    r: usize,
+    tmp: &[f32],
+    crop_w: usize,
+    active_r0: usize,
+    active_r1: usize,
+    radius: usize,
+    kernel: &[f32],
+    rgb: [f32; 3],
+    row_acc: &mut [f32],
+    out_row: &mut [f32],
+) {
+    row_acc.fill(0.0);
+    let r_isize = r as isize;
+    let radius_isize = radius as isize;
+    let active_r0_isize = active_r0 as isize;
+    let active_r1_isize = active_r1 as isize;
+
+    for (k, &w) in kernel.iter().enumerate() {
+        let src_r = r_isize + (k as isize) - radius_isize;
+        if src_r >= active_r0_isize && src_r < active_r1_isize {
+            let src_idx = (src_r as usize) * crop_w;
+            let src_slice = &tmp[src_idx..src_idx + crop_w];
+            for (acc, &v) in row_acc.iter_mut().zip(src_slice.iter()) {
+                *acc += w * v;
+            }
+        }
+    }
+
+    for (pixel, &a) in out_row.chunks_exact_mut(4).zip(row_acc.iter()) {
+        pixel[0] = rgb[0];
+        pixel[1] = rgb[1];
+        pixel[2] = rgb[2];
+        pixel[3] = a.clamp(0.0, 1.0);
+    }
+}
+
+fn blur_shadow_rgba_impl<T: RgbaChannel>(
+    rgba: &[T],
+    height: usize,
+    width: usize,
+    sigma_pixels: f64,
+    color_rgb: Option<[f32; 3]>,
+    truncate: f64,
+    cached_digest: Option<u64>,
+) -> ShadowBlurOutcome {
+    if height == 0
+        || width == 0
+        || !sigma_pixels.is_finite()
+        || sigma_pixels <= 0.0
+        || !truncate.is_finite()
+        || truncate <= 0.0
+    {
+        return ShadowBlurOutcome::Empty;
+    }
+
+    let Some(expected_len) = height.checked_mul(width).and_then(|n| n.checked_mul(4)) else {
+        return ShadowBlurOutcome::Empty;
+    };
+    if rgba.len() < expected_len {
+        return ShadowBlurOutcome::Empty;
+    }
+
+    let Some(scan) = scan_alpha_bounds_and_digest(rgba, height, width, color_rgb.is_none()) else {
+        return ShadowBlurOutcome::Empty;
+    };
+
+    if cached_digest == Some(scan.digest) {
+        return ShadowBlurOutcome::CacheHit {
+            digest: scan.digest,
+        };
+    }
+
+    let pad = (truncate * sigma_pixels).ceil().max(0.0) as usize;
+    let y0 = scan.r0.saturating_sub(pad);
+    let y1 = scan.r1.saturating_add(pad).min(height);
+    let x0 = scan.c0.saturating_sub(pad);
+    let x1 = scan.c1.saturating_add(pad).min(width);
+    let crop_h = y1.saturating_sub(y0);
+    let crop_w = x1.saturating_sub(x0);
+    let rgb = color_rgb.unwrap_or(scan.first_rgb);
+    let offset_x = x0 as isize;
+    let offset_y = (height - y1) as isize;
+
+    let radius = (truncate * sigma_pixels + 0.5).floor().max(0.0) as usize;
+    let row_stride = width * 4;
+
+    let mut out = vec![0.0_f32; crop_h * crop_w * 4];
+    if radius == 0 {
+        for (r, out_row) in out.chunks_exact_mut(crop_w * 4).enumerate() {
+            let src_row = &rgba[(y0 + r) * row_stride..(y0 + r + 1) * row_stride];
+            for (dst_px, src_px) in out_row
+                .chunks_exact_mut(4)
+                .zip(src_row[x0 * 4..].chunks_exact(4).take(crop_w))
+            {
+                dst_px[0] = rgb[0];
+                dst_px[1] = rgb[1];
+                dst_px[2] = rgb[2];
+                dst_px[3] = src_px[3].to_f32().clamp(0.0, 1.0);
+            }
+        }
+        return ShadowBlurOutcome::Blurred {
+            result: ShadowBlurResult {
+                rgba: out,
+                height: crop_h,
+                width: crop_w,
+                offset_x,
+                offset_y,
+            },
+            digest: scan.digest,
+        };
+    }
+
+    let kernel = build_gaussian_kernel_1d(sigma_pixels, radius);
+    let mut tmp = vec![0.0_f32; crop_h * crop_w];
+    let active_r0 = scan.r0 - y0;
+    let active_r1 = scan.r1 - y0;
+    let use_parallel = crop_h.saturating_mul(crop_w) >= SHADOW_PAR_MIN_PIXELS;
+
+    let padded_len = crop_w + 2 * radius;
+    if use_parallel {
+        tmp[active_r0 * crop_w..active_r1 * crop_w]
+            .par_chunks_exact_mut(crop_w)
+            .enumerate()
+            .for_each_init(
+                || vec![0.0_f32; padded_len],
+                |padded_row, (rel_r, out_row)| {
+                    let src_r = scan.r0 + rel_r;
+                    let src_row = &rgba[src_r * row_stride..(src_r + 1) * row_stride];
+                    blur_horizontal_row(src_row, x0, crop_w, radius, &kernel, padded_row, out_row);
+                },
+            );
+
+        out.par_chunks_exact_mut(crop_w * 4)
+            .enumerate()
+            .for_each_init(
+                || vec![0.0_f32; crop_w],
+                |row_acc, (r, out_row)| {
+                    blur_vertical_and_pack_row(
+                        r, &tmp, crop_w, active_r0, active_r1, radius, &kernel, rgb, row_acc,
+                        out_row,
+                    );
+                },
+            );
+    } else {
+        let mut padded_row = vec![0.0_f32; padded_len];
+        for (rel_r, out_row) in tmp[active_r0 * crop_w..active_r1 * crop_w]
+            .chunks_exact_mut(crop_w)
+            .enumerate()
+        {
+            let src_r = scan.r0 + rel_r;
+            let src_row = &rgba[src_r * row_stride..(src_r + 1) * row_stride];
+            blur_horizontal_row(
+                src_row,
+                x0,
+                crop_w,
+                radius,
+                &kernel,
+                &mut padded_row,
+                out_row,
+            );
+        }
+
+        let mut row_acc = vec![0.0_f32; crop_w];
+        for (r, out_row) in out.chunks_exact_mut(crop_w * 4).enumerate() {
+            blur_vertical_and_pack_row(
+                r,
+                &tmp,
+                crop_w,
+                active_r0,
+                active_r1,
+                radius,
+                &kernel,
+                rgb,
+                &mut row_acc,
+                out_row,
+            );
+        }
+    }
+
+    ShadowBlurOutcome::Blurred {
+        result: ShadowBlurResult {
+            rgba: out,
+            height: crop_h,
+            width: crop_w,
+            offset_x,
+            offset_y,
+        },
+        digest: scan.digest,
+    }
+}
+
+/// Scan non-zero alpha bounds, run separable 2D Gaussian blur (`cval=0.0`), and pack
+/// cropped `float32` RGBA shadow output from a row-major `f64` `(height, width, 4)` buffer.
+pub fn blur_shadow_rgba_f64(
+    rgba: &[f64],
+    height: usize,
+    width: usize,
+    sigma_pixels: f64,
+    color_rgb: Option<[f32; 3]>,
+    truncate: f64,
+    cached_digest: Option<u64>,
+) -> ShadowBlurOutcome {
+    blur_shadow_rgba_impl(
+        rgba,
+        height,
+        width,
+        sigma_pixels,
+        color_rgb,
+        truncate,
+        cached_digest,
+    )
+}
+
+/// Scan non-zero alpha bounds, run separable 2D Gaussian blur (`cval=0.0`), and pack
+/// cropped `float32` RGBA shadow output from a row-major `f32` `(height, width, 4)` buffer.
+pub fn blur_shadow_rgba_f32(
+    rgba: &[f32],
+    height: usize,
+    width: usize,
+    sigma_pixels: f64,
+    color_rgb: Option<[f32; 3]>,
+    truncate: f64,
+    cached_digest: Option<u64>,
+) -> ShadowBlurOutcome {
+    blur_shadow_rgba_impl(
+        rgba,
+        height,
+        width,
+        sigma_pixels,
+        color_rgb,
+        truncate,
+        cached_digest,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +803,126 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn blur_shadow_rgba_empty_and_invalid_inputs() {
+        let zeros = vec![0.0_f64; 16 * 16 * 4];
+        assert_eq!(
+            blur_shadow_rgba_f64(&zeros, 16, 16, 1.5, Some([0.0, 0.0, 0.0]), 4.0, None),
+            ShadowBlurOutcome::Empty
+        );
+        assert_eq!(
+            blur_shadow_rgba_f64(&[], 0, 0, 1.5, None, 4.0, None),
+            ShadowBlurOutcome::Empty
+        );
+        assert_eq!(
+            blur_shadow_rgba_f64(&zeros, 16, 16, 0.0, None, 4.0, None),
+            ShadowBlurOutcome::Empty
+        );
+        assert_eq!(
+            blur_shadow_rgba_f64(&zeros, 16, 16, f64::NAN, None, 4.0, None),
+            ShadowBlurOutcome::Empty
+        );
+    }
+
+    #[test]
+    fn blur_shadow_rgba_bounds_cache_and_f32_parity() {
+        let (h, w) = (40usize, 50usize);
+        let mut img64 = vec![0.0_f64; h * w * 4];
+        for r in 15..25 {
+            for c in 18..30 {
+                let base = (r * w + c) * 4;
+                img64[base] = 0.25;
+                img64[base + 1] = 0.5;
+                img64[base + 2] = 0.75;
+                img64[base + 3] = 0.6;
+            }
+        }
+        let img32: Vec<f32> = img64.iter().map(|&v| v as f32).collect();
+
+        let out64 = blur_shadow_rgba_f64(&img64, h, w, 1.5, Some([0.1, 0.2, 0.3]), 4.0, None);
+        let (res64, digest64) = match out64 {
+            ShadowBlurOutcome::Blurred { result, digest } => (result, digest),
+            other => panic!("expected Blurred outcome, got {other:?}"),
+        };
+
+        // pad = ceil(4 * 1.5) = 6 -> y0=9, y1=31, x0=12, x1=36
+        assert_eq!(res64.height, 22);
+        assert_eq!(res64.width, 24);
+        assert_eq!(res64.offset_x, 12);
+        assert_eq!(res64.offset_y, (h - 31) as isize);
+        assert!(res64
+            .rgba
+            .chunks_exact(4)
+            .all(|px| (px[0] - 0.1).abs() < 1e-6
+                && (px[1] - 0.2).abs() < 1e-6
+                && (px[2] - 0.3).abs() < 1e-6
+                && px[3] >= 0.0
+                && px[3] <= 1.0));
+
+        // Cache hit when digest matches.
+        assert_eq!(
+            blur_shadow_rgba_f64(
+                &img64,
+                h,
+                w,
+                1.5,
+                Some([0.1, 0.2, 0.3]),
+                4.0,
+                Some(digest64),
+            ),
+            ShadowBlurOutcome::CacheHit { digest: digest64 }
+        );
+
+        // Exact parity between f64 and f32 entry points.
+        let out32 = blur_shadow_rgba_f32(&img32, h, w, 1.5, Some([0.1, 0.2, 0.3]), 4.0, None);
+        let (res32, digest32) = match out32 {
+            ShadowBlurOutcome::Blurred { result, digest } => (result, digest),
+            other => panic!("expected Blurred outcome, got {other:?}"),
+        };
+        assert_eq!(digest32, digest64);
+        assert_eq!(res32, res64);
+
+        // Mutating one alpha pixel invalidates digest.
+        img64[(20 * w + 22) * 4 + 3] = 0.8;
+        match blur_shadow_rgba_f64(
+            &img64,
+            h,
+            w,
+            1.5,
+            Some([0.1, 0.2, 0.3]),
+            4.0,
+            Some(digest64),
+        ) {
+            ShadowBlurOutcome::Blurred { digest, .. } => assert_ne!(digest, digest64),
+            other => panic!("expected cache miss after alpha mutation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn blur_shadow_rgba_tiny_sigma_and_sampled_rgb() {
+        let (h, w) = (10usize, 12usize);
+        let mut img = vec![0.0_f64; h * w * 4];
+        let base = (4 * w + 5) * 4;
+        img[base] = 0.8;
+        img[base + 1] = 0.4;
+        img[base + 2] = 0.2;
+        img[base + 3] = 0.5;
+
+        // sigma = 0.05 -> radius = floor(4*0.05 + 0.5) = 0, pad = ceil(0.2) = 1
+        let outcome = blur_shadow_rgba_f64(&img, h, w, 0.05, None, 4.0, None);
+        let (res, _) = match outcome {
+            ShadowBlurOutcome::Blurred { result, digest } => (result, digest),
+            other => panic!("expected Blurred outcome, got {other:?}"),
+        };
+        assert_eq!(res.height, 3);
+        assert_eq!(res.width, 3);
+        // Center pixel retains exact alpha and sampled RGB
+        let center = (res.width + 1) * 4;
+        assert!((res.rgba[center] - 0.8).abs() < 1e-6);
+        assert!((res.rgba[center + 1] - 0.4).abs() < 1e-6);
+        assert!((res.rgba[center + 2] - 0.2).abs() < 1e-6);
+        assert!((res.rgba[center + 3] - 0.5).abs() < 1e-6);
     }
 }
