@@ -216,3 +216,26 @@ def test_gradient_fill_between_repr_and_html() -> None:
         assert "magma" in html_out
     finally:
         plt.close(fig)
+
+
+def test_repr_html_contrast_tokens_and_scroll_wrapper() -> None:
+    from skybornplot._repr import render_html_card
+
+    html_out = render_html_card(
+        "skybornplot.SplitVerticalAxes",
+        badges=["panels=2"],
+        fields=[("share_x", True)],
+        table=("Panels (2)", ("panel", "ylim", "yscale"), [[0, (0.0, 10.0), "linear"]], 1),
+    )
+    assert "color-scheme: light dark;" in html_out
+    assert "rgba(128, 128, 128, 0.9)" not in html_out
+    assert "rgba(128, 128, 128, 0.85)" not in html_out
+    assert "light-dark(#525252, #b8b8b8)" in html_out
+    assert "@media (prefers-color-scheme: dark)" in html_out
+    assert ".sbp-table-wrap:focus-visible" in html_out
+    assert (
+        "<div class='sbp-table-wrap' tabindex='0' role='region' aria-label='Panels (2)'>"
+        "<table class='sbp-table'><thead><tr>"
+        "<th scope='col'>panel</th><th scope='col'>ylim</th><th scope='col'>yscale</th>"
+        "</tr></thead>"
+    ) in html_out
