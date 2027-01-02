@@ -606,3 +606,76 @@ def test_profile_rust_symbols_formatter_and_prefix_extraction() -> None:
     assert "Rayon: **72**" in report
     assert "`.text`=1,250,000 B" in report
     assert "skybornplot_core" in report
+
+
+def test_profile_rust_symbols_fails_loudly_without_symbols(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import subprocess
+
+    profiler = _load_tool("skybornplot_profile_rust_symbols_cli", "tools/profile_rust_symbols.py")
+    fake_so = tmp_path / "lib_plot_rs.so"
+    fake_so.write_bytes(b"placeholder")
+
+    monkeypatch.setattr(profiler.shutil, "which", lambda name: "/usr/bin/nm" if name == "nm" else None)
+    monkeypatch.setattr(
+        profiler.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="",
+            stderr="nm: no symbols\n",
+        ),
+    )
+    assert profiler.main(["--so", str(fake_so), "--require-symbols"]) == 1
+    assert "0 defined symbols" in capsys.readouterr().err
+
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "120"]) == 1
+    assert "0 defined symbols" in capsys.readouterr().err
+
+    assert profiler.main(["--so", str(tmp_path / "missing.so"), "--max-rayon-syms", "120"]) == 1
+    assert "extension library not found" in capsys.readouterr().err
+
+    assert profiler.main(["--max-rayon-syms", "120"]) == 1
+    assert "--so is required" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        profiler.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="file format not recognized\n",
+        ),
+    )
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "120"]) == 1
+    assert "exit=1" in capsys.readouterr().err
+
+    monkeypatch.setattr(profiler.shutil, "which", lambda _name: None)
+    assert profiler.main(["--so", str(fake_so), "--require-symbols"]) == 1
+    assert "neither 'nm' nor 'llvm-nm'" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        profiler.shutil,
+        "which",
+        lambda name: "/usr/bin/llvm-nm" if name == "llvm-nm" else None,
+    )
+    monkeypatch.setattr(
+        profiler.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=("128 T skybornplot_core::contour::render\n64 T rayon_core::registry::WorkerThread\n"),
+            stderr="",
+        ),
+    )
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "1", "--require-symbols"]) == 0
+    assert "Symbols: **2** defined, Rayon: **1**" in capsys.readouterr().out
+
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "0", "--require-symbols"]) == 1
+    assert "exceeds cap 0" in capsys.readouterr().err

@@ -55,13 +55,19 @@ def measure_sections(so_path: pathlib.Path) -> dict[str, int]:
     return sections
 
 
-def measure_symbols(
+def _find_nm_binary() -> str | None:
+    """Locate `nm` or fall back to `llvm-nm`."""
+    return shutil.which("nm") or shutil.which("llvm-nm")
+
+
+def _measure_symbols_checked(
     so_path: pathlib.Path, top_n: int = 15
-) -> tuple[int, int, int, list[tuple[str, int, int]]]:
-    """Summarize defined ELF symbols, Rayon symbol count/bytes, and top prefixes."""
-    nm_bin = shutil.which("nm")
+) -> tuple[int, int, int, list[tuple[str, int, int]], str | None]:
+    """Summarize defined ELF symbols and return an optional diagnostic error string."""
+    nm_bin = _find_nm_binary()
     if nm_bin is None:
-        return 0, 0, 0, []
+        return 0, 0, 0, [], "neither 'nm' nor 'llvm-nm' is available, cannot verify symbol counts"
+    nm_name = pathlib.Path(nm_bin).name
     proc = subprocess.run(
         [nm_bin, "--defined-only", "--demangle", "--size-sort", "-t", "d", str(so_path)],
         text=True,
@@ -69,7 +75,8 @@ def measure_symbols(
         check=False,
     )
     if proc.returncode != 0:
-        return 0, 0, 0, []
+        detail = proc.stderr.strip() or "command failed"
+        return 0, 0, 0, [], f"{nm_name} failed for {so_path} (exit={proc.returncode}: {detail})"
 
     totals: Counter[str] = Counter()
     counts: Counter[str] = Counter()
@@ -93,7 +100,25 @@ def measure_symbols(
         totals[prefix] += sz
         counts[prefix] += 1
 
+    if total_syms == 0:
+        detail = proc.stderr.strip() or "no defined symbols"
+        return (
+            0,
+            0,
+            0,
+            [],
+            f"{nm_name} returned 0 defined symbols for {so_path} ({detail})",
+        )
+
     top = [(k, v, counts[k]) for k, v in totals.most_common(top_n)]
+    return total_syms, rayon_syms, rayon_bytes, top, None
+
+
+def measure_symbols(
+    so_path: pathlib.Path, top_n: int = 15
+) -> tuple[int, int, int, list[tuple[str, int, int]]]:
+    """Summarize defined ELF symbols, Rayon symbol count/bytes, and top prefixes."""
+    total_syms, rayon_syms, rayon_bytes, top, _error = _measure_symbols_checked(so_path, top_n=top_n)
     return total_syms, rayon_syms, rayon_bytes, top
 
 
@@ -152,14 +177,29 @@ def main(argv: list[str] | None = None) -> int:
         "--max-rayon-syms",
         type=int,
         default=None,
-        help="Fail if symbol table is present and Rayon symbol count exceeds this cap.",
+        help="Fail if Rayon symbol count exceeds this cap or no defined symbols can be read.",
+    )
+    parser.add_argument(
+        "--require-symbols",
+        action="store_true",
+        help="Fail if nm/llvm-nm is unavailable, exits non-zero, or returns zero defined symbols.",
     )
     args = parser.parse_args(argv)
 
+    require_symbols = args.require_symbols or args.max_rayon_syms is not None
     sections = measure_sections(args.so) if args.so and args.so.is_file() else {}
-    total_syms, rayon_syms, rayon_bytes, top = (
-        measure_symbols(args.so, top_n=args.top) if args.so and args.so.is_file() else (0, 0, 0, [])
-    )
+    sym_error: str | None = None
+    if args.so is not None and args.so.is_file():
+        total_syms, rayon_syms, rayon_bytes, top, sym_error = _measure_symbols_checked(
+            args.so, top_n=args.top
+        )
+    else:
+        total_syms, rayon_syms, rayon_bytes, top = 0, 0, 0, []
+        if require_symbols:
+            if args.so is None:
+                sym_error = "--so is required to verify symbol counts"
+            else:
+                sym_error = f"extension library not found: {args.so}"
     report = format_report(
         so_path=args.so,
         wheel_path=args.wheel,
@@ -181,7 +221,9 @@ def main(argv: list[str] | None = None) -> int:
         wsize = args.wheel.stat().st_size
         if wsize > args.max_wheel_bytes:
             errors.append(f"wheel size {wsize} exceeds cap {args.max_wheel_bytes}")
-    if args.max_rayon_syms is not None and total_syms > 0 and rayon_syms > args.max_rayon_syms:
+    if require_symbols and sym_error is not None:
+        errors.append(sym_error)
+    elif args.max_rayon_syms is not None and rayon_syms > args.max_rayon_syms:
         errors.append(f"Rayon symbol count {rayon_syms} exceeds cap {args.max_rayon_syms}")
     if errors:
         for err in errors:

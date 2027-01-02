@@ -192,7 +192,8 @@ jobs:
                   exit 1
                 fi
               done
-              /opt/python/cp312-cp312/bin/maturin build --profile "$PROFILE" --strip --out dist --compatibility manylinux2014 -i "${INTERPS[@]}"
+              CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_DIST_STRIP=none \
+                /opt/python/cp312-cp312/bin/maturin build --profile "$PROFILE" --strip --out dist --compatibility manylinux2014 -i "${INTERPS[@]}"
               chmod -R a+rX dist
             '
 
@@ -248,7 +249,19 @@ jobs:
           if ldd "$SO" | grep -iE '(^|[[:space:]/])lib(gfortran|openblas|gomp|omp|cairo|png|freetype|geos|proj|eccodes|netcdf|hdf5)'; then
             exit 1
           fi
-          python -B tools/profile_rust_symbols.py --so "$SO" --wheel "$WHL" --max-wheel-bytes 3145728 --max-rayon-syms 120 --summary "$GITHUB_STEP_SUMMARY"
+          if [ "${{ env.FULL_MATRIX }}" = "true" ]; then
+            PROFILE="dist"
+          else
+            PROFILE="release"
+          fi
+          UNSTRIPPED_SO="$RUNNER_TEMP/manylinux-cache/target/${PROFILE}/lib_plot_rs.so"
+          python -B tools/profile_rust_symbols.py \
+            --so "$UNSTRIPPED_SO" \
+            --wheel "$WHL" \
+            --max-wheel-bytes 3145728 \
+            --max-rayon-syms 120 \
+            --require-symbols \
+            --summary "$GITHUB_STEP_SUMMARY"
           python -B - <<'PY'
           import numpy as np
           import skybornplot
