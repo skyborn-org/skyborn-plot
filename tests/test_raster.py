@@ -782,7 +782,7 @@ def test_transform_validation_cartesian_and_geo_errors() -> None:
         with pytest.raises(TypeError, match="transform"):
             splt.reduced_gg_plot(ax_g, rgg_vals, pl=pl, transform=bad)
         with pytest.raises(TypeError, match="transform"):
-            splt.healpix_plot(ax_g, hp_vals, nside=4, transform=bad)
+            splt.healpix_plot(ax_g, hp_vals, nside=4, ordering="ring", transform=bad)
 
     for non_pc in (
         ccrs.LambertConformal(),
@@ -792,7 +792,244 @@ def test_transform_validation_cartesian_and_geo_errors() -> None:
         with pytest.raises(ValueError, match="PlateCarree"):
             splt.reduced_gg_plot(ax_g, rgg_vals, pl=pl, transform=non_pc)
         with pytest.raises(ValueError, match="PlateCarree"):
-            splt.healpix_plot(ax_g, hp_vals, nside=4, transform=non_pc)
+            splt.healpix_plot(ax_g, hp_vals, nside=4, ordering="ring", transform=non_pc)
         with pytest.raises(ValueError, match="PlateCarree"):
-            splt.geo_raster(ax_g, hp_vals, nside=4, transform=non_pc)
+            splt.geo_raster(ax_g, hp_vals, nside=4, ordering="ring", transform=non_pc)
     plt.close(fig_g)
+
+
+def test_gribx_healpix_and_reduced_gg_metadata_contracts() -> None:
+    ccrs = pytest.importorskip("cartopy.crs")
+    xr = pytest.importorskip("xarray")
+
+    # 1. HEALPix: default gribx (cf_grid_mapping=False) and CF-enabled (cf_grid_mapping=True)
+    nside = 4
+    npix = 12 * nside * nside
+    pix = np.arange(npix, dtype=np.int64)
+    lons_n, lats_n = _rs_raster.healpix_pix2ang(nside, pix, ordering="nested")
+    data_nested = np.sin(np.deg2rad(lons_n)) * np.cos(np.deg2rad(lats_n)) + 0.3 * np.sin(
+        2.0 * np.deg2rad(lats_n)
+    )
+
+    da_grib_nested = xr.DataArray(
+        data_nested,
+        dims=("values",),
+        attrs={
+            "GRIB_gridType": "healpix",
+            "GRIB_Nside": nside,
+            "GRIB_orderingConvention": "nested",
+        },
+    )
+    da_cf_nested = xr.DataArray(
+        data_nested,
+        dims=("values",),
+        attrs={"grid_mapping": "crs_1"},
+        coords={
+            "crs": xr.DataArray(
+                0,
+                attrs={"grid_mapping_name": "healpix", "healpix_nside": nside, "indexing_scheme": "ring"},
+            ),
+            "crs_1": xr.DataArray(
+                0,
+                attrs={"grid_mapping_name": "healpix", "healpix_nside": nside, "indexing_scheme": "nested"},
+            ),
+        },
+    )
+    da_crs_bool_nest = xr.DataArray(
+        data_nested,
+        dims=("values",),
+        coords={
+            "crs": xr.DataArray(
+                0,
+                attrs={"grid_mapping_name": "healpix", "healpix_nside": nside, "nest": True},
+            ),
+        },
+    )
+
+    fig = plt.figure(figsize=(4.0, 2.5), dpi=80)
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
+    ax.set_global()
+
+    ref_nested = splt.healpix_plot(
+        ax, data_nested, nside=nside, ordering="nested", resolution=(64, 32), dynamic=False
+    )
+    ref_ring = splt.healpix_plot(
+        ax, data_nested, nside=nside, ordering="ring", resolution=(64, 32), dynamic=False
+    )
+    arr_ref_nested = np.asarray(ref_nested.get_array())
+    arr_ref_ring = np.asarray(ref_ring.get_array())
+    assert not np.array_equal(arr_ref_nested, arr_ref_ring)
+
+    for da_hp in (da_grib_nested, da_cf_nested, da_crs_bool_nest):
+        res_hp = splt.healpix_plot(ax, da_hp, resolution=(64, 32), dynamic=False)
+        res_geo = splt.geo_raster(ax, da_hp, resolution=(64, 32), dynamic=False)
+        assert res_hp.grid_kind == "healpix"
+        assert res_geo.grid_kind == "healpix"
+        np.testing.assert_array_equal(np.asarray(res_hp.get_array()), arr_ref_nested)
+        np.testing.assert_array_equal(np.asarray(res_geo.get_array()), arr_ref_nested)
+
+    # Explicit ordering= and grid_spec= override DataArray/CRS metadata
+    res_override_arg = splt.healpix_plot(
+        ax, da_grib_nested, ordering="ring", resolution=(64, 32), dynamic=False
+    )
+    res_override_spec = splt.healpix_plot(
+        ax,
+        da_grib_nested,
+        grid_spec={"family": "healpix", "nside": nside, "ordering": "ring"},
+        resolution=(64, 32),
+        dynamic=False,
+    )
+    np.testing.assert_array_equal(np.asarray(res_override_arg.get_array()), arr_ref_ring)
+    np.testing.assert_array_equal(np.asarray(res_override_spec.get_array()), arr_ref_ring)
+
+    # Fail-fast ValueError when HEALPix ordering metadata is missing
+    da_no_order = xr.DataArray(
+        data_nested,
+        dims=("values",),
+        attrs={"GRIB_gridType": "healpix", "GRIB_Nside": nside},
+    )
+    with pytest.raises(ValueError, match="ordering"):
+        splt.healpix_plot(ax, da_no_order, resolution=(32, 16), dynamic=False)
+    with pytest.raises(ValueError, match="ordering"):
+        splt.geo_raster(ax, da_no_order, resolution=(32, 16), dynamic=False)
+    with pytest.raises(ValueError, match="ordering"):
+        splt.healpix_plot(ax, data_nested, nside=nside, resolution=(32, 16), dynamic=False)
+
+    # 2. reduced_gg: 48-point (12 * 2^2) grid must NOT be misclassified as HEALPix
+    pl_48 = np.array([4, 8, 12, 12, 8, 4], dtype=np.int64)
+    assert int(pl_48.sum()) == 12 * 2 * 2
+    nodes, _ = np.polynomial.legendre.leggauss(int(pl_48.size))
+    lats_n2s = np.degrees(np.arcsin(nodes))[::-1]
+    lats_s2n = lats_n2s[::-1]
+    rgg_vals_n2s = np.concatenate(
+        [
+            np.sin(np.deg2rad(lv))
+            + 0.25 * np.cos(np.deg2rad(np.linspace(0.0, 360.0, int(n), endpoint=False)))
+            for lv, n in zip(lats_n2s, pl_48)
+        ]
+    )
+    rgg_vals_s2n = np.concatenate(
+        [
+            np.sin(np.deg2rad(lv))
+            + 0.25 * np.cos(np.deg2rad(np.linspace(0.0, 360.0, int(n), endpoint=False)))
+            for lv, n in zip(lats_s2n, pl_48)
+        ]
+    )
+
+    da_rgg_grib = xr.DataArray(
+        rgg_vals_n2s,
+        dims=("values",),
+        attrs={
+            "GRIB_gridType": "reduced_gg",
+            "GRIB_N": 3,
+            "GRIB_pl": pl_48,
+            "GRIB_latitudeOfFirstGridPointInDegrees": float(lats_n2s[0]),
+            "GRIB_latitudeOfLastGridPointInDegrees": float(lats_n2s[-1]),
+            "GRIB_longitudeOfFirstGridPointInDegrees": 0.0,
+            "GRIB_longitudeOfLastGridPointInDegrees": 270.0,
+        },
+    )
+    da_rgg_s2n = xr.DataArray(
+        rgg_vals_s2n,
+        dims=("values",),
+        attrs={
+            "GRIB_gridType": "reduced_gg",
+            "GRIB_pl": pl_48,
+            "GRIB_latitudeOfFirstGridPointInDegrees": float(lats_s2n[0]),
+            "GRIB_latitudeOfLastGridPointInDegrees": float(lats_s2n[-1]),
+        },
+    )
+    da_rgg_cf = xr.DataArray(
+        rgg_vals_n2s,
+        dims=("values",),
+        attrs={"grid_mapping": "crs_1"},
+        coords={
+            "crs_1": xr.DataArray(
+                0,
+                attrs={
+                    "grid_mapping_name": "latitude_longitude",
+                    "grid_type": "reduced_gg",
+                    "pl": pl_48.tolist(),
+                    "lat_first": float(lats_n2s[0]),
+                    "lat_last": float(lats_n2s[-1]),
+                    "lon_first": 0.0,
+                    "lon_last": 270.0,
+                },
+            ),
+        },
+    )
+
+    ref_rgg = splt.reduced_gg_plot(
+        ax, rgg_vals_n2s, pl=pl_48, latitudes=lats_n2s, resolution=(64, 32), dynamic=False
+    )
+    arr_ref_rgg = np.asarray(ref_rgg.get_array())
+
+    for da_rgg in (da_rgg_grib, da_rgg_s2n, da_rgg_cf):
+        res_rgg = splt.reduced_gg_plot(ax, da_rgg, resolution=(64, 32), dynamic=False)
+        res_geo = splt.geo_raster(ax, da_rgg, resolution=(64, 32), dynamic=False)
+        assert res_rgg.grid_kind == "reduced_gg"
+        assert res_geo.grid_kind == "reduced_gg"
+        np.testing.assert_allclose(np.asarray(res_rgg.get_array()), arr_ref_rgg, atol=1e-12)
+        np.testing.assert_allclose(np.asarray(res_geo.get_array()), arr_ref_rgg, atol=1e-12)
+
+    plt.close(fig)
+
+
+def test_geo_grid_precedence_paired_bounds_and_none_pl() -> None:
+    xr = pytest.importorskip("xarray")
+    from skybornplot._adapters.geo_grid import (
+        _coerce_reduced_gg_inputs,
+        _detect_geo_grid_kind,
+        _extract_reduced_gg_bounds,
+    )
+
+    pl_reg = np.array([36, 36, 36], dtype=np.int64)
+    vals_reg = np.zeros(int(pl_reg.sum()), dtype=np.float64)
+    da_reg = xr.DataArray(
+        vals_reg,
+        dims=("values",),
+        attrs={
+            "GRIB_gridType": "reduced_gg",
+            "GRIB_pl": pl_reg,
+            "GRIB_latitudeOfFirstGridPointInDegrees": 50.0,
+            "GRIB_latitudeOfLastGridPointInDegrees": 10.0,
+            "GRIB_longitudeOfFirstGridPointInDegrees": 0.0,
+            "GRIB_longitudeOfLastGridPointInDegrees": 40.0,
+        },
+    )
+
+    # Without explicit caller overrides, GRIB regional bounds apply.
+    _, _, _, meta_first, meta_span = _coerce_reduced_gg_inputs(da_reg)
+    assert meta_first == pytest.approx(0.0)
+    assert meta_span == pytest.approx(40.0)
+
+    # Explicit caller lon_first_deg / lon_span_deg override GRIB/CRS metadata.
+    _, _, _, override_first, override_span = _coerce_reduced_gg_inputs(
+        da_reg, lon_first_deg=15.0, lon_span_deg=120.0
+    )
+    assert override_first == pytest.approx(15.0)
+    assert override_span == pytest.approx(120.0)
+
+    # Single-key grid_spec={"lon_first": ...} must not pair with a lower-priority lon_last.
+    lat_f, lat_l, lon_f, lon_l = _extract_reduced_gg_bounds({"lon_first": 10.0}, da_reg.attrs)
+    assert (lat_f, lat_l) == (50.0, 10.0)
+    assert lon_f == pytest.approx(10.0)
+    assert lon_l is None
+    _, _, _, spec_first, spec_span = _coerce_reduced_gg_inputs(da_reg, grid_spec={"lon_first": 10.0})
+    assert spec_first == pytest.approx(10.0)
+    assert spec_span == pytest.approx(360.0)
+
+    # Explicit None metadata attributes must not misclassify a HEALPix DataArray as reduced_gg.
+    nside = 2
+    da_hp_none_pl = xr.DataArray(
+        np.zeros(12 * nside * nside, dtype=np.float64),
+        dims=("values",),
+        attrs={
+            "pl": None,
+            "GRIB_pl": None,
+            "GRIB_gridType": "healpix",
+            "GRIB_Nside": nside,
+            "GRIB_orderingConvention": "ring",
+        },
+    )
+    assert _detect_geo_grid_kind(da_hp_none_pl) == "healpix"

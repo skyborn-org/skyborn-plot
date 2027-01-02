@@ -303,10 +303,71 @@ def _gauss_legendre_latitudes_deg(n_rings: int, *, north_to_south: bool) -> np.n
 
 def _extract_attr_or_coord(da: Any, key: str) -> Any:
     if key in getattr(da, "attrs", ()):
-        return da.attrs[key]
+        val = da.attrs[key]
+        if val is not None:
+            return val
     if key in getattr(da, "coords", ()):
         return da.coords[key].values
     return None
+
+
+def _resolve_crs_var(da: Any) -> Any:
+    """Resolve the CF grid-mapping coordinate referenced by ``da.attrs['grid_mapping']``, falling back to ``crs``."""
+    coords = getattr(da, "coords", None)
+    if not coords:
+        return None
+    gm_raw = getattr(da, "attrs", {}).get("grid_mapping")
+    if isinstance(gm_raw, str):
+        gm_name = gm_raw.strip()
+        if gm_name:
+            if gm_name in coords:
+                return coords[gm_name]
+            first_token = gm_name.split()[0].rstrip(":")
+            if first_token in coords:
+                return coords[first_token]
+    if "crs" in coords:
+        return coords["crs"]
+    return None
+
+
+def _first_present(mapping: Mapping[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
+def _extract_reduced_gg_bounds(
+    *sources: Mapping[str, Any],
+) -> tuple[Any, Any, Any, Any]:
+    """Extract paired ``(lat_first, lat_last, lon_first, lon_last)`` from spec, GRIB attrs, and CRS attrs."""
+    lat_pair: tuple[Any, Any] | None = None
+    lon_pair: tuple[Any, Any] | None = None
+    lon_first_only: Any = None
+    for src in sources:
+        if not src:
+            continue
+        if lat_pair is None:
+            lf = _first_present(src, "lat_first", "GRIB_latitudeOfFirstGridPointInDegrees")
+            ll = _first_present(src, "lat_last", "GRIB_latitudeOfLastGridPointInDegrees")
+            if lf is not None and ll is not None:
+                lat_pair = (lf, ll)
+        if lon_pair is None:
+            of = _first_present(src, "lon_first_deg", "lon_first", "GRIB_longitudeOfFirstGridPointInDegrees")
+            ol = _first_present(src, "lon_last", "GRIB_longitudeOfLastGridPointInDegrees")
+            if of is not None and ol is not None:
+                lon_pair = (of, ol)
+            elif of is not None and lon_first_only is None:
+                lon_first_only = of
+    lat_first, lat_last = lat_pair if lat_pair is not None else (None, None)
+    if lon_pair is not None:
+        lon_first, lon_last = lon_pair
+        # Respect a higher-priority single-key lon_first override without borrowing a mismatched lon_last.
+        if lon_first_only is not None:
+            lon_first, lon_last = lon_first_only, None
+    else:
+        lon_first, lon_last = lon_first_only, None
+    return lat_first, lat_last, lon_first, lon_last
 
 
 def _coerce_reduced_gg_inputs(
@@ -315,62 +376,93 @@ def _coerce_reduced_gg_inputs(
     latitudes: Any = None,
     *,
     grid_spec: Mapping[str, Any] | None = None,
-    lon_first_deg: float = 0.0,
-    lon_span_deg: float = 360.0,
+    lon_first_deg: float | None = None,
+    lon_span_deg: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
-    """Normalize reduced Gaussian inputs from arrays, ``gribx.grid_spec()``, or CF DataArray."""
-    spec = dict(grid_spec) if grid_spec is not None else {}
+    """Normalize reduced Gaussian inputs from arrays, ``gribx.grid_spec()``, or CF/GRIB DataArray."""
+    explicit_spec = dict(grid_spec) if grid_spec is not None else {}
     if isinstance(values, Mapping) and "values" in values:
-        spec = {**values, **spec}
+        explicit_spec = {**values, **explicit_spec}
         values = values["values"]
 
     da = _maybe_squeezed_dataarray(values)
+    da_attrs: Mapping[str, Any] = {}
+    crs_attrs: Mapping[str, Any] = {}
+    da_spec: Mapping[str, Any] = {}
     if da is not None:
-        if pl is None:
-            pl = _extract_attr_or_coord(da, "pl")
-        if latitudes is None:
-            latitudes = _extract_attr_or_coord(da, "latitudes")
-        if not spec and isinstance(da.attrs.get("grid_spec"), Mapping):
-            spec = dict(da.attrs["grid_spec"])
+        da_attrs = getattr(da, "attrs", {}) or {}
+        crs_var = _resolve_crs_var(da)
+        if crs_var is not None:
+            crs_attrs = getattr(crs_var, "attrs", {}) or {}
+        if isinstance(da_attrs.get("grid_spec"), Mapping):
+            da_spec = dict(da_attrs["grid_spec"])
         values_arr = _filled_float_array(da.data)
     else:
         values_arr = _filled_float_array(values)
 
-    lon_first_val = _float_no_bool(lon_first_deg, "lon_first_deg")
-    lon_span_val = _float_no_bool(lon_span_deg, "lon_span_deg")
-
+    spec = explicit_spec if explicit_spec else da_spec
     if spec:
         family = str(spec.get("family", "")).strip().lower()
         if family and family != "reduced_gg":
             raise ValueError(f"Expected grid_spec family='reduced_gg', got {family!r}")
+
+    # Precedence: explicit caller args > explicit grid_spec > da/GRIB attrs > crs attrs > da.attrs['grid_spec']
+    if pl is None and explicit_spec:
+        pl = explicit_spec.get("pl")
+    if latitudes is None and explicit_spec:
+        latitudes = explicit_spec.get("latitudes")
+
+    if da is not None:
         if pl is None:
-            pl = spec.get("pl")
+            pl = _extract_attr_or_coord(da, "pl")
+        if pl is None:
+            pl = _extract_attr_or_coord(da, "GRIB_pl")
+        if pl is None and "pl" in crs_attrs and crs_attrs["pl"] is not None:
+            pl = crs_attrs["pl"]
         if latitudes is None:
-            latitudes = spec.get("latitudes")
-        if "lon_first" in spec:
-            lon_first_val = _float_no_bool(spec["lon_first"], "lon_first")
-        if "lon_first_deg" in spec:
-            lon_first_val = _float_no_bool(spec["lon_first_deg"], "lon_first_deg")
-        if "lon_last" in spec and "lon_first" in spec:
-            # Handle closed-open GRIB longitude ranges cleanly when explicitly < 360 deg.
-            dlon_total = abs(
-                _float_no_bool(spec["lon_last"], "lon_last") - _float_no_bool(spec["lon_first"], "lon_first")
-            )
-            if 0.0 < dlon_total < 350.0:
-                lon_span_val = dlon_total
+            latitudes = _extract_attr_or_coord(da, "latitudes")
+
+    if pl is None and da_spec:
+        pl = da_spec.get("pl")
+    if latitudes is None and da_spec:
+        latitudes = da_spec.get("latitudes")
 
     if pl is None:
-        raise ValueError("pl array (points per Gaussian latitude ring) is required")
+        raise ValueError(
+            "pl array (points per Gaussian latitude ring) is required "
+            "(expected pl=, grid_spec['pl'], da.attrs['GRIB_pl'], or crs.attrs['pl'])"
+        )
     pl_arr = np.ascontiguousarray(np.asarray(pl, dtype=np.int64))
     if pl_arr.ndim != 1 or pl_arr.size == 0:
         raise ValueError("pl must be a non-empty 1D integer array")
 
+    lat_first, lat_last, lon_first, lon_last = _extract_reduced_gg_bounds(
+        explicit_spec, da_attrs, crs_attrs, da_spec
+    )
+    if lon_first_deg is not None:
+        lon_first_val = _float_no_bool(lon_first_deg, "lon_first_deg")
+    elif lon_first is not None:
+        lon_first_val = _float_no_bool(lon_first, "lon_first")
+    else:
+        lon_first_val = 0.0
+
+    if lon_span_deg is not None:
+        lon_span_val = _float_no_bool(lon_span_deg, "lon_span_deg")
+    else:
+        lon_span_val = 360.0
+        if lon_last is not None and lon_first is not None:
+            dlon_total = abs(_float_no_bool(lon_last, "lon_last") - _float_no_bool(lon_first, "lon_first"))
+            min_ring_pts = max(1, int(np.min(pl_arr)))
+            max_ring_step = 360.0 / float(min_ring_pts)
+            # Treat grids whose closed-open span covers a full 360-degree circle as global;
+            # only shrink lon_span_val when the domain is genuinely regional.
+            if 0.0 < dlon_total < 350.0 and (dlon_total + max_ring_step) < 359.0:
+                lon_span_val = dlon_total
+
     if latitudes is None:
         north_to_south = True
-        if "lat_first" in spec and "lat_last" in spec:
-            north_to_south = _float_no_bool(spec["lat_first"], "lat_first") >= _float_no_bool(
-                spec["lat_last"], "lat_last"
-            )
+        if lat_first is not None and lat_last is not None:
+            north_to_south = _float_no_bool(lat_first, "lat_first") >= _float_no_bool(lat_last, "lat_last")
         lat_arr = _gauss_legendre_latitudes_deg(int(pl_arr.size), north_to_south=north_to_south)
     else:
         lat_arr = np.ascontiguousarray(_filled_float_array(latitudes), dtype=np.float64)
@@ -387,12 +479,46 @@ def _coerce_reduced_gg_inputs(
 
 
 def _normalize_healpix_ordering(raw: Any) -> str:
+    if _is_bool_like(raw):
+        return "nested" if bool(raw) else "ring"
     text = str(raw).strip().lower()
     if text in {"nest", "nested"}:
         return "nested"
     if text == "ring":
         return "ring"
     raise ValueError(f"Unsupported HEALPix ordering {raw!r}; expected 'ring' or 'nested'")
+
+
+def _extract_healpix_ordering_from_attrs(attrs: Mapping[str, Any]) -> str | None:
+    for key in ("indexing_scheme", "healpix_order", "ordering", "order", "GRIB_orderingConvention"):
+        if key in attrs and attrs[key] is not None:
+            return _normalize_healpix_ordering(attrs[key])
+    for key in ("nest", "nested", "healpix_nest"):
+        if key in attrs and attrs[key] is not None:
+            raw = attrs[key]
+            if _is_bool_like(raw):
+                return "nested" if bool(raw) else "ring"
+            text = str(raw).strip().lower()
+            if text in {"true", "1", "nest", "nested"}:
+                return "nested"
+            if text in {"false", "0", "ring"}:
+                return "ring"
+            raise ValueError(f"Unsupported HEALPix {key!r} value {raw!r}; expected bool, 'ring', or 'nested'")
+    return None
+
+
+def _extract_healpix_nside_from_attrs(attrs: Mapping[str, Any], *, allow_level: bool = False) -> int | None:
+    for key in ("healpix_nside", "nside", "GRIB_Nside"):
+        if key in attrs and attrs[key] is not None:
+            return _int_no_bool(attrs[key], "nside")
+    if allow_level:
+        for key in ("refinement_level", "healpix_level"):
+            if key in attrs and attrs[key] is not None:
+                lvl = _int_no_bool(attrs[key], key)
+                if lvl < 0:
+                    raise ValueError(f"{key} must be non-negative, got {lvl}")
+                return 1 << lvl
+    return None
 
 
 def _coerce_healpix_inputs(
@@ -402,46 +528,58 @@ def _coerce_healpix_inputs(
     *,
     grid_spec: Mapping[str, Any] | None = None,
 ) -> tuple[np.ndarray, int, str]:
-    """Normalize HEALPix inputs from arrays, ``gribx.grid_spec()``, or CF-1.8 DataArray."""
-    spec = dict(grid_spec) if grid_spec is not None else {}
+    """Normalize HEALPix inputs from arrays, ``gribx.grid_spec()``, or CF-1.8/GRIB DataArray."""
+    explicit_spec = dict(grid_spec) if grid_spec is not None else {}
     if isinstance(values, Mapping) and "values" in values:
-        spec = {**values, **spec}
+        explicit_spec = {**values, **explicit_spec}
         values = values["values"]
 
     da = _maybe_squeezed_dataarray(values)
+    da_attrs: Mapping[str, Any] = {}
+    crs_attrs: Mapping[str, Any] = {}
+    da_spec: Mapping[str, Any] = {}
     if da is not None:
-        if not spec and isinstance(da.attrs.get("grid_spec"), Mapping):
-            spec = dict(da.attrs["grid_spec"])
-        crs_var = da.coords.get("crs") if "crs" in da.coords else None
+        da_attrs = getattr(da, "attrs", {}) or {}
+        crs_var = _resolve_crs_var(da)
         if crs_var is not None:
-            attrs = getattr(crs_var, "attrs", {})
-            if nside is None and "healpix_nside" in attrs:
-                nside = _int_no_bool(attrs["healpix_nside"], "nside")
-            if nside is None and "nside" in attrs:
-                nside = _int_no_bool(attrs["nside"], "nside")
-            if ordering is None and "healpix_order" in attrs:
-                ordering = str(attrs["healpix_order"])
-            if ordering is None and "ordering" in attrs:
-                ordering = str(attrs["ordering"])
-        if nside is None and "nside" in da.attrs:
-            nside = _int_no_bool(da.attrs["nside"], "nside")
-        if ordering is None:
-            for key in ("ordering", "indexing_scheme", "healpix_order"):
-                if key in da.attrs:
-                    ordering = str(da.attrs[key])
-                    break
+            crs_attrs = getattr(crs_var, "attrs", {}) or {}
+        if isinstance(da_attrs.get("grid_spec"), Mapping):
+            da_spec = dict(da_attrs["grid_spec"])
         values_arr = _filled_float_array(da.data)
     else:
         values_arr = _filled_float_array(values)
 
+    spec = explicit_spec if explicit_spec else da_spec
     if spec:
         family = str(spec.get("family", "")).strip().lower()
         if family and family != "healpix":
             raise ValueError(f"Expected grid_spec family='healpix', got {family!r}")
-        if nside is None and "nside" in spec:
-            nside = _int_no_bool(spec["nside"], "nside")
-        if ordering is None and "ordering" in spec:
-            ordering = str(spec["ordering"])
+
+    # Precedence: explicit caller args > explicit grid_spec > crs attrs > da/GRIB attrs > da.attrs['grid_spec']
+    if explicit_spec:
+        if nside is None and explicit_spec.get("nside") is not None:
+            nside = _int_no_bool(explicit_spec["nside"], "nside")
+        if ordering is None:
+            ordering = _extract_healpix_ordering_from_attrs(explicit_spec)
+
+    if crs_attrs:
+        if nside is None:
+            gname = str(crs_attrs.get("grid_mapping_name", "")).strip().lower()
+            nside = _extract_healpix_nside_from_attrs(crs_attrs, allow_level=("healpix" in gname))
+        if ordering is None:
+            ordering = _extract_healpix_ordering_from_attrs(crs_attrs)
+
+    if da_attrs:
+        if nside is None:
+            nside = _extract_healpix_nside_from_attrs(da_attrs)
+        if ordering is None:
+            ordering = _extract_healpix_ordering_from_attrs(da_attrs)
+
+    if da_spec:
+        if nside is None and da_spec.get("nside") is not None:
+            nside = _int_no_bool(da_spec["nside"], "nside")
+        if ordering is None:
+            ordering = _extract_healpix_ordering_from_attrs(da_spec)
 
     if values_arr.ndim != 1:
         values_arr = np.ravel(values_arr)
@@ -457,7 +595,13 @@ def _coerce_healpix_inputs(
         nside = cand
 
     nside_val = _int_no_bool(nside, "nside")
-    ord_str = _normalize_healpix_ordering("ring" if ordering is None else ordering)
+    if ordering is None:
+        raise ValueError(
+            "HEALPix ordering could not be determined from metadata "
+            "(expected 'indexing_scheme', 'healpix_order', 'ordering', 'nest'/'nested', "
+            "or 'GRIB_orderingConvention'); pass ordering='ring' or ordering='nested' explicitly."
+        )
+    ord_str = _normalize_healpix_ordering(ordering)
     return np.ascontiguousarray(values_arr, dtype=np.float64), nside_val, ord_str
 
 
@@ -481,14 +625,38 @@ def _detect_geo_grid_kind(
         return "healpix"
     da = _maybe_squeezed_dataarray(data)
     if da is not None:
-        if "pl" in da.attrs or "pl" in da.coords:
+        da_attrs = getattr(da, "attrs", {}) or {}
+        crs_var = _resolve_crs_var(da)
+        crs_attrs = getattr(crs_var, "attrs", {}) or {} if crs_var is not None else {}
+        da_spec = da_attrs.get("grid_spec") if isinstance(da_attrs.get("grid_spec"), Mapping) else {}
+        da_spec_family = str(da_spec.get("family", "")).strip().lower() if da_spec else ""
+
+        if (
+            da_attrs.get("pl") is not None
+            or "pl" in da.coords
+            or da_attrs.get("GRIB_pl") is not None
+            or crs_attrs.get("pl") is not None
+            or str(da_attrs.get("GRIB_gridType", "")).strip().lower() == "reduced_gg"
+            or str(crs_attrs.get("grid_type", "")).strip().lower() == "reduced_gg"
+            or da_spec_family == "reduced_gg"
+        ):
             return "reduced_gg"
-        if "healpix_nside" in da.attrs or "nside" in da.attrs:
+
+        if (
+            da_attrs.get("healpix_nside") is not None
+            or da_attrs.get("nside") is not None
+            or da_attrs.get("GRIB_Nside") is not None
+            or str(da_attrs.get("GRIB_gridType", "")).strip().lower() == "healpix"
+            or da_spec_family == "healpix"
+        ):
             return "healpix"
-        crs_var = da.coords.get("crs") if "crs" in da.coords else None
-        if crs_var is not None:
-            gname = str(getattr(crs_var, "attrs", {}).get("grid_mapping_name", "")).lower()
-            if "healpix" in gname:
+        if crs_attrs:
+            gname = str(crs_attrs.get("grid_mapping_name", "")).strip().lower()
+            if (
+                "healpix" in gname
+                or crs_attrs.get("healpix_nside") is not None
+                or crs_attrs.get("nside") is not None
+            ):
                 return "healpix"
         if da.ndim == 2:
             return "rectilinear"
