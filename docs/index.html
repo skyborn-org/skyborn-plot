@@ -16,6 +16,7 @@
       --muted: rgba(16, 16, 20, 0.68);
       --faint: rgba(16, 16, 20, 0.60);
       --line: rgba(16, 16, 20, 0.16);
+      --line-control: rgba(16, 16, 20, 0.48);
       --app-ink: #0d4f8b;
       --teal: #0d6e66;
       --invert-bg: #101014;
@@ -33,6 +34,7 @@
       --muted: rgba(242, 241, 238, 0.68);
       --faint: rgba(242, 241, 238, 0.58);
       --line: rgba(242, 241, 238, 0.16);
+      --line-control: rgba(242, 241, 238, 0.46);
       --app-ink: #38bdf8;
       --teal: #2dd4bf;
       --invert-bg: #ffffff;
@@ -42,7 +44,21 @@
     }
 
     *, *::before, *::after { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 72px;
+    }
+    section[id],
+    a,
+    button,
+    [tabindex] {
+      scroll-margin-top: 72px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+    }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
@@ -53,9 +69,20 @@
     }
 
     a { color: inherit; text-decoration: none; }
-    a:focus-visible, button:focus-visible {
+    a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
       outline: 2px solid var(--app-ink);
       outline-offset: 2px;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
 
     code, pre, .hud-label {
@@ -117,6 +144,11 @@
       flex-wrap: wrap;
       color: var(--muted);
     }
+    .topbar-nav a {
+      display: inline-block;
+      padding-block: 4px;
+      min-height: 24px;
+    }
     .topbar-nav a:hover { color: var(--ink-strong); }
     .topbar-actions {
       display: flex;
@@ -128,7 +160,7 @@
       align-items: center;
       gap: 6px;
       padding: 8px 14px;
-      border: 1px solid var(--line);
+      border: 1px solid var(--line-control);
       background: transparent;
       color: var(--ink-strong);
       cursor: pointer;
@@ -287,14 +319,23 @@
       color: var(--muted);
     }
     .footer-ecosystem__links a {
+      display: inline-block;
+      padding-block: 4px;
+      min-height: 24px;
       text-transform: none;
       letter-spacing: 0.02em;
     }
-    .footer-ecosystem__links a span { opacity: 0.72; }
+    .footer-ecosystem__links a span {
+      opacity: 1;
+      color: var(--faint);
+    }
     .footer-ecosystem__links a:hover { color: var(--ink-strong); }
     .footer-ecosystem__links a[aria-current="page"] {
       color: var(--app-ink);
       font-weight: 600;
+    }
+    .footer-ecosystem__links a[aria-current="page"] span {
+      color: var(--app-ink);
     }
 
     .footer-inner {
@@ -312,9 +353,23 @@
       flex-wrap: wrap;
       color: var(--muted);
     }
+    .footer-links a {
+      display: inline-block;
+      padding-block: 4px;
+      min-height: 24px;
+    }
     .footer-links a:hover { color: var(--ink-strong); }
 
     @media (max-width: 720px) {
+      html {
+        scroll-padding-top: 192px;
+      }
+      section[id],
+      a,
+      button,
+      [tabindex] {
+        scroll-margin-top: 192px;
+      }
       .topbar-inner, .eyebrow-bar, .section-body, .section-body--hero, .footer-ecosystem, .footer-inner {
         padding-left: 18px;
         padding-right: 18px;
@@ -344,7 +399,7 @@
         <a href="#install">Install</a>
       </nav>
       <div class="topbar-actions">
-        <button type="button" id="theme-toggle" class="btn hud-label" aria-label="Toggle color theme">Theme ◐</button>
+        <button type="button" id="theme-toggle" class="btn hud-label" aria-label="Toggle color theme" aria-pressed="false">Theme ◐</button>
         <a class="btn hud-label" href="https://github.com/skyborn-org/skyborn-plot" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       </div>
     </div>
@@ -418,13 +473,14 @@
         <div class="section-body">
           <h2>Complete Public API Overview</h2>
           <p class="lead">Every public function and artist container exported by <code>skybornplot.__all__</code> (plus <code>__version__</code>).</p>
-          <div class="table-wrap">
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Complete Public API Overview table">
             <table>
+              <caption class="sr-only">Complete Public API Overview</caption>
               <thead>
                 <tr>
-                  <th>Public Export</th>
-                  <th>Category</th>
-                  <th>Summary</th>
+                  <th scope="col">Public Export</th>
+                  <th scope="col">Category</th>
+                  <th scope="col">Summary</th>
                 </tr>
               </thead>
               <tbody>
@@ -470,7 +526,7 @@
           <h2>Runnable Standalone Examples</h2>
 
           <h3>Line Integral Convolution (<code>lic_plot</code>) &amp; Label Repulsion (<code>repel_labels</code>)</h3>
-          <pre><code>import matplotlib.pyplot as plt
+          <pre tabindex="0" role="region" aria-label="Line Integral Convolution and label repulsion example"><code>import matplotlib.pyplot as plt
 import numpy as np
 import skybornplot as splt
 
@@ -492,7 +548,7 @@ splt.repel_labels(ax, stations_x, stations_y, ["SFO", "LAX", "SAN", "PAR", "FRA"
 plt.show()</code></pre>
 
           <h3>Projected Rasters (<code>geo_raster</code>, <code>healpix_plot</code>, <code>reduced_gg_plot</code>)</h3>
-          <pre><code>import matplotlib.pyplot as plt
+          <pre tabindex="0" role="region" aria-label="Projected rasters example"><code>import matplotlib.pyplot as plt
 import numpy as np
 import skybornplot as splt
 
@@ -524,7 +580,7 @@ plt.show()</code></pre>
         </div>
         <div class="section-body">
           <h2>Install Standalone or With the Skyborn Ecosystem</h2>
-          <pre><code>pip install skyborn-plot           # standalone core (import skybornplot)
+          <pre tabindex="0" role="region" aria-label="Installation commands"><code>pip install skyborn-plot           # standalone core (import skybornplot)
 pip install "skyborn-plot[geo]"    # optional Cartopy, xarray &amp; SciPy support</code></pre>
           <p class="lead">
             Explore full notebooks chaining <code>gribx</code>, <code>netcdf-rust</code>, <code>regionmaskx</code>, and <code>skyborn-plot</code> in
@@ -564,10 +620,15 @@ pip install "skyborn-plot[geo]"    # optional Cartopy, xarray &amp; SciPy suppor
     (function () {
       var btn = document.getElementById("theme-toggle");
       if (!btn) return;
+      function syncPressed(theme) {
+        btn.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+      }
+      syncPressed(document.documentElement.getAttribute("data-theme") || "light");
       btn.addEventListener("click", function () {
         var cur = document.documentElement.getAttribute("data-theme") || "light";
         var next = cur === "dark" ? "light" : "dark";
         document.documentElement.setAttribute("data-theme", next);
+        syncPressed(next);
         try { localStorage.setItem("skyborn-plot-theme", next); } catch (e) {}
       });
     })();
