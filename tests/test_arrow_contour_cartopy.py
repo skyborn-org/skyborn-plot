@@ -1272,3 +1272,131 @@ def test_cartopy_cyclic_already_closed_false_regional_descending_and_curvilinear
     arrow_contour(ax, x_curv, y_curv, z_open, levels=[0.3, 0.6], transform=ccrs.PlateCarree())
     assert seen_curv_shape == [x_curv.shape]
     plt.close(fig)
+
+
+def test_contour_geoaxes_missing_transform_warning_and_no_cyclic_wrap():
+    import warnings
+
+    ccrs = pytest.importorskip("cartopy.crs")
+    xr = pytest.importorskip("xarray")
+
+    lon = np.linspace(0.0, 355.0, 72)
+    lat = np.linspace(-80.0, 80.0, 33)
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    z = np.cos(np.deg2rad(lon2d)) * np.cos(np.deg2rad(lat2d))
+    z_da = xr.DataArray(
+        z,
+        dims=("lat", "lon"),
+        coords={
+            "lon": ("lon", lon, {"standard_name": "longitude", "units": "degrees_east"}),
+            "lat": ("lat", lat, {"standard_name": "latitude", "units": "degrees_north"}),
+        },
+    )
+    proj_da = xr.DataArray(
+        z,
+        dims=("y", "x"),
+        coords={
+            "x": (
+                "x",
+                np.linspace(-30.0, 30.0, 72),
+                {"standard_name": "projection_x_coordinate", "units": "m"},
+            ),
+            "y": (
+                "y",
+                np.linspace(-20.0, 20.0, 33),
+                {"standard_name": "projection_y_coordinate", "units": "m"},
+            ),
+        },
+    )
+
+    fig = plt.figure(figsize=(8, 4), dpi=100)
+    ax_proj = fig.add_subplot(1, 2, 1, projection=ccrs.Robinson())
+    ax_geo = fig.add_subplot(1, 2, 2, projection=ccrs.PlateCarree())
+    ax_proj.set_global()
+    ax_geo.set_global()
+    try:
+        # 1. Missing transform on projected GeoAxes warns AND does not append cyclic column
+        seen_nx_arrow: list[int] = []
+        orig_contour = ax_proj.contour
+
+        def spy_contour(*cargs, **ckwargs):
+            seen_nx_arrow.append(np.asarray(cargs[0]).shape[-1])
+            return orig_contour(*cargs, **ckwargs)
+
+        ax_proj.contour = spy_contour
+        with pytest.warns(UserWarning) as rec_arrow:
+            arrow_contour(ax_proj, lon, lat, z, levels=[-0.5, 0.5], arrows=False)
+        msg_arrow = str(rec_arrow[0].message)
+        assert "arrow_contour()" in msg_arrow
+        assert "Robinson" in msg_arrow
+        assert "transform=ccrs.PlateCarree()" in msg_arrow
+        assert "transform=ax.projection" in msg_arrow
+        assert seen_nx_arrow == [72]
+
+        seen_nx_shadow: list[int] = []
+        orig_contourf = ax_proj.contourf
+
+        def spy_contourf(*cargs, **ckwargs):
+            seen_nx_shadow.append(np.asarray(cargs[0]).shape[-1])
+            return orig_contourf(*cargs, **ckwargs)
+
+        ax_proj.contourf = spy_contourf
+        with pytest.warns(UserWarning) as rec_shadow:
+            shadow_contourf(ax_proj, lon, lat, z, levels=[-0.5, 0.0, 0.5], shadow=False)
+        msg_shadow = str(rec_shadow[0].message)
+        assert "shadow_contourf()" in msg_shadow
+        assert "Robinson" in msg_shadow
+        assert "transform=ccrs.PlateCarree()" in msg_shadow
+        assert seen_nx_shadow == [72]
+
+        # DataArray shorthand with CF geographic metadata also warns
+        with pytest.warns(UserWarning, match=r"arrow_contour\(\).*Robinson"):
+            arrow_contour(ax_proj, z_da, [-0.5, 0.5], arrows=False)
+        with pytest.warns(UserWarning, match=r"shadow_contourf\(\).*Robinson"):
+            shadow_contourf(ax_proj, z_da, [-0.5, 0.0, 0.5], shadow=False)
+
+        # 2. Explicit transform=ccrs.PlateCarree() emits zero warnings AND wraps cyclic seam (72 -> 73)
+        seen_nx_arrow.clear()
+        seen_nx_shadow.clear()
+        with warnings.catch_warnings(record=True) as silent_rec:
+            warnings.simplefilter("always", UserWarning)
+            arrow_contour(
+                ax_proj, lon, lat, z, levels=[-0.5, 0.5], transform=ccrs.PlateCarree(), arrows=False
+            )
+            shadow_contourf(
+                ax_proj, lon, lat, z, levels=[-0.5, 0.0, 0.5], transform=ccrs.PlateCarree(), shadow=False
+            )
+            assert seen_nx_arrow == [73]
+            assert seen_nx_shadow == [73]
+
+            # 3. Silent cases: transform=ax.projection, projected meters, projected CF metadata, PlateCarree axes
+            arrow_contour(
+                ax_proj, lon, lat, z, levels=[-0.5, 0.5], transform=ax_proj.projection, arrows=False
+            )
+            shadow_contourf(
+                ax_proj, lon, lat, z, levels=[-0.5, 0.0, 0.5], transform=ax_proj.projection, shadow=False
+            )
+            arrow_contour(
+                ax_proj,
+                np.linspace(-2.0e6, 2.0e6, 72),
+                np.linspace(-1.0e6, 1.0e6, 33),
+                z,
+                levels=[-0.5, 0.5],
+                arrows=False,
+            )
+            shadow_contourf(
+                ax_proj,
+                np.linspace(-2.0e6, 2.0e6, 72),
+                np.linspace(-1.0e6, 1.0e6, 33),
+                z,
+                levels=[-0.5, 0.0, 0.5],
+                shadow=False,
+            )
+            arrow_contour(ax_proj, proj_da, [-0.5, 0.5], arrows=False)
+            shadow_contourf(ax_proj, proj_da, [-0.5, 0.0, 0.5], shadow=False)
+            arrow_contour(ax_geo, lon, lat, z, levels=[-0.5, 0.5], arrows=False)
+            shadow_contourf(ax_geo, lon, lat, z, levels=[-0.5, 0.0, 0.5], shadow=False)
+        user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
+        assert not user_warns, [str(w.message) for w in user_warns]
+    finally:
+        plt.close(fig)

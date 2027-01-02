@@ -34,6 +34,7 @@ from .._shared.coords import (
     _extract_meshgrid_axes,
     _filled_float_array,
     _normalize_regular_grid_orientation,
+    _warn_if_assumed_plate_carree_transform,
 )
 from .._shared.style import _is_bool_like, _normalize_artist_alpha, _normalize_choice
 from .raster_engine import (
@@ -539,6 +540,14 @@ def _lic_plot_impl(
         or (not _is_cartopy_crs_like(transform) and not hasattr(transform, "transform"))
     ):
         raise TypeError("transform must be a Matplotlib Transform or Cartopy CRS")
+
+    if hasattr(axes, "transData") and hasattr(axes, "add_image"):
+        _warn_if_assumed_plate_carree_transform(
+            axes,
+            transform,
+            func_name="lic_plot",
+            stacklevel=4,
+        )
 
     return _render_lic(
         axes,

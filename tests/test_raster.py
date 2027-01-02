@@ -1033,3 +1033,89 @@ def test_geo_grid_precedence_paired_bounds_and_none_pl() -> None:
         },
     )
     assert _detect_geo_grid_kind(da_hp_none_pl) == "healpix"
+
+
+def test_raster_geoaxes_missing_transform_warning_guardrail() -> None:
+    import warnings
+
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-80.0, 80.0, 19)
+    llon, llat = np.meshgrid(lon, lat)
+    field = np.sin(np.deg2rad(llon)) * np.cos(np.deg2rad(llat))
+
+    pl = np.array([16, 24, 32, 32, 24, 16], dtype=np.int64)
+    nodes, _ = np.polynomial.legendre.leggauss(int(pl.size))
+    rgg_lats = np.degrees(np.arcsin(nodes))[::-1]
+    rgg_vals = np.ones(int(np.sum(pl)), dtype=np.float64)
+
+    nside = 4
+    hp_vals = np.ones(12 * nside * nside, dtype=np.float64)
+
+    fig = plt.figure(figsize=(8, 4), dpi=80)
+    ax_proj = fig.add_subplot(1, 2, 1, projection=ccrs.Robinson())
+    ax_geo = fig.add_subplot(1, 2, 2, projection=ccrs.PlateCarree())
+    ax_proj.set_global()
+    ax_geo.set_global()
+    try:
+        # 1. raster_pcolormesh & rectilinear geo_raster warn on projected GeoAxes without transform
+        with pytest.warns(UserWarning) as rec_rp:
+            r_compat = splt.raster_pcolormesh(ax_proj, lon, lat, field, resolution=(48, 32), dynamic=True)
+        msg_rp = str(rec_rp[0].message)
+        assert "raster_pcolormesh()" in msg_rp
+        assert "Robinson" in msg_rp
+        assert "transform=ccrs.PlateCarree()" in msg_rp
+
+        with pytest.warns(UserWarning) as rec_gr:
+            g_compat = splt.geo_raster(ax_proj, lon, lat, field, resolution=(48, 32), dynamic=False)
+        msg_gr = str(rec_gr[0].message)
+        assert "geo_raster()" in msg_gr
+        assert "Robinson" in msg_gr
+        assert "transform=ccrs.PlateCarree()" in msg_gr
+
+        # 2. Explicit transforms, geographic PlateCarree GeoAxes, dynamic redraws, and spherical grids stay silent
+        with warnings.catch_warnings(record=True) as silent_rec:
+            warnings.simplefilter("always", UserWarning)
+            r_exp = splt.raster_pcolormesh(
+                ax_proj, lon, lat, field, resolution=(48, 32), dynamic=False, transform=ccrs.PlateCarree()
+            )
+            g_exp = splt.geo_raster(
+                ax_proj, lon, lat, field, resolution=(48, 32), dynamic=False, transform=ccrs.PlateCarree()
+            )
+            np.testing.assert_array_equal(np.asarray(r_compat.get_array()), np.asarray(r_exp.get_array()))
+            np.testing.assert_array_equal(np.asarray(g_compat.get_array()), np.asarray(g_exp.get_array()))
+
+            # Dynamic rebuild on redraw must not re-emit the warning
+            fig.canvas.draw()
+
+            # Projected source transform on projected GeoAxes stays silent
+            splt.raster_pcolormesh(
+                ax_proj,
+                np.linspace(-2.0e6, 2.0e6, 12),
+                np.linspace(-1.0e6, 1.0e6, 8),
+                np.ones((8, 12)),
+                resolution=(32, 24),
+                dynamic=False,
+                transform=ax_proj.projection,
+            )
+
+            # Geographic PlateCarree GeoAxes without transform stays silent
+            splt.raster_pcolormesh(ax_geo, lon, lat, field, resolution=(48, 32), dynamic=False)
+            splt.geo_raster(ax_geo, lon, lat, field, resolution=(48, 32), dynamic=False)
+
+            # Inherently spherical grids (reduced_gg_plot / healpix_plot / geo_raster) stay silent
+            splt.reduced_gg_plot(
+                ax_proj, rgg_vals, pl=pl, latitudes=rgg_lats, resolution=(48, 32), dynamic=False
+            )
+            splt.healpix_plot(
+                ax_proj, hp_vals, nside=nside, ordering="ring", resolution=(48, 32), dynamic=False
+            )
+            splt.geo_raster(
+                ax_proj, hp_vals, nside=nside, ordering="ring", resolution=(48, 32), dynamic=False
+            )
+            splt.geo_raster(ax_proj, rgg_vals, pl=pl, latitudes=rgg_lats, resolution=(48, 32), dynamic=False)
+        user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
+        assert not user_warns, [str(w.message) for w in user_warns]
+    finally:
+        plt.close(fig)

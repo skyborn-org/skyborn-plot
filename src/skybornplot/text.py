@@ -71,7 +71,10 @@ def repel_labels(
         Existing ``Text`` artists to repel in place.
     transform : optional
         Matplotlib ``Transform`` or Cartopy CRS describing ``x, y`` (and
-        ``avoid_xy``) coordinates.
+        ``avoid_xy``) coordinates. On projected Cartopy ``GeoAxes``, pass
+        ``transform=ccrs.PlateCarree()`` for geographic lon/lat degrees (or
+        ``transform=ax.projection`` / ``transform=ax.transData`` for projected
+        coordinates).
     padding_pt : float, default: 2.0
         Padding around each label bounding box in typographic points.
     point_padding_pt : float, default: 4.0

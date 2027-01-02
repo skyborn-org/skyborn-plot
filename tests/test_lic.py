@@ -417,3 +417,51 @@ def test_lic_per_axis_limits_dataarray_symlog_and_comet_alpha() -> None:
     res_c.lines.set_clim(0.5, 2.0)
     np.testing.assert_allclose(res_c.arrows[0].get_facecolors()[:, 3], 0.5)
     plt.close(fig_c)
+
+
+def test_lic_geoaxes_missing_transform_warning_guardrail() -> None:
+    import warnings
+
+    ccrs = pytest.importorskip("cartopy.crs")
+
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-75.0, 75.0, 19)
+    llon, llat = np.meshgrid(lon, lat)
+    u = 10.0 * np.cos(np.deg2rad(llat))
+    v = 3.0 * np.sin(2.0 * np.deg2rad(llon))
+
+    fig = plt.figure(figsize=(8, 4), dpi=80)
+    ax_proj = fig.add_subplot(1, 2, 1, projection=ccrs.Robinson())
+    ax_geo = fig.add_subplot(1, 2, 2, projection=ccrs.PlateCarree())
+    ax_proj.set_global()
+    ax_geo.set_global()
+    try:
+        with pytest.warns(UserWarning) as rec:
+            r_compat = splt.lic_plot(
+                ax_proj, lon, lat, u, v, kernel_length=9, resolution=(48, 32), dynamic=True
+            )
+        msg = str(rec[0].message)
+        assert "lic_plot()" in msg
+        assert "Robinson" in msg
+        assert "transform=ccrs.PlateCarree()" in msg
+
+        with warnings.catch_warnings(record=True) as silent_rec:
+            warnings.simplefilter("always", UserWarning)
+            r_exp = splt.lic_plot(
+                ax_proj,
+                lon,
+                lat,
+                u,
+                v,
+                transform=ccrs.PlateCarree(),
+                kernel_length=9,
+                resolution=(48, 32),
+                dynamic=False,
+            )
+            np.testing.assert_array_equal(np.asarray(r_compat.lic_field), np.asarray(r_exp.lic_field))
+            fig.canvas.draw()
+            splt.lic_plot(ax_geo, lon, lat, u, v, kernel_length=9, resolution=(48, 32), dynamic=False)
+        user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
+        assert not user_warns, [str(w.message) for w in user_warns]
+    finally:
+        plt.close(fig)

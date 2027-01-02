@@ -100,13 +100,19 @@ def raster_pcolormesh(
 ) -> ProjectedRasterPlotSet:
     """Render a rectilinear lat-lon field via Pure-Rust inverse screen-space lookup.
 
+    On projected Cartopy ``GeoAxes``, pass ``transform=ccrs.PlateCarree()``
+    explicitly for geographic lon/lat degree grids (or pass the source projected
+    Cartopy CRS for projected rectilinear grids). Omitting ``transform`` on a
+    projected ``GeoAxes`` currently assumes ``ccrs.PlateCarree()`` for backward
+    compatibility and emits a ``UserWarning``.
+
     Supported call styles
     ---------------------
-    - ``raster_pcolormesh(ax, data, ...)`` (2D ``xarray.DataArray`` with CF ``lon``/``lat`` coords)
-    - ``raster_pcolormesh(data, ax=ax, ...)``
+    - ``raster_pcolormesh(ax, data, transform=ccrs.PlateCarree(), ...)`` (2D ``xarray.DataArray`` with CF ``lon``/``lat`` coords)
+    - ``raster_pcolormesh(data, ax=ax, transform=ccrs.PlateCarree(), ...)``
     - ``raster_pcolormesh(data, ...)``
-    - ``raster_pcolormesh(ax, lon, lat, data, ...)``
-    - ``raster_pcolormesh(lon, lat, data, ax=ax, ...)``
+    - ``raster_pcolormesh(ax, lon, lat, data, transform=ccrs.PlateCarree(), ...)``
+    - ``raster_pcolormesh(lon, lat, data, ax=ax, transform=ccrs.PlateCarree(), ...)``
     """
     axes, rest = _resolve_axes_and_args(args, ax, name="raster_pcolormesh", min_rest=1, max_rest=3)
     if len(rest) == 1:
@@ -159,6 +165,12 @@ def reduced_gg_plot(
     transform: Any = None,
 ) -> ProjectedRasterPlotSet:
     """Render an ECMWF reduced or octahedral Gaussian grid directly via inverse screen-space lookup.
+
+    Reduced and octahedral Gaussian grids are defined on an inherently spherical
+    geographic latitude-longitude tessellation, so they do not require projected
+    ``x``/``y`` coordinate transforms on Cartopy ``GeoAxes`` (an optional
+    ``PlateCarree`` CRS may still be passed via ``transform`` for shifted
+    central longitudes).
 
     Supported call styles
     ---------------------
@@ -221,6 +233,11 @@ def healpix_plot(
 ) -> ProjectedRasterPlotSet:
     """Render a HEALPix (``ring`` or ``nested``) grid directly via Pure-Rust inverse lookup.
 
+    HEALPix grids partition the unit sphere directly into equal-area spherical
+    geographic cells, so they do not require projected ``x``/``y`` coordinate
+    transforms on Cartopy ``GeoAxes`` (an optional ``PlateCarree`` CRS may still
+    be passed via ``transform`` for shifted central longitudes).
+
     Supported call styles
     ---------------------
     - ``healpix_plot(ax, values, nside=..., ordering='ring', ...)``
@@ -274,7 +291,14 @@ def geo_raster(
     transform: Any = None,
     **kwargs: Any,
 ) -> ProjectedRasterPlotSet:
-    """Unified screen-space rasterizer auto-dispatching rectilinear, reduced Gaussian, and HEALPix."""
+    """Unified screen-space rasterizer auto-dispatching rectilinear, reduced Gaussian, and HEALPix.
+
+    For rectilinear grids on projected Cartopy ``GeoAxes``, pass
+    ``transform=ccrs.PlateCarree()`` explicitly (omitting ``transform`` currently
+    assumes ``ccrs.PlateCarree()`` for compatibility and emits a ``UserWarning``).
+    Reduced Gaussian and HEALPix inputs operate on inherently spherical
+    geographic grids and do not require projected ``x``/``y`` transforms.
+    """
     axes, rest = _resolve_axes_and_args(args, ax, name="geo_raster", min_rest=1, max_rest=3)
     if len(rest) == 3 and lon is None and lat is None:
         lon, lat, data = rest

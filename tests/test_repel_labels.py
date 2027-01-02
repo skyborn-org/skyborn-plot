@@ -580,17 +580,35 @@ def test_repel_labels_geoaxes_missing_transform_warning_guardrail() -> None:
         with pytest.warns(UserWarning, match=r"repel_labels\(\).*Robinson"):
             splt.repel_labels(ax_proj, lon_da, lat_da, labels, max_iter=50)
 
-        # 3. Silent cases: PlateCarree, explicit transform, projected meters, artist mode
+        # 2b. Existing Text artists using axes.transData with degree-like coords -> warns
+        transdata_texts = [ax_proj.text(lo, la, lbl) for lo, la, lbl in zip(lons, lats, labels)]
+        with pytest.warns(UserWarning, match=r"repel_labels\(\).*Robinson"):
+            splt.repel_labels(ax_proj, transdata_texts, max_iter=50)
+
+        # 2c. Degree-like avoid_xy obstacles without transform -> warns even when texts carry PlateCarree
+        geo_texts = [
+            ax_proj.text(lo, la, lbl, transform=ccrs.PlateCarree()) for lo, la, lbl in zip(lons, lats, labels)
+        ]
+        obs_deg = np.column_stack([lons, lats])
+        with pytest.warns(UserWarning, match=r"repel_labels\(\).*Robinson"):
+            splt.repel_labels(ax_proj, geo_texts, avoid_xy=obs_deg, max_iter=50)
+
+        # 3. Silent cases: PlateCarree, explicit transform, projected meters, artist mode with CRS
         with warnings.catch_warnings(record=True) as silent_rec:
             warnings.simplefilter("always", UserWarning)
             splt.repel_labels(ax_geo, lons, lats, labels, max_iter=50)
-            splt.repel_labels(ax_proj, lons, lats, labels, transform=ccrs.PlateCarree(), max_iter=50)
-            splt.repel_labels(ax_proj, lons, lats, labels, transform=ax_proj.projection, max_iter=50)
+            splt.repel_labels(
+                ax_proj, lons, lats, labels, avoid_xy=obs_deg, transform=ccrs.PlateCarree(), max_iter=50
+            )
+            splt.repel_labels(
+                ax_proj, lons, lats, labels, avoid_xy=obs_deg, transform=ax_proj.projection, max_iter=50
+            )
             splt.repel_labels(
                 ax_proj,
                 np.array([-2.0e6, 0.0, 2.0e6]),
                 np.array([-1.0e6, 0.0, 1.0e6]),
                 labels,
+                avoid_xy=np.array([[-1.5e6, 0.5e6], [1.5e6, -0.5e6]]),
                 max_iter=50,
             )
             texts = [
@@ -598,6 +616,7 @@ def test_repel_labels_geoaxes_missing_transform_warning_guardrail() -> None:
                 for lo, la, lbl in zip(lons, lats, labels)
             ]
             splt.repel_labels(ax_proj, texts, max_iter=50)
+            splt.repel_labels(ax_proj, transdata_texts, transform=ax_proj.projection, max_iter=50)
         user_warns = [w for w in silent_rec if issubclass(w.category, UserWarning)]
         assert not user_warns, [str(w.message) for w in user_warns]
     finally:

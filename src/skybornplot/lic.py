@@ -373,7 +373,11 @@ def lic_plot(
     cmap, norm, vmin, vmax : optional
         Colormap and normalization applied to ``scalar``.
     transform : optional
-        Cartopy CRS of ``x, y, u, v`` when plotting on a ``GeoAxes``.
+        Cartopy CRS of ``x, y, u, v`` when plotting on a ``GeoAxes``. On
+        projected ``GeoAxes``, pass ``transform=ccrs.PlateCarree()`` explicitly
+        for geographic lon/lat degree grids; omitting ``transform`` currently
+        assumes ``ccrs.PlateCarree()`` for backward compatibility and emits a
+        ``UserWarning``.
     kernel_length : int, default: 31
         Total forward + backward RK2 convolution kernel length (``>= 3``).
     step_px : float, default: 0.85
