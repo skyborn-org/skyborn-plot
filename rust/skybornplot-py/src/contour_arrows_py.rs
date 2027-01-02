@@ -20,8 +20,8 @@ use skybornplot_core::contour_arrows::{
 };
 
 use crate::{
-    extract_1d_usize_offsets, maybe_detach, usize_vec_to_intp, BoolBuffer, F64Buffer, I81DBuffer,
-    Isize1DBuffer,
+    extract_1d_usize_offsets, maybe_detach, require_n2_shape, usize_vec_to_intp, BoolBuffer,
+    F64Buffer, I81DBuffer, Isize1DBuffer,
 };
 
 enum StrictVertices<'py> {
@@ -34,16 +34,12 @@ impl<'py> StrictVertices<'py> {
         let untyped = obj
             .cast::<PyUntypedArray>()
             .map_err(|_| PyTypeError::new_err("vertices must be a numpy.ndarray"))?;
-        let shape = untyped.shape();
-        if shape.len() != 2 || shape[1] != 2 {
-            return Err(PyValueError::new_err("vertices must be (N, 2) array"));
-        }
+        let nverts = require_n2_shape(untyped.shape(), "vertices must be (N, 2) array")?;
         if !untyped.dtype().is_equiv_to(&numpy::dtype::<f64>(py)) {
             return Err(PyTypeError::new_err(
                 "vertices must be float64 (np.float64) array",
             ));
         }
-        let nverts = shape[0];
         if crate::is_masked_array(py, obj)? {
             let arr_obj = crate::masked_to_f64_ndarray(py, obj)?;
             let arr2 = arr_obj.extract::<PyReadonlyArray2<'py, f64>>()?;
@@ -194,16 +190,13 @@ fn dispatch_arrow_batch<'py>(
     filled: bool,
 ) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray3<f64>>)> {
     let verts = F64Buffer::extract(py, vertices)?;
-    let shape = verts.shape();
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "vertices must be a 2D array with shape (n, 2)",
-        ));
-    }
+    let nverts = require_n2_shape(
+        verts.shape(),
+        "vertices must be a 2D array with shape (n, 2)",
+    )?;
     if arrow_count < 1 {
         return package_arrow_batch(py, ArrowHeadBatch::default(), filled);
     }
-    let nverts = shape[0];
     let count = arrow_count as usize;
     let slice = verts.as_slice();
     let work = nverts.saturating_mul(2).max(count.saturating_mul(28));
@@ -310,12 +303,10 @@ fn stitch_display_contour_subpaths<'py>(
     Py<PyArray1<f64>>,
 )> {
     let verts_buf = F64Buffer::extract(py, vertices)?;
-    let v_shape = verts_buf.shape();
-    if v_shape.len() != 2 || v_shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "vertices must be a 2D array with shape (M, 2)",
-        ));
-    }
+    require_n2_shape(
+        verts_buf.shape(),
+        "vertices must be a 2D array with shape (M, 2)",
+    )?;
     let offsets = extract_1d_usize_offsets(
         py,
         poly_offsets,
@@ -420,12 +411,10 @@ fn build_contour_arrows_batch<'py>(
         return Err(PyValueError::new_err("arrow_count must be non-negative"));
     }
     let verts_buf = F64Buffer::extract(py, vertices)?;
-    let v_shape = verts_buf.shape();
-    if v_shape.len() != 2 || v_shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "vertices must be a 2D array with shape (M, 2)",
-        ));
-    }
+    let total_verts = require_n2_shape(
+        verts_buf.shape(),
+        "vertices must be a 2D array with shape (M, 2)",
+    )?;
     let offsets = extract_1d_usize_offsets(
         py,
         path_offsets,
@@ -446,7 +435,6 @@ fn build_contour_arrows_batch<'py>(
     }
 
     let count = arrow_count as usize;
-    let total_verts = v_shape[0];
     let v_slice = verts_buf.as_slice();
     let l_slice = lengths_buf.as_slice();
 
@@ -509,12 +497,10 @@ fn select_contour_label_anchors_batch<'py>(
         return Err(PyValueError::new_err("n_candidates must be at least 1"));
     }
     let verts_buf = F64Buffer::extract(py, vertices)?;
-    let v_shape = verts_buf.shape();
-    if v_shape.len() != 2 || v_shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "vertices must be a 2D array with shape (M, 2)",
-        ));
-    }
+    let n_verts = require_n2_shape(
+        verts_buf.shape(),
+        "vertices must be a 2D array with shape (M, 2)",
+    )?;
     let p_offsets = extract_1d_usize_offsets(
         py,
         path_offsets,
@@ -529,12 +515,10 @@ fn select_contour_label_anchors_batch<'py>(
     let n_paths = p_offsets.len() - 1;
 
     let mids_buf = F64Buffer::extract(py, arrow_midpoints)?;
-    let m_shape = mids_buf.shape();
-    if m_shape.len() != 2 || m_shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "arrow_midpoints must be a 2D array with shape (K, 2)",
-        ));
-    }
+    require_n2_shape(
+        mids_buf.shape(),
+        "arrow_midpoints must be a 2D array with shape (K, 2)",
+    )?;
     let m_offsets = extract_1d_usize_offsets(
         py,
         midpoint_offsets,
@@ -558,7 +542,7 @@ fn select_contour_label_anchors_batch<'py>(
     let v_slice = verts_buf.as_slice();
     let m_slice = mids_buf.as_slice();
     let c_slice = closed_buf.as_slice();
-    let work = v_shape[0]
+    let work = n_verts
         .saturating_mul(2)
         .max(n_paths.saturating_mul(n_cand));
 
