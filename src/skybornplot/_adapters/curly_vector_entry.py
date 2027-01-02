@@ -371,6 +371,7 @@ def _dispatch_plot_from_dataset(
     func_name: str = "curly_vector",
 ):
     color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
+    hue = style_aliases.get("hue")
 
     x_arr, y_arr, u_arr, v_arr, source_metadata = extract_curly_vector_dataset_source_fn(
         ds,
@@ -381,17 +382,32 @@ def _dispatch_plot_from_dataset(
         isel=isel,
         return_metadata=True,
     )
-    color = prepare_dataset_style_field_fn(
-        color,
-        isel=isel,
-        expected_shape=u_arr.shape,
-        vector_dims=source_metadata["vector_dims"],
-        x_descending=bool(source_metadata["x_descending"]),
-        y_descending=bool(source_metadata["y_descending"]),
-        role="color",
-    )
+    if hue is not None:
+        color = prepare_dataset_style_field_fn(
+            hue,
+            ds=ds,
+            isel=isel,
+            expected_shape=u_arr.shape,
+            vector_dims=source_metadata["vector_dims"],
+            x_descending=bool(source_metadata["x_descending"]),
+            y_descending=bool(source_metadata["y_descending"]),
+            role="hue",
+        )
+    else:
+        color = prepare_dataset_style_field_fn(
+            color,
+            ds=ds,
+            isel=isel,
+            expected_shape=u_arr.shape,
+            vector_dims=source_metadata["vector_dims"],
+            x_descending=bool(source_metadata["x_descending"]),
+            y_descending=bool(source_metadata["y_descending"]),
+            role="color",
+            allow_magnitude_sentinel=(func_name == "streamline"),
+        )
     linewidth = prepare_dataset_style_field_fn(
         linewidth,
+        ds=ds,
         isel=isel,
         expected_shape=u_arr.shape,
         vector_dims=source_metadata["vector_dims"],
@@ -461,6 +477,8 @@ def _dispatch_plot_from_arrays(
     func_name: str = "curly_vector",
 ):
     color, linewidth, facecolor, edgecolor, vmin, vmax = resolve_curly_style_aliases_fn(**style_aliases)
+    if style_aliases.get("hue") is not None:
+        raise ValueError(f"{func_name}() 'hue' requires an xarray.Dataset input")
 
     x, y, u, v, color, linewidth = _align_dataarray_fields_for_axes(x, y, u, v, color, linewidth)
 
@@ -606,6 +624,7 @@ def _dispatch_grid_plot(
 
 
 _STYLE_ALIAS_NAMES = (
+    "hue",
     "color",
     "c",
     "linewidth",

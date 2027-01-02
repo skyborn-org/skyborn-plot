@@ -7,6 +7,7 @@ from collections.abc import Hashable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from matplotlib.colors import is_color_like
 
 from .._shared.coords import (
     _filled_scalar_field_array,
@@ -174,16 +175,76 @@ def _extract_curly_vector_dataset_source(
     return values
 
 
+def _resolve_dataset_style_source(
+    value: Any,
+    *,
+    ds: Any,
+    role: str,
+    allow_magnitude_sentinel: bool = False,
+) -> Any:
+    if ds is None or value is None:
+        return value
+
+    if role == "hue":
+        if isinstance(value, Hashable):
+            try:
+                if value in ds:
+                    return ds[value]
+            except TypeError:
+                pass
+        raise KeyError(f"hue variable {value!r} not found in Dataset")
+
+    if role in {"linewidth", "scalar"}:
+        if isinstance(value, str):
+            if value not in ds:
+                raise KeyError(f"{role} variable {value!r} not found in Dataset")
+            return ds[value]
+        if not np.isscalar(value) and isinstance(value, Hashable):
+            try:
+                if value in ds:
+                    return ds[value]
+            except TypeError:
+                pass
+        return value
+
+    if role == "color":
+        if isinstance(value, str):
+            if allow_magnitude_sentinel and value.strip().lower() == "magnitude":
+                return value
+            if is_color_like(value):
+                return value
+            if value in ds:
+                return ds[value]
+            return value
+        if not np.isscalar(value) and isinstance(value, Hashable) and not is_color_like(value):
+            try:
+                if value in ds:
+                    return ds[value]
+            except TypeError:
+                pass
+        return value
+
+    return value
+
+
 def _prepare_dataset_style_field(
     value: Any,
     *,
+    ds: Any = None,
     isel,
     expected_shape: tuple[int, ...],
     vector_dims: tuple[Hashable, Hashable],
     x_descending: bool,
     y_descending: bool,
     role: str,
+    allow_magnitude_sentinel: bool = False,
 ) -> Any:
+    value = _resolve_dataset_style_source(
+        value,
+        ds=ds,
+        role=role,
+        allow_magnitude_sentinel=allow_magnitude_sentinel,
+    )
     if value is None or isinstance(value, str) or np.isscalar(value):
         return value
 

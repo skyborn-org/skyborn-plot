@@ -18,6 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover
         density: Any
         linewidth: Any
         linewidths: Any
+        hue: Hashable | None
         color: Any
         c: Any
         cmap: Any
@@ -75,6 +76,7 @@ __all__ = [
 
 _STREAMLINE_IMPL_KWARG_NAMES = _streamline_engine._STREAMLINE_NCL_KWARG_NAMES
 _STYLE_ALIAS_NAMES = (
+    "hue",
     "color",
     "c",
     "linewidth",
@@ -97,6 +99,7 @@ _STREAMLINE_OMIT_WHEN_NONE = (
     "v",
     "ax",
     "isel",
+    "hue",
     "color",
     "c",
     "linewidth",
@@ -287,6 +290,7 @@ def streamline(
     density: Any = 1,
     linewidth: Any = None,
     linewidths: Any = None,
+    hue: Hashable | None = None,
     color: Any = None,
     c: Any = None,
     cmap: Any = None,
@@ -358,11 +362,16 @@ def streamline(
         2D vector components (or variable names inside ``ds``).
     density : float or tuple of float, default: 1
         Controls streamline spacing when ``min_line_spacing`` is ``None``.
-    linewidth, linewidths : float or 2D array, optional
-        Streamline width (or 2D field matching the grid).
-    color, c : color-like, ``"magnitude"``, or 2D array, optional
-        Streamline color. Pass ``"magnitude"`` or a 2D scalar array to map
-        values through ``cmap`` and ``norm``.
+    linewidth, linewidths : float, 2D array, or hashable, optional
+        Streamline width (or 2D field matching the grid, or a variable name in
+        ``ds`` on Dataset calls).
+    hue : hashable, optional
+        Dataset-only variable name in ``ds`` used to color streamlines through
+        ``cmap`` and ``norm``. Cannot be combined with ``color`` or ``c``.
+    color, c : color-like, ``"magnitude"``, 2D array, or hashable, optional
+        Streamline color. Pass ``"magnitude"``, a 2D scalar array, or a
+        non-color Dataset variable name (on Dataset calls) to map values
+        through ``cmap`` and ``norm``.
     cmap, norm : optional
         Colormap and normalization used when coloring by a scalar field.
     vmin, vmax : float, optional
