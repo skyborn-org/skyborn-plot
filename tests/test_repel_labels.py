@@ -1120,3 +1120,207 @@ def test_repel_arrowprops_fancy_arrow_patch_lifecycle_and_dynamic_refresh() -> N
             splt.repel_labels(ax, [3.0], [1.5], ["A"], arrowprops="->")  # type: ignore[arg-type]
     finally:
         plt.close(fig)
+
+
+def test_dense_line2d_obstacle_extraction_capped_and_preserves_nan_gaps() -> None:
+    from skybornplot._core.repel_engine import _LINE_MAX_BOXES, _extract_object_obstacle_boxes
+
+    fig, ax = plt.subplots(figsize=(7.0, 4.5), dpi=100)
+    try:
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(-2.5, 2.5)
+
+        n_pts = 12_000
+        xs = np.linspace(0.2, 9.8, n_pts)
+        ys = 1.1 * np.sin(2.0 * xs)
+        # Insert a wide NaN gap in the middle of the polyline.
+        xs[5_500:6_500] = np.nan
+        ys[5_500:6_500] = np.nan
+
+        (line,) = ax.plot(xs, ys, lw=1.6)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = float(fig.dpi) / 72.0
+
+        boxes = _extract_object_obstacle_boxes((line,), renderer, px_per_pt)
+        assert boxes.ndim == 2 and boxes.shape[1] == 4
+        assert boxes.dtype == np.float64 and boxes.flags["C_CONTIGUOUS"]
+        assert np.all(np.isfinite(boxes))
+        assert np.all(boxes[:, 0] <= boxes[:, 2])
+        assert np.all(boxes[:, 1] <= boxes[:, 3])
+        # Bounded near _LINE_MAX_BOXES (12,000 segments must not emit ~12,000 boxes).
+        assert 0 < boxes.shape[0] <= _LINE_MAX_BOXES + 10
+
+        # Non-finite gap break must not be bridged by any obstacle box.
+        gap_mid_disp = ax.transData.transform([[5.0, 0.0]])[0]
+        gap_x = float(gap_mid_disp[0])
+        bridging = (boxes[:, 0] < gap_x) & (boxes[:, 2] > gap_x)
+        assert not np.any(bridging)
+
+        # Conservative enclosure: sampled finite vertices must be enclosed by emitted boxes.
+        disp = ax.transData.transform(np.column_stack([xs, ys]))
+        finite_pts = disp[np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])]
+        sampled = finite_pts[::100]
+        enclosed = np.any(
+            (sampled[:, 0:1] >= boxes[None, :, 0] - 1e-9)
+            & (sampled[:, 0:1] <= boxes[None, :, 2] + 1e-9)
+            & (sampled[:, 1:2] >= boxes[None, :, 1] - 1e-9)
+            & (sampled[:, 1:2] <= boxes[None, :, 3] + 1e-9),
+            axis=1,
+        )
+        assert np.all(enclosed)
+
+        # Dense line with markers stays bounded (segments + strided markers).
+        (marked_line,) = ax.plot(xs, ys - 0.5, lw=1.2, marker="o", markersize=3.0)
+        marked_boxes = _extract_object_obstacle_boxes((marked_line,), renderer, px_per_pt)
+        assert 0 < marked_boxes.shape[0] <= 2 * _LINE_MAX_BOXES + 10
+        assert np.all(np.isfinite(marked_boxes))
+        assert np.all(marked_boxes[:, 0] <= marked_boxes[:, 2])
+        assert np.all(marked_boxes[:, 1] <= marked_boxes[:, 3])
+        marked_line.remove()
+
+        # End-to-end repel_labels places labels with zero overlaps against dense line obstacles.
+        lx = np.array([1.0, 2.2, 3.4, 6.6, 7.8, 9.0])
+        ly = 1.1 * np.sin(2.0 * lx)
+        labels = [f"L{i}" for i in range(len(lx))]
+        res = splt.repel_labels(
+            ax,
+            lx,
+            ly,
+            labels,
+            objects=[line],
+            padding_pt=2.0,
+            point_padding_pt=3.0,
+            text_kwargs={"fontsize": 7.5},
+            seed=42,
+        )
+        assert res.overlaps == 0
+        assert res.point_overlaps == 0
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        for t in res.texts:
+            bb = t.get_window_extent(renderer=renderer)
+            overlaps_obs = (
+                (boxes[:, 0] < float(bb.x1))
+                & (boxes[:, 2] > float(bb.x0))
+                & (boxes[:, 1] < float(bb.y1))
+                & (boxes[:, 3] > float(bb.y0))
+            )
+            assert not np.any(overlaps_obs)
+    finally:
+        plt.close(fig)
+
+
+def test_dense_path_collection_obstacle_extraction_capped_culled_and_zero_overlaps() -> None:
+    from skybornplot._core.repel_engine import _SCATTER_MAX_BOXES, _extract_object_obstacle_boxes
+
+    rng = np.random.default_rng(7)
+    fig, ax = plt.subplots(figsize=(7.0, 4.5), dpi=100)
+    try:
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(0.0, 10.0)
+
+        n_pts = 12_000
+        xs = rng.uniform(0.5, 9.5, n_pts)
+        ys = 5.0 + 1.8 * np.sin(0.7 * xs) + rng.normal(0.0, 0.35, n_pts)
+        xs[:10] = np.nan
+        sizes = np.array([12.0, 24.0, 36.0], dtype=np.float64)
+        sc = ax.scatter(xs, ys, s=20.0)
+        sc.set_sizes(sizes)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = float(fig.dpi) / 72.0
+
+        boxes = _extract_object_obstacle_boxes((sc,), renderer, px_per_pt)
+        assert boxes.ndim == 2 and boxes.shape[1] == 4
+        assert boxes.dtype == np.float64 and boxes.flags["C_CONTIGUOUS"]
+        assert np.all(np.isfinite(boxes))
+        assert np.all(boxes[:, 0] <= boxes[:, 2])
+        assert np.all(boxes[:, 1] <= boxes[:, 3])
+        assert 0 < boxes.shape[0] <= _SCATTER_MAX_BOXES
+
+        # Conservative enclosure: sampled finite scatter markers must be enclosed by merged boxes.
+        disp = ax.transData.transform(np.column_stack([xs, ys]))
+        valid_idx = np.flatnonzero(np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1]))
+        sample_idx = valid_idx[::100]
+        sample_pts = disp[sample_idx]
+        sample_r = np.maximum(0.5 * np.sqrt(sizes[sample_idx % sizes.size]) * px_per_pt, 1.0)
+        enclosed = np.any(
+            (sample_pts[:, 0:1] - sample_r[:, None] >= boxes[None, :, 0] - 1e-9)
+            & (sample_pts[:, 0:1] + sample_r[:, None] <= boxes[None, :, 2] + 1e-9)
+            & (sample_pts[:, 1:2] - sample_r[:, None] >= boxes[None, :, 1] - 1e-9)
+            & (sample_pts[:, 1:2] + sample_r[:, None] <= boxes[None, :, 3] + 1e-9),
+            axis=1,
+        )
+        assert np.all(enclosed)
+
+        # Viewport culling drops out-of-view points when ensure_inside_axes is enabled.
+        ax_bbox = ax.get_window_extent(renderer=renderer)
+        vp = (float(ax_bbox.x0), float(ax_bbox.y0), float(ax_bbox.x1), float(ax_bbox.y1))
+        out_xs = np.concatenate([rng.uniform(20.0, 30.0, 10_000), np.linspace(2.0, 8.0, 40)])
+        out_ys = np.concatenate([rng.uniform(20.0, 30.0, 10_000), np.full(40, 5.0)])
+        sc_culled = ax.scatter(out_xs, out_ys, s=20.0)
+        culled_boxes = _extract_object_obstacle_boxes((sc_culled,), renderer, px_per_pt, viewport_bbox=vp)
+        assert culled_boxes.shape == (40, 4)
+        sc_culled.remove()
+
+        # End-to-end repel_labels and dynamic zoom redraw achieve zero overlaps.
+        lx = np.linspace(1.2, 8.8, 8)
+        ly = 5.0 + 1.8 * np.sin(0.7 * lx)
+        labels = [f"S{i}" for i in range(len(lx))]
+        res = splt.repel_labels(
+            ax,
+            lx,
+            ly,
+            labels,
+            objects=[sc],
+            padding_pt=2.0,
+            point_padding_pt=3.0,
+            text_kwargs={"fontsize": 7.5},
+            seed=42,
+        )
+        assert res.overlaps == 0
+        assert res.point_overlaps == 0
+
+        ax.set_xlim(1.5, 8.5)
+        ax.set_ylim(1.5, 8.5)
+        fig.canvas.draw()
+        assert res.overlaps == 0
+        assert res.point_overlaps == 0
+    finally:
+        plt.close(fig)
+
+
+def test_sparse_artists_preserve_exact_obstacle_box_extraction() -> None:
+    from skybornplot._core.repel_engine import _extract_object_obstacle_boxes
+
+    fig, ax = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    try:
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(0.0, 10.0)
+
+        (sparse_line,) = ax.plot([1.0, 1.05, 1.1, 1.15], [5.0, 5.0, 5.0, 5.0], lw=2.0)
+        sparse_scatter = ax.scatter([2.0, 5.0, 8.0], [2.0, 5.0, 8.0], s=[16.0, 36.0, 64.0])
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        px_per_pt = float(fig.dpi) / 72.0
+
+        line_boxes = _extract_object_obstacle_boxes((sparse_line,), renderer, px_per_pt)
+        # 4 vertices -> 3 short segments, emitted without merging below _LINE_MAX_BOXES.
+        assert line_boxes.shape == (3, 4)
+
+        sc_boxes = _extract_object_obstacle_boxes((sparse_scatter,), renderer, px_per_pt)
+        assert sc_boxes.shape == (3, 4)
+        disp = ax.transData.transform([[2.0, 2.0], [5.0, 5.0], [8.0, 8.0]])
+        expected_r = np.maximum(0.5 * np.sqrt(np.array([16.0, 36.0, 64.0])) * px_per_pt, 1.0)
+        expected = np.column_stack(
+            [
+                disp[:, 0] - expected_r,
+                disp[:, 1] - expected_r,
+                disp[:, 0] + expected_r,
+                disp[:, 1] + expected_r,
+            ]
+        )
+        assert np.allclose(sc_boxes, expected)
+    finally:
+        plt.close(fig)

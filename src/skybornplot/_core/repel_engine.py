@@ -73,6 +73,8 @@ _VALID_MOVE_DIRS = frozenset(
 )
 _LINE_MAX_BOXES = 400
 _LINE_MIN_STEP_PX = 8.0
+_SCATTER_MAX_BOXES = 500
+_SCATTER_MIN_CELL_PX = 4.0
 
 
 @dataclass(frozen=True)
@@ -460,19 +462,17 @@ def _coerce_objects(objects: Any) -> tuple[Any, ...]:
     return tuple(items)
 
 
-def _append_valid_box(
-    boxes: list[tuple[float, float, float, float]], x0: float, y0: float, x1: float, y1: float
-) -> None:
+def _append_valid_box(chunks: list[np.ndarray], x0: float, y0: float, x1: float, y1: float) -> None:
     if np.isfinite(x0) and np.isfinite(y0) and np.isfinite(x1) and np.isfinite(y1):
         bx0, bx1 = (x0, x1) if x0 <= x1 else (x1, x0)
         by0, by1 = (y0, y1) if y0 <= y1 else (y1, y0)
-        boxes.append((bx0, by0, bx1, by1))
+        chunks.append(np.array([[bx0, by0, bx1, by1]], dtype=np.float64))
 
 
 def _extract_line2d_boxes(
     line: Line2D,
     px_per_pt: float,
-    boxes: list[tuple[float, float, float, float]],
+    chunks: list[np.ndarray],
 ) -> None:
     xy = np.asarray(line.get_xydata(), dtype=np.float64)
     if xy.ndim != 2 or xy.shape[0] == 0 or xy.shape[1] < 2:
@@ -485,86 +485,276 @@ def _extract_line2d_boxes(
     if disp.shape[0] == 1:
         if np.all(np.isfinite(disp[0])):
             r = ms_px
-            _append_valid_box(boxes, disp[0, 0] - r, disp[0, 1] - r, disp[0, 0] + r, disp[0, 1] + r)
+            _append_valid_box(chunks, disp[0, 0] - r, disp[0, 1] - r, disp[0, 0] + r, disp[0, 1] + r)
         return
 
     finite = np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])
     valid_seg = finite[:-1] & finite[1:]
     seg_indices = np.flatnonzero(valid_seg)
     if seg_indices.size > 0:
-        deltas = disp[seg_indices + 1] - disp[seg_indices]
+        p0 = disp[seg_indices]
+        p1 = disp[seg_indices + 1]
+        deltas = p1 - p0
         lengths = np.hypot(deltas[:, 0], deltas[:, 1])
+        finite_len = np.isfinite(lengths)
+        if not np.all(finite_len):
+            seg_indices = seg_indices[finite_len]
+            p0 = p0[finite_len]
+            p1 = p1[finite_len]
+            lengths = lengths[finite_len]
+
+    if seg_indices.size > 0:
         total_len = float(np.sum(lengths))
         step_px = max(_LINE_MIN_STEP_PX, total_len / float(_LINE_MAX_BOXES))
-        for seg_idx, seg_len in zip(seg_indices, lengths):
-            p0 = disp[seg_idx]
-            p1 = disp[seg_idx + 1]
-            n_sub = max(1, int(np.ceil(float(seg_len) / step_px)))
-            if n_sub == 1:
-                _append_valid_box(
-                    boxes,
-                    min(p0[0], p1[0]) - lw_px,
-                    min(p0[1], p1[1]) - lw_px,
-                    max(p0[0], p1[0]) + lw_px,
-                    max(p0[1], p1[1]) + lw_px,
-                )
+        is_long = lengths > step_px
+
+        short_pos = np.flatnonzero(~is_long)
+        if short_pos.size > 0:
+            s_p0 = p0[short_pos]
+            s_p1 = p1[short_pos]
+            seg_x0 = np.minimum(s_p0[:, 0], s_p1[:, 0])
+            seg_y0 = np.minimum(s_p0[:, 1], s_p1[:, 1])
+            seg_x1 = np.maximum(s_p0[:, 0], s_p1[:, 0])
+            seg_y1 = np.maximum(s_p0[:, 1], s_p1[:, 1])
+            if seg_indices.size <= _LINE_MAX_BOXES:
+                short_boxes = np.empty((short_pos.size, 4), dtype=np.float64)
+                short_boxes[:, 0] = seg_x0 - lw_px
+                short_boxes[:, 1] = seg_y0 - lw_px
+                short_boxes[:, 2] = seg_x1 + lw_px
+                short_boxes[:, 3] = seg_y1 + lw_px
             else:
-                ts = np.linspace(0.0, 1.0, n_sub + 1)
-                xs = p0[0] + ts * (p1[0] - p0[0])
-                ys = p0[1] + ts * (p1[1] - p0[1])
-                for s in range(n_sub):
-                    _append_valid_box(
-                        boxes,
-                        min(float(xs[s]), float(xs[s + 1])) - lw_px,
-                        min(float(ys[s]), float(ys[s + 1])) - lw_px,
-                        max(float(xs[s]), float(xs[s + 1])) + lw_px,
-                        max(float(ys[s]), float(ys[s + 1])) + lw_px,
-                    )
+                s_idx = seg_indices[short_pos]
+                s_len = lengths[short_pos]
+                cum_len = np.cumsum(s_len)
+                arc_bucket = np.floor((cum_len - s_len) / step_px).astype(np.int64)
+                group_break = np.empty(short_pos.size, dtype=bool)
+                group_break[0] = True
+                group_break[1:] = (s_idx[1:] != (s_idx[:-1] + 1)) | (arc_bucket[1:] != arc_bucket[:-1])
+                group_starts = np.flatnonzero(group_break)
+                short_boxes = np.empty((group_starts.size, 4), dtype=np.float64)
+                short_boxes[:, 0] = np.minimum.reduceat(seg_x0, group_starts) - lw_px
+                short_boxes[:, 1] = np.minimum.reduceat(seg_y0, group_starts) - lw_px
+                short_boxes[:, 2] = np.maximum.reduceat(seg_x1, group_starts) + lw_px
+                short_boxes[:, 3] = np.maximum.reduceat(seg_y1, group_starts) + lw_px
+            chunks.append(short_boxes)
+
+        long_pos = np.flatnonzero(is_long)
+        if long_pos.size > 0:
+            l_p0 = p0[long_pos]
+            l_p1 = p1[long_pos]
+            l_len = lengths[long_pos]
+            n_subs = np.ceil(l_len / step_px).astype(np.int64)
+            total_subs = int(np.sum(n_subs))
+            seg_rep = np.repeat(np.arange(long_pos.size, dtype=np.int64), n_subs)
+            n_rep = np.repeat(n_subs, n_subs).astype(np.float64)
+            offsets = np.cumsum(n_subs) - n_subs
+            sub_idx = np.arange(total_subs, dtype=np.int64) - np.repeat(offsets, n_subs)
+            t0 = sub_idx.astype(np.float64) / n_rep
+            t1 = (sub_idx + 1).astype(np.float64) / n_rep
+            dp = l_p1 - l_p0
+            x0 = l_p0[seg_rep, 0] + t0 * dp[seg_rep, 0]
+            y0 = l_p0[seg_rep, 1] + t0 * dp[seg_rep, 1]
+            x1 = l_p0[seg_rep, 0] + t1 * dp[seg_rep, 0]
+            y1 = l_p0[seg_rep, 1] + t1 * dp[seg_rep, 1]
+            long_boxes = np.empty((total_subs, 4), dtype=np.float64)
+            long_boxes[:, 0] = np.minimum(x0, x1) - lw_px
+            long_boxes[:, 1] = np.minimum(y0, y1) - lw_px
+            long_boxes[:, 2] = np.maximum(x0, x1) + lw_px
+            long_boxes[:, 3] = np.maximum(y0, y1) + lw_px
+            chunks.append(long_boxes)
 
     if has_marker:
         finite_idx = np.flatnonzero(finite)
-        stride = max(1, int(np.ceil(finite_idx.size / float(_LINE_MAX_BOXES))))
-        for idx in finite_idx[::stride]:
-            px, py = float(disp[idx, 0]), float(disp[idx, 1])
-            _append_valid_box(boxes, px - ms_px, py - ms_px, px + ms_px, py + ms_px)
+        if finite_idx.size > 0:
+            stride = max(1, int(np.ceil(finite_idx.size / float(_LINE_MAX_BOXES))))
+            pts = disp[finite_idx[::stride]]
+            marker_boxes = np.empty((pts.shape[0], 4), dtype=np.float64)
+            marker_boxes[:, 0] = pts[:, 0] - ms_px
+            marker_boxes[:, 1] = pts[:, 1] - ms_px
+            marker_boxes[:, 2] = pts[:, 0] + ms_px
+            marker_boxes[:, 3] = pts[:, 1] + ms_px
+            chunks.append(marker_boxes)
+
+
+def _bin_points_to_grid(
+    px: np.ndarray,
+    py: np.ndarray,
+    min_x: float,
+    min_y: float,
+    span_x: float,
+    span_y: float,
+    cell_px: float,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Group points into 2D display-pixel cells and return ``(order, group_starts)``."""
+    if not np.isfinite(cell_px) or cell_px <= 0.0:
+        return None
+    if span_x / cell_px > 1e7 or span_y / cell_px > 1e7:
+        return None
+    ix = np.floor((px - min_x) / cell_px).astype(np.int64)
+    iy = np.floor((py - min_y) / cell_px).astype(np.int64)
+    stride_x = int(np.max(ix)) + 1
+    keys = iy * stride_x + ix
+    order = np.argsort(keys)
+    sorted_keys = keys[order]
+    change = np.empty(sorted_keys.size, dtype=bool)
+    change[0] = True
+    change[1:] = sorted_keys[1:] != sorted_keys[:-1]
+    return order, np.flatnonzero(change)
+
+
+def _merge_scatter_boxes_to_grid(
+    px: np.ndarray,
+    py: np.ndarray,
+    x0: np.ndarray,
+    y0: np.ndarray,
+    x1: np.ndarray,
+    y1: np.ndarray,
+    r_px: np.ndarray,
+    max_boxes: int,
+) -> np.ndarray:
+    """Merge dense scatter marker boxes into conservative enclosing display-pixel grid cells."""
+    min_x = float(np.min(px))
+    max_x = float(np.max(px))
+    min_y = float(np.min(py))
+    max_y = float(np.max(py))
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+
+    if span_x == 0.0 and span_y == 0.0:
+        return np.array(
+            [[float(np.min(x0)), float(np.min(y0)), float(np.max(x1)), float(np.max(y1))]],
+            dtype=np.float64,
+        )
+
+    if span_x > 0.0 and span_y > 0.0:
+        s_sum = span_x + span_y
+        s_prod = span_x * span_y
+        disc = s_sum * s_sum + 4.0 * s_prod * float(max_boxes - 1)
+        u = (-s_sum + float(np.sqrt(disc))) / (2.0 * s_prod)
+        c_guaranteed = (1.0 / u) * 1.001
+    else:
+        c_guaranteed = ((span_x + span_y) / float(max_boxes - 1)) * 1.001
+
+    c_fine = max(_SCATTER_MIN_CELL_PX, 2.0 * float(np.median(r_px)), c_guaranteed * 0.25)
+    binned: tuple[np.ndarray, np.ndarray] | None = None
+    if c_fine < c_guaranteed:
+        cand = _bin_points_to_grid(px, py, min_x, min_y, span_x, span_y, c_fine)
+        if cand is not None and cand[1].size <= max_boxes:
+            binned = cand
+
+    if binned is None:
+        binned = _bin_points_to_grid(px, py, min_x, min_y, span_x, span_y, c_guaranteed)
+
+    if binned is None:
+        return np.array(
+            [[float(np.min(x0)), float(np.min(y0)), float(np.max(x1)), float(np.max(y1))]],
+            dtype=np.float64,
+        )
+
+    order, starts = binned
+    merged = np.empty((starts.size, 4), dtype=np.float64)
+    merged[:, 0] = np.minimum.reduceat(x0[order], starts)
+    merged[:, 1] = np.minimum.reduceat(y0[order], starts)
+    merged[:, 2] = np.maximum.reduceat(x1[order], starts)
+    merged[:, 3] = np.maximum.reduceat(y1[order], starts)
+    return merged
 
 
 def _extract_path_collection_boxes(
     collection: PathCollection,
     renderer: Any,
     px_per_pt: float,
-    boxes: list[tuple[float, float, float, float]],
+    chunks: list[np.ndarray],
+    *,
+    viewport_bbox: tuple[float, float, float, float] | None = None,
 ) -> None:
     offsets = np.asarray(collection.get_offsets(), dtype=np.float64)
     if offsets.ndim == 2 and offsets.shape[0] > 0 and offsets.shape[1] >= 2:
         disp = _safe_transform_points(collection.get_offset_transform(), offsets[:, :2])
+        finite = np.isfinite(disp[:, 0]) & np.isfinite(disp[:, 1])
+        if not np.any(finite):
+            return
+        valid_idx = np.flatnonzero(finite)
+        pts = disp[valid_idx]
+        n_valid = pts.shape[0]
+
         sizes = np.asarray(collection.get_sizes(), dtype=np.float64).ravel()
-        n_sizes = int(sizes.size)
-        for idx in range(disp.shape[0]):
-            px, py = float(disp[idx, 0]), float(disp[idx, 1])
-            if not (np.isfinite(px) and np.isfinite(py)):
-                continue
-            s_val = float(sizes[idx % n_sizes]) if n_sizes > 0 else 36.0
-            r_px = max(0.5 * float(np.sqrt(max(s_val, 0.0))) * px_per_pt, 1.0)
-            _append_valid_box(boxes, px - r_px, py - r_px, px + r_px, py + r_px)
+        if sizes.size == 0:
+            r_px = np.full(n_valid, max(0.5 * 6.0 * px_per_pt, 1.0), dtype=np.float64)
+        elif sizes.size == 1:
+            s_val = float(sizes[0])
+            if not np.isfinite(s_val):
+                return
+            r_val = max(0.5 * float(np.sqrt(max(s_val, 0.0))) * px_per_pt, 1.0)
+            r_px = np.full(n_valid, r_val, dtype=np.float64)
+        else:
+            s_vals = sizes[valid_idx % sizes.size]
+            finite_s = np.isfinite(s_vals)
+            if not np.all(finite_s):
+                if not np.any(finite_s):
+                    return
+                pts = pts[finite_s]
+                s_vals = s_vals[finite_s]
+            r_px = np.maximum(0.5 * np.sqrt(np.maximum(s_vals, 0.0)) * px_per_pt, 1.0)
+
+        px = pts[:, 0]
+        py = pts[:, 1]
+        x0 = px - r_px
+        y0 = py - r_px
+        x1 = px + r_px
+        y1 = py + r_px
+
+        if px.size <= _SCATTER_MAX_BOXES:
+            out = np.empty((px.size, 4), dtype=np.float64)
+            out[:, 0] = x0
+            out[:, 1] = y0
+            out[:, 2] = x1
+            out[:, 3] = y1
+            chunks.append(out)
+            return
+
+        if viewport_bbox is not None:
+            vx0, vy0, vx1, vy1 = viewport_bbox
+            in_view = (x1 >= vx0) & (x0 <= vx1) & (y1 >= vy0) & (y0 <= vy1)
+            if not np.any(in_view):
+                return
+            px = px[in_view]
+            py = py[in_view]
+            x0 = x0[in_view]
+            y0 = y0[in_view]
+            x1 = x1[in_view]
+            y1 = y1[in_view]
+            r_px = r_px[in_view]
+            if px.size <= _SCATTER_MAX_BOXES:
+                out = np.empty((px.size, 4), dtype=np.float64)
+                out[:, 0] = x0
+                out[:, 1] = y0
+                out[:, 2] = x1
+                out[:, 3] = y1
+                chunks.append(out)
+                return
+
+        chunks.append(_merge_scatter_boxes_to_grid(px, py, x0, y0, x1, y1, r_px, _SCATTER_MAX_BOXES))
         return
     bbox = collection.get_window_extent(renderer=renderer)
-    _append_valid_box(boxes, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
+    _append_valid_box(chunks, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
 
 
 def _extract_object_obstacle_boxes(
     objects: tuple[Any, ...],
     renderer: Any,
     px_per_pt: float,
+    *,
+    viewport_bbox: tuple[float, float, float, float] | None = None,
 ) -> np.ndarray:
     """Convert Matplotlib artists and ``Bbox`` entries in ``objects`` to display-space ``(K, 4)`` boxes."""
     if not objects:
         return np.empty((0, 4), dtype=np.float64)
 
-    boxes: list[tuple[float, float, float, float]] = []
+    chunks: list[np.ndarray] = []
     for obj in objects:
         if isinstance(obj, BboxBase):
-            _append_valid_box(boxes, float(obj.x0), float(obj.y0), float(obj.x1), float(obj.y1))
+            _append_valid_box(chunks, float(obj.x0), float(obj.y0), float(obj.x1), float(obj.y1))
             continue
         if isinstance(obj, Artist):
             if getattr(obj, "axes", None) is None and getattr(obj, "figure", None) is None:
@@ -573,25 +763,33 @@ def _extract_object_obstacle_boxes(
                 continue
         try:
             if isinstance(obj, Line2D):
-                _extract_line2d_boxes(obj, px_per_pt, boxes)
+                _extract_line2d_boxes(obj, px_per_pt, chunks)
             elif isinstance(obj, PathCollection):
-                _extract_path_collection_boxes(obj, renderer, px_per_pt, boxes)
+                _extract_path_collection_boxes(
+                    obj,
+                    renderer,
+                    px_per_pt,
+                    chunks,
+                    viewport_bbox=viewport_bbox,
+                )
             elif isinstance(obj, Text):
                 bbox = obj.get_window_extent(renderer=renderer)
                 bbox_patch = obj.get_bbox_patch()
                 if bbox_patch is not None:
                     obj.update_bbox_position_size(renderer)
                     bbox = Bbox.union([bbox, bbox_patch.get_window_extent(renderer=renderer)])
-                _append_valid_box(boxes, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
+                _append_valid_box(chunks, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
             elif hasattr(obj, "get_window_extent"):
                 bbox = obj.get_window_extent(renderer=renderer)
-                _append_valid_box(boxes, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
+                _append_valid_box(chunks, float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1))
         except Exception:
             continue
 
-    if not boxes:
+    if not chunks:
         return np.empty((0, 4), dtype=np.float64)
-    return np.ascontiguousarray(boxes, dtype=np.float64)
+    if len(chunks) == 1:
+        return np.ascontiguousarray(chunks[0], dtype=np.float64)
+    return np.ascontiguousarray(np.vstack(chunks), dtype=np.float64)
 
 
 def _create_arrow_patch(
@@ -901,10 +1099,20 @@ def _solve_and_update_layout(
             if obs_parts
             else np.empty((0, 2), dtype=np.float64)
         )
+        cull_bbox: tuple[float, float, float, float] | None = None
+        if ensure_inside_axes:
+            pad_px = max(float(point_padding_pt), float(padding_pt)) * px_per_pt + 4.0
+            cull_bbox = (
+                float(ax_bbox.x0) - pad_px,
+                float(ax_bbox.y0) - pad_px,
+                float(ax_bbox.x1) + pad_px,
+                float(ax_bbox.y1) + pad_px,
+            )
         obstacle_boxes_disp = _extract_object_obstacle_boxes(
             obstacle_objects,
             active_renderer,
             px_per_pt,
+            viewport_bbox=cull_bbox,
         )
 
         positions, leader_segs_px, _, overlaps, point_overlaps, iterations = _rs_solve_repel_labels(
