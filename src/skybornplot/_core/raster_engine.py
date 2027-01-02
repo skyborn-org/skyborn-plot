@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import partial
 from typing import Any
 
@@ -31,6 +32,7 @@ from .._plot_rs.raster import (
     rasterize_reduced_gg as _rs_rasterize_reduced_gg,
 )
 from .._shared.axes import _is_cartopy_crs_like
+from .._shared.coords import _is_geographic_crs
 from .._shared.style import _is_bool_like, _normalize_artist_alpha
 from .result import ProjectedRasterPlotSet
 
@@ -139,6 +141,40 @@ def _validate_sampling(sampling: str) -> str:
     return mode
 
 
+def _validate_raster_transform(axes: Any, transform: Any, *, grid_kind: str) -> bool:
+    """Validate *transform* for *axes* and return whether the default PlateCarree fast path applies."""
+    if transform is not None and (
+        isinstance(transform, (bool, np.bool_, int, float, np.number, str, bytes))
+        or (not _is_cartopy_crs_like(transform) and not hasattr(transform, "transform"))
+    ):
+        raise TypeError("transform must be a Matplotlib Transform or Cartopy CRS")
+
+    is_geo = getattr(axes, "projection", None) is not None
+    if is_geo:
+        if transform is None:
+            return True
+        if not _is_cartopy_crs_like(transform):
+            raise TypeError("transform must be a Cartopy CRS when plotting on GeoAxes")
+        is_plate_carree_src = type(transform).__name__ == "PlateCarree"
+        if grid_kind in {"reduced_gg", "healpix"} and not is_plate_carree_src:
+            raise ValueError(
+                f"{grid_kind} rasterization only supports geographic PlateCarree transforms, "
+                f"got {type(transform).__name__}"
+            )
+        params = getattr(transform, "proj4_params", None)
+        if not (is_plate_carree_src and isinstance(params, Mapping)):
+            return False
+        return float(params.get("lon_0", 0.0)) == 0.0 and float(params.get("pm", 0.0)) == 0.0
+
+    if transform is None or transform is axes.transData:
+        return True
+    if _is_cartopy_crs_like(transform):
+        raise ValueError("Cartopy CRS transform requires a Cartopy GeoAxes, not a Cartesian Axes")
+    raise NotImplementedError(
+        "Raster plotting on Cartesian Axes only supports transform=None or transform=ax.transData"
+    )
+
+
 def _render_projected_raster(
     axes: Any,
     *,
@@ -157,6 +193,7 @@ def _render_projected_raster(
     show_edges: bool,
     edge_rgba: tuple[int, int, int, int],
     dynamic: bool,
+    transform: Any = None,
     existing_result: ProjectedRasterPlotSet | None = None,
 ) -> ProjectedRasterPlotSet:
     if not hasattr(axes, "transData") or not hasattr(axes, "add_image"):
@@ -164,8 +201,9 @@ def _render_projected_raster(
     if hasattr(axes, "apply_aspect"):
         axes.apply_aspect()
 
+    is_default_plate_carree = _validate_raster_transform(axes, transform, grid_kind=grid_kind)
     proj_spec = _extract_projection_spec(axes)
-    is_geo = hasattr(axes, "projection")
+    is_geo = getattr(axes, "projection", None) is not None
     if is_geo and _is_cartopy_crs_like(axes.projection):
         img_transform = axes.projection._as_mpl_transform(axes)
     else:
@@ -182,7 +220,8 @@ def _render_projected_raster(
     )
     width, height = _resolve_axes_raster_shape(axes, resolution=resolution, oversample=oversample)
 
-    if proj_spec is not None:
+    use_builtin = proj_spec is not None and is_default_plate_carree
+    if use_builtin and proj_spec is not None:
         proj_name, proj_params, proj_label = proj_spec
         values_2d, cell_ids_2d = raster_fn(
             width,
@@ -196,7 +235,13 @@ def _render_projected_raster(
         )
     else:
         proj_label = type(axes.projection).__name__
-        lon_grid, lat_grid = _compute_lonlat_grid_cartopy(axes, extent, width, height)
+        lon_grid, lat_grid = _compute_lonlat_grid_cartopy(
+            axes,
+            extent,
+            width,
+            height,
+            target_crs=(None if is_default_plate_carree else transform),
+        )
         values_2d, cell_ids_2d = raster_fn(
             width,
             height,
@@ -265,7 +310,7 @@ def _render_projected_raster(
         grid_kind=grid_kind,
         sampling=sampling,
         resolution=(width, height),
-        uses_builtin_projection=(proj_spec is not None),
+        uses_builtin_projection=use_builtin,
         projection_name=proj_label,
         edge_image=edge_artist,
     )
@@ -289,6 +334,7 @@ def _render_projected_raster(
             show_edges=show_edges,
             edge_rgba=edge_rgba,
             dynamic=False,
+            transform=transform,
         )
         geom = _DynamicGeometry(result, axes.transData, rebuild, pass_renderer=False)
         img.geometry = geom
@@ -310,13 +356,14 @@ def _raster_pcolormesh_impl(
     vmin: float | None = None,
     vmax: float | None = None,
     sampling: str = "nearest",
-    cyclic: bool = True,
+    cyclic: bool | None = None,
     period_x: float = 360.0,
     resolution: int | tuple[int, int] | None = None,
     oversample: float = 1.0,
     alpha: float | None = None,
     zorder: float = 1.0,
     dynamic: bool = True,
+    transform: Any = None,
 ) -> ProjectedRasterPlotSet:
     sampling_mode = _validate_sampling(sampling)
     alpha_val = _normalize_artist_alpha(alpha)
@@ -326,6 +373,12 @@ def _raster_pcolormesh_impl(
         raise ValueError("period_x must be positive finite float, not bool")
     period_val = float(period_x)
     lon_arr, lat_arr, vals_2d = _coerce_rectilinear_inputs(data, lon=lon, lat=lat)
+
+    is_geo = getattr(axes, "projection", None) is not None
+    if cyclic is None:
+        cyclic_x = _is_geographic_crs(transform) if (is_geo and _is_cartopy_crs_like(transform)) else True
+    else:
+        cyclic_x = bool(cyclic)
 
     def _run(width, height, *, extent, proj_name, proj_params, lon_grid, lat_grid, return_cell_ids):
         return _rs_rasterize_rectilinear(
@@ -340,7 +393,7 @@ def _raster_pcolormesh_impl(
             lon_grid=lon_grid,
             lat_grid=lat_grid,
             sampling=sampling_mode,
-            cyclic_x=bool(cyclic),
+            cyclic_x=cyclic_x,
             period_x=period_val,
             return_cell_ids=return_cell_ids,
         )
@@ -362,6 +415,7 @@ def _raster_pcolormesh_impl(
         show_edges=False,
         edge_rgba=(0, 0, 0, 0),
         dynamic=bool(dynamic),
+        transform=transform,
     )
 
 
@@ -384,6 +438,7 @@ def _reduced_gg_plot_impl(
     alpha: float | None = None,
     zorder: float = 1.0,
     dynamic: bool = True,
+    transform: Any = None,
 ) -> ProjectedRasterPlotSet:
     sampling_mode = _validate_sampling(sampling)
     alpha_val = _normalize_artist_alpha(alpha)
@@ -433,6 +488,7 @@ def _reduced_gg_plot_impl(
         show_edges=False,
         edge_rgba=(0, 0, 0, 0),
         dynamic=bool(dynamic),
+        transform=transform,
     )
 
 
@@ -455,6 +511,7 @@ def _healpix_plot_impl(
     alpha: float | None = None,
     zorder: float = 1.0,
     dynamic: bool = True,
+    transform: Any = None,
 ) -> ProjectedRasterPlotSet:
     alpha_val = _normalize_artist_alpha(alpha)
     zorder_val = _resolve_zorder(zorder)
@@ -497,6 +554,7 @@ def _healpix_plot_impl(
         show_edges=bool(show_edges),
         edge_rgba=edge_rgba,
         dynamic=bool(dynamic),
+        transform=transform,
     )
 
 
@@ -512,6 +570,7 @@ def _geo_raster_impl(
     ordering: str | None = None,
     grid_spec: Any = None,
     sampling: str = "nearest",
+    transform: Any = None,
     **kwargs: Any,
 ) -> ProjectedRasterPlotSet:
     kind = _detect_geo_grid_kind(
@@ -523,7 +582,7 @@ def _geo_raster_impl(
         grid_spec=grid_spec,
     )
     if kind == "rectilinear":
-        return _raster_pcolormesh_impl(axes, lon, lat, data, sampling=sampling, **kwargs)
+        return _raster_pcolormesh_impl(axes, lon, lat, data, sampling=sampling, transform=transform, **kwargs)
     if kind == "reduced_gg":
         return _reduced_gg_plot_impl(
             axes,
@@ -532,6 +591,7 @@ def _geo_raster_impl(
             latitudes=latitudes,
             grid_spec=grid_spec,
             sampling=sampling,
+            transform=transform,
             **kwargs,
         )
     if _validate_sampling(sampling) != "nearest":
@@ -542,5 +602,6 @@ def _geo_raster_impl(
         nside=nside,
         ordering=ordering,
         grid_spec=grid_spec,
+        transform=transform,
         **kwargs,
     )

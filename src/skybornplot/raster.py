@@ -20,13 +20,14 @@ if TYPE_CHECKING:  # pragma: no cover
         vmin: float | None
         vmax: float | None
         sampling: str
-        cyclic: bool
+        cyclic: bool | None
         period_x: float
         resolution: int | tuple[int, int] | None
         oversample: float
         alpha: float | None
         zorder: float
         dynamic: bool
+        transform: Any
 
 
 __all__ = [
@@ -88,13 +89,14 @@ def raster_pcolormesh(
     vmin: float | None = None,
     vmax: float | None = None,
     sampling: str = "nearest",
-    cyclic: bool = True,
+    cyclic: bool | None = None,
     period_x: float = 360.0,
     resolution: int | tuple[int, int] | None = None,
     oversample: float = 1.0,
     alpha: float | None = None,
     zorder: float = 1.0,
     dynamic: bool = True,
+    transform: Any = None,
 ) -> ProjectedRasterPlotSet:
     """Render a rectilinear lat-lon field via Pure-Rust inverse screen-space lookup.
 
@@ -132,6 +134,7 @@ def raster_pcolormesh(
         alpha=alpha,
         zorder=zorder,
         dynamic=dynamic,
+        transform=transform,
     )
 
 
@@ -153,6 +156,7 @@ def reduced_gg_plot(
     alpha: float | None = None,
     zorder: float = 1.0,
     dynamic: bool = True,
+    transform: Any = None,
 ) -> ProjectedRasterPlotSet:
     """Render an ECMWF reduced or octahedral Gaussian grid directly via inverse screen-space lookup.
 
@@ -191,6 +195,7 @@ def reduced_gg_plot(
         alpha=alpha,
         zorder=zorder,
         dynamic=dynamic,
+        transform=transform,
     )
 
 
@@ -212,6 +217,7 @@ def healpix_plot(
     alpha: float | None = None,
     zorder: float = 1.0,
     dynamic: bool = True,
+    transform: Any = None,
 ) -> ProjectedRasterPlotSet:
     """Render a HEALPix (``ring`` or ``nested``) grid directly via Pure-Rust inverse lookup.
 
@@ -250,6 +256,7 @@ def healpix_plot(
         alpha=alpha,
         zorder=zorder,
         dynamic=dynamic,
+        transform=transform,
     )
 
 
@@ -264,6 +271,7 @@ def geo_raster(
     ordering: str | None = None,
     grid_spec: Mapping[str, Any] | None = None,
     sampling: str = "nearest",
+    transform: Any = None,
     **kwargs: Any,
 ) -> ProjectedRasterPlotSet:
     """Unified screen-space rasterizer auto-dispatching rectilinear, reduced Gaussian, and HEALPix."""
@@ -285,5 +293,6 @@ def geo_raster(
         ordering=ordering,
         grid_spec=grid_spec,
         sampling=sampling,
+        transform=transform,
         **kwargs,
     )
