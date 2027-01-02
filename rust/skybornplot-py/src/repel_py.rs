@@ -100,7 +100,10 @@ fn validate_n4_shape(shape: &[usize], name: &str) -> PyResult<usize> {
     move_explode=None,
     move_pull=None
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for label repulsion"
+)]
 fn solve_repel_labels<'py>(
     py: Python<'py>,
     anchors: &Bound<'py, PyAny>,

@@ -23,7 +23,10 @@ fn to_py_err(msg: String) -> PyErr {
     PyValueError::new_err(msg)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "config builder unpacks optional Python keyword arguments for LIC parameters"
+)]
 fn build_lic_config(
     kernel_length: Option<&Bound<'_, PyAny>>,
     step_px: Option<&Bound<'_, PyAny>>,
@@ -144,7 +147,10 @@ fn finish_lic_output<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for rectilinear LIC"
+)]
 #[pyo3(signature = (
     x_coords,
     y_coords,
@@ -275,7 +281,10 @@ fn compute_lic_rectilinear<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for projected LIC"
+)]
 #[pyo3(signature = (
     lon_coords,
     lat_coords,
@@ -445,7 +454,10 @@ fn compute_lic_projected<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for LIC RGBA blending"
+)]
 #[pyo3(signature = (
     lic,
     vmin,

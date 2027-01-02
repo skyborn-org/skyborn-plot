@@ -130,7 +130,10 @@ fn to_py_err(err: NclCurlyError) -> PyErr {
     geographic_cos_lat=false,
     polar_lat_limit_deg=89.5
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for directional curve tracing"
+)]
 fn trace_ncl_direction<'py>(
     py: Python<'py>,
     u: &Bound<'py, PyAny>,
@@ -239,7 +242,10 @@ fn trace_ncl_direction<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (field, x_origin, y_origin, dx, dy, x, y, cyclic_x=false))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python arguments for single-point grid field sampling"
+)]
 fn sample_grid_field<'py>(
     py: Python<'py>,
     field: &Bound<'py, PyAny>,
@@ -275,7 +281,10 @@ fn sample_grid_field<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (field, x_origin, y_origin, dx, dy, points, cyclic_x=false))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python arguments for batch grid field sampling"
+)]
 fn sample_grid_field_array<'py>(
     py: Python<'py>,
     field: &Bound<'py, PyAny>,
@@ -341,7 +350,10 @@ fn compute_display_cell_valid<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (display_grid, cell_valid, x_origin, y_origin, dx, dy, points, include_jacobian=None, cyclic_x=false))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python arguments for display-grid sampling"
+)]
 fn sample_display_grid<'py>(
     py: Python<'py>,
     display_grid: &Bound<'py, PyAny>,
@@ -446,7 +458,10 @@ fn thin_mapped_candidates<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (display_points, viewport_x0, viewport_y0, viewport_width, viewport_height, spacing_frac, isotropic=true))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for candidate thinning"
+)]
 fn thin_display_candidates<'py>(
     py: Python<'py>,
     display_points: &Bound<'py, PyAny>,
@@ -489,7 +504,10 @@ fn thin_display_candidates<'py>(
     isotropic=true,
     hexbin_cleanup_frac=0.5
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for ordered candidate thinning"
+)]
 fn thin_display_candidates_ordered<'py>(
     py: Python<'py>,
     display_points: &Bound<'py, PyAny>,
@@ -564,7 +582,10 @@ fn thin_display_candidates_ordered<'py>(
     seam_viewport_frac=None,
     seam_diag_ratio=None
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for pattern candidate generation"
+)]
 fn generate_pattern_candidates<'py>(
     py: Python<'py>,
     corners: &Bound<'py, PyAny>,
@@ -642,7 +663,10 @@ fn generate_pattern_candidates<'py>(
     viewport_height,
     min_clearance_frac
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python arguments for curve overlap filtering"
+)]
 fn filter_non_overlapping_curves<'py>(
     py: Python<'py>,
     display_points: &Bound<'py, PyAny>,
@@ -736,7 +760,10 @@ fn generate_cell_candidates<'py>(
     max_inflection_minor_turn=10.0,
     max_tortuosity=1.18
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python arguments for display curve validation"
+)]
 fn validate_display_curve<'py>(
     py: Python<'py>,
     display_curve: &Bound<'py, PyAny>,
@@ -897,7 +924,10 @@ fn build_filled_arrow_polygons<'py>(
     geographic_cos_lat=false,
     polar_lat_limit_deg=89.5
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python keyword arguments for batch glyph tracing"
+)]
 fn trace_ncl_glyphs_batch<'py>(
     py: Python<'py>,
     u: &Bound<'py, PyAny>,

@@ -280,7 +280,10 @@ impl SpatialIndex {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "AABB overlap kernel takes eight unpacked box bounds directly in a hot repulsion loop"
+)]
 #[inline(always)]
 fn aabb_overlaps(
     ax: f64,
@@ -295,7 +298,10 @@ fn aabb_overlaps(
     (ahw + bhw) - (ax - bx).abs() > 0.0 && (ahh + bhh) - (ay - by).abs() > 0.0
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "AABB separation kernel takes eight unpacked box bounds and force scale directly in a hot loop"
+)]
 #[inline(always)]
 fn separation_impulse(
     dx: f64,
@@ -360,7 +366,10 @@ fn fallback_unit_dir(mask: MoveMask, seed_a: usize, seed_b: usize, seed: u64) ->
     dirs[(h as usize) % count]
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "box-pair repulsion helper takes unpacked box geometry, force weights, and displacement accumulators"
+)]
 #[inline]
 fn accumulate_box_pair(
     i: usize,
@@ -423,7 +432,10 @@ fn accumulate_box_pair(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "box-obstacle repulsion helper takes unpacked box and obstacle geometry with displacement accumulators"
+)]
 #[inline]
 fn accumulate_box_obstacle(
     i: usize,
@@ -528,7 +540,10 @@ fn is_candidate_clear(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "ring-search placement helper takes unpacked anchor, box bounds, obstacles, and viewport constraints"
+)]
 fn find_clear_ring_candidate(
     idx: usize,
     center_x: f64,

@@ -125,7 +125,10 @@ fn bucket_rejects(
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "candidate acceptance helper takes unpacked coordinates, spatial grid state, and clearance parameters"
+)]
 fn try_accept_point(
     idx: usize,
     px: f64,
@@ -399,7 +402,10 @@ fn insert_hex_winner(map: &mut HashMap<(i64, i64), HexWinner>, candidate: HexWin
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hexbin slice builder takes unpacked point slices, viewport bounds, and binning parameters"
+)]
 fn build_hex_map_slice(
     points: &[f64],
     start: usize,
@@ -444,7 +450,10 @@ fn build_hex_map_slice(
     map
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hexbin thinning helper takes unpacked points, viewport bounds, spacing, and cleanup parameters"
+)]
 fn thin_hexbin(
     display_points: &[f64],
     origin_x: f64,
@@ -637,7 +646,10 @@ pub fn thin_display_candidates(
 }
 
 /// Thin display/pixel `(N, 2)` candidates using greedy, priority, hex-bin, or Poisson order.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public candidate thinning API exposes flat point, viewport, and thinning parameters for FFI callers"
+)]
 pub fn thin_display_candidates_ordered(
     display_points: &[f64],
     viewport_x0: f64,

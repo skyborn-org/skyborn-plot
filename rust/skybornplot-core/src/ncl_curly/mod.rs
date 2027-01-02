@@ -38,7 +38,10 @@ pub(crate) fn viewport_contains(x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f
 /// Clip segment `(start_x, start_y) -> (*end_x, *end_y)` to `[vx0, vx1] x [vy0, vy1]`.
 /// Returns `true` if clipping occurred (or start is outside viewport).
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "viewport step clipper takes unpacked endpoint coordinates, viewport bounds, and step limits"
+)]
 pub(crate) fn clip_display_step_to_viewport(
     start_x: f64,
     start_y: f64,

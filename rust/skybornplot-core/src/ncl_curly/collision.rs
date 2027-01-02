@@ -48,7 +48,10 @@ fn opposite_signs(a: f64, b: f64) -> bool {
 /// Exact squared Euclidean distance between 2D segments `[(ax0, ay0), (ax1, ay1)]`
 /// and `[(bx0, by0), (bx1, by1)]`, returning `0.0` on intersection or overlap.
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "2D segment distance kernel takes eight endpoint coordinates directly in a hot collision loop"
+)]
 pub(super) fn segment_segment_dist_sq(
     ax0: f64,
     ay0: f64,

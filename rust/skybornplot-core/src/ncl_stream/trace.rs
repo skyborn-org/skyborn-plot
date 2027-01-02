@@ -169,7 +169,6 @@ impl LineSpatialHash {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn point_collides_within(&self, px: f64, py: f64, radius_px: f64) -> bool {
         if radius_px <= 0.0 {
             return false;
@@ -212,7 +211,10 @@ impl LineSpatialHash {
         false
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "spatial hash point collision check takes unpacked coordinates, exclusion range, and spacing radii"
+    )]
     pub(super) fn point_collides(
         &self,
         px: f64,
@@ -273,7 +275,10 @@ impl LineSpatialHash {
         false
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "spatial hash segment collision check takes unpacked endpoints, exclusion range, and spacing radii"
+    )]
     pub(super) fn segment_collides(
         &self,
         x0: f64,
@@ -329,7 +334,10 @@ impl LineSpatialHash {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "linear point collision check takes unpacked coordinates, polyline slices, and spacing radii"
+    )]
     pub(super) fn point_collides_linear(
         &self,
         px: f64,
@@ -372,7 +380,10 @@ impl LineSpatialHash {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "linear segment collision check takes unpacked endpoints, polyline slices, and spacing radii"
+    )]
     pub(super) fn segment_collides_linear(
         &self,
         x0: f64,
@@ -698,7 +709,6 @@ fn compc_segment_cells_valid(
 
 /// Check that a step between two display positions does not cross a seam cell or jump excessively.
 #[inline]
-#[allow(clippy::too_many_arguments)]
 fn step_preserves_continuity(
     grid: &RectilinearDisplayGrid<'_>,
     field: &VectorField2D,
@@ -813,7 +823,10 @@ fn to_trace_vertex(state: &PointState, signed_box_seq: i32, signed_arc_px: f64) 
 /// Verify unverified branch segments `[verified_len..branch.len()]` against `line_hash`
 /// and `pending_self`, inserting each verified vertex into `pending_self` lazily.
 /// If a collision occurs at index `k`, truncates `branch` to before `k`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pending branch validator takes unpacked polyline points, collision index, and continuity thresholds"
+)]
 fn verify_pending_branch_segments(
     lh: &LineSpatialHash,
     seed_disp: (f64, f64),
@@ -867,7 +880,10 @@ fn verify_pending_branch_segments(
 }
 
 /// Integrate one half-branch (`direction_sign = +1.0` or `-1.0`) from `seed`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "streamline half-branch integrator takes unpacked field grids, seed state, collision index, and limits"
+)]
 fn trace_half_branch(
     grid: &RectilinearDisplayGrid<'_>,
     field: &VectorField2D,
@@ -1120,7 +1136,6 @@ fn polyline_tangent_at(
 }
 
 /// Place arrowheads periodically along an already-accepted polyline after crossover checks pass.
-#[allow(clippy::too_many_arguments)]
 fn place_polyline_arrows(
     poly: &[TraceVertex],
     curve_idx: usize,
@@ -1231,7 +1246,10 @@ fn place_polyline_arrows(
 
 /// Trace NCL-faithful streamlines on a native irregular rectilinear grid `(x_coords, y_coords)`
 /// mapped to display coordinates `(display_grid, cell_valid)`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public streamline tracing API exposes flat grid, viewport, spacing, and arrow parameters for FFI callers"
+)]
 pub fn trace_ncl_streamlines(
     u: &[f64],
     v: &[f64],

@@ -167,7 +167,10 @@ impl VectorField2D {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scaled interpolator constructor takes unpacked field slices, grid coordinates, and scaling parameters"
+    )]
     fn build_scaled(
         u: &[f64],
         v: &[f64],

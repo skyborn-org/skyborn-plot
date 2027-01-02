@@ -55,7 +55,10 @@ fn build_arrow_segments<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (vertices, total_length, arrow_count, arrow_length, arrow_size, arrow_angle=22.5, min_spacing_override=None))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PyO3 binding mirrors flat Python contour arrow geometry and styling arguments"
+)]
 fn build_swept_arrow_segments<'py>(
     py: Python<'py>,
     vertices: &Bound<'py, PyAny>,
