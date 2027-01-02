@@ -3,7 +3,7 @@
 use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use skybornplot_core::repel::{repel_boxes as rs_repel_boxes, RepelConfig, RepelError};
+use skybornplot_core::repel::{repel_boxes as rs_repel_boxes, MoveMask, RepelConfig, RepelError};
 
 use crate::{
     extract_f64_no_bool, extract_opt_f64_no_bool, extract_opt_u64_no_bool, maybe_detach,
@@ -25,6 +25,39 @@ fn to_py_err(err: RepelError) -> PyErr {
     PyValueError::new_err(err.message)
 }
 
+fn extract_opt_bool(obj: Option<&Bound<'_, PyAny>>, default: bool, name: &str) -> PyResult<bool> {
+    match obj {
+        Some(v) if !v.is_none() => v
+            .extract::<bool>()
+            .map_err(|_| PyValueError::new_err(format!("{name} must be a bool"))),
+        _ => Ok(default),
+    }
+}
+
+fn extract_opt_move_mask(
+    obj: Option<&Bound<'_, PyAny>>,
+    default: MoveMask,
+    name: &str,
+) -> PyResult<MoveMask> {
+    match obj {
+        Some(v) if !v.is_none() => {
+            let s = v
+                .extract::<String>()
+                .map_err(|_| PyValueError::new_err(format!("{name} must be a string")))?;
+            MoveMask::parse(&s).map_err(to_py_err)
+        }
+        _ => Ok(default),
+    }
+}
+
+fn validate_n4_shape(shape: &[usize], name: &str) -> PyResult<usize> {
+    if shape.len() != 2 || shape[1] != 4 {
+        return Err(PyValueError::new_err(format!(
+            "{name} must have shape (K, 4)"
+        )));
+    }
+    Ok(shape[0])
+}
 #[pyfunction]
 #[pyo3(signature = (
     anchors,
@@ -34,6 +67,7 @@ fn to_py_err(err: RepelError) -> PyErr {
     viewport_x1,
     viewport_y1,
     obstacles=None,
+    obstacle_boxes=None,
     max_iter=None,
     force_repel=None,
     force_pull=None,
@@ -59,7 +93,12 @@ fn to_py_err(err: RepelError) -> PyErr {
     fallback_max_radius_px=None,
     momentum=None,
     bias_min_frac=None,
-    stall_patience=None
+    stall_patience=None,
+    ensure_inside_axes=None,
+    move_text=None,
+    move_static=None,
+    move_explode=None,
+    move_pull=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn solve_repel_labels<'py>(
@@ -71,6 +110,7 @@ fn solve_repel_labels<'py>(
     viewport_x1: &Bound<'py, PyAny>,
     viewport_y1: &Bound<'py, PyAny>,
     obstacles: Option<&Bound<'py, PyAny>>,
+    obstacle_boxes: Option<&Bound<'py, PyAny>>,
     max_iter: Option<&Bound<'py, PyAny>>,
     force_repel: Option<&Bound<'py, PyAny>>,
     force_pull: Option<&Bound<'py, PyAny>>,
@@ -97,6 +137,11 @@ fn solve_repel_labels<'py>(
     momentum: Option<&Bound<'py, PyAny>>,
     bias_min_frac: Option<&Bound<'py, PyAny>>,
     stall_patience: Option<&Bound<'py, PyAny>>,
+    ensure_inside_axes: Option<&Bound<'py, PyAny>>,
+    move_text: Option<&Bound<'py, PyAny>>,
+    move_static: Option<&Bound<'py, PyAny>>,
+    move_explode: Option<&Bound<'py, PyAny>>,
+    move_pull: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<RepelOutputs> {
     let anchors_buf = F64Buffer::extract(py, anchors)?;
     let box_sizes_buf = F64Buffer::extract(py, box_sizes)?;
@@ -112,6 +157,15 @@ fn solve_repel_labels<'py>(
         Some(obj) if !obj.is_none() => {
             let buf = F64Buffer::extract(py, obj)?;
             validate_n2_shape(buf.shape(), "obstacles")?;
+            Some(buf)
+        }
+        _ => None,
+    };
+
+    let obs_boxes_buf = match obstacle_boxes {
+        Some(obj) if !obj.is_none() => {
+            let buf = F64Buffer::extract(py, obj)?;
+            validate_n4_shape(buf.shape(), "obstacle_boxes")?;
             Some(buf)
         }
         _ => None,
@@ -218,17 +272,34 @@ fn solve_repel_labels<'py>(
             defaults.stall_patience,
             "stall_patience",
         )?,
+        ensure_inside_axes: extract_opt_bool(
+            ensure_inside_axes,
+            defaults.ensure_inside_axes,
+            "ensure_inside_axes",
+        )?,
+        move_text: extract_opt_move_mask(move_text, defaults.move_text, "move_text")?,
+        move_static: extract_opt_move_mask(move_static, defaults.move_static, "move_static")?,
+        move_explode: extract_opt_move_mask(move_explode, defaults.move_explode, "move_explode")?,
+        move_pull: extract_opt_move_mask(move_pull, defaults.move_pull, "move_pull")?,
     };
     config.validate().map_err(to_py_err)?;
 
     let anchors_slice = anchors_buf.as_slice();
     let boxes_slice = box_sizes_buf.as_slice();
     let obs_slice = obs_buf.as_ref().map_or(&[][..], |b| b.as_slice());
+    let obs_boxes_slice = obs_boxes_buf.as_ref().map(|b| b.as_slice());
     let viewport = [vx0, vy0, vx1, vy1];
     let work_elems = n_anchors.saturating_mul(config.max_iter.max(1));
 
     let res = maybe_detach(py, work_elems, || {
-        rs_repel_boxes(anchors_slice, boxes_slice, obs_slice, viewport, &config)
+        rs_repel_boxes(
+            anchors_slice,
+            boxes_slice,
+            obs_slice,
+            obs_boxes_slice,
+            viewport,
+            &config,
+        )
     })
     .map_err(to_py_err)?;
 

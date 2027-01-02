@@ -418,6 +418,7 @@ class RepelLabelSet(_PlotSetBase):
         iterations: int,
         positions: np.ndarray,
         *,
+        arrows: Iterable[Any] | None = None,
         active_mask: Iterable[bool] | None = None,
         refresh_hook: Any = None,
         geometry: Any = None,
@@ -425,6 +426,7 @@ class RepelLabelSet(_PlotSetBase):
         self.axes = axes
         self.texts = list(texts)
         self.leaders = leaders
+        self.arrows: list[Any] = list(arrows) if arrows is not None else []
         self.overlaps = int(overlaps)
         self.point_overlaps = int(point_overlaps)
         self.iterations = int(iterations)
@@ -432,37 +434,54 @@ class RepelLabelSet(_PlotSetBase):
         self._active_mask = (
             [bool(flag) for flag in active_mask] if active_mask is not None else [True] * len(self.texts)
         )
+        self._visible = True
+        self._zorder_override: float | None = None
+        self._clip_path: tuple[Any, Any] | None = None
         self._refresh_hook = refresh_hook
         self._geometry = geometry
 
     def _iter_artists(self) -> Iterable[Any]:
         yield from self.texts
         yield self.leaders
+        yield from self.arrows
 
     def _iter_removable_artists(self) -> Iterable[Any]:
         yield from self._iter_artists()
         yield self._refresh_hook
 
+    def set_clip_path(self, path: Any, transform: Any = None) -> None:
+        """Apply a clip path to all managed labels, leaders, and arrow patches."""
+        self._clip_path = (path, transform) if path is not None else None
+        super().set_clip_path(path, transform)
+
     def set_visible(self, visible: bool) -> None:
-        """Set visibility for active labels, leaders, and the dynamic refresh hook."""
+        """Set visibility for active labels, leaders, arrows, and the dynamic refresh hook."""
         flag = bool(visible)
+        self._visible = flag
         for idx, text in enumerate(self.texts):
             if text is not None and hasattr(text, "set_visible"):
                 is_active = self._active_mask[idx] if idx < len(self._active_mask) else True
                 text.set_visible(flag and bool(is_active))
         if self.leaders is not None and hasattr(self.leaders, "set_visible"):
             self.leaders.set_visible(flag)
+        for arrow in self.arrows:
+            if arrow is not None and hasattr(arrow, "set_visible"):
+                arrow.set_visible(flag)
         if self._refresh_hook is not None:
             self._refresh_hook.set_visible(flag)
 
     def set_zorder(self, level: float) -> None:
-        """Set label z-order while keeping leader lines and refresh hook layered below."""
+        """Set label z-order while keeping leader lines, arrows, and refresh hook layered below."""
         z_val = float(level)
+        self._zorder_override = z_val
         for text in self.texts:
             if text is not None and hasattr(text, "set_zorder"):
                 text.set_zorder(z_val)
         if self.leaders is not None and hasattr(self.leaders, "set_zorder"):
             self.leaders.set_zorder(z_val - 0.5)
+        for arrow in self.arrows:
+            if arrow is not None and hasattr(arrow, "set_zorder"):
+                arrow.set_zorder(z_val - 0.5)
         if self._refresh_hook is not None:
             self._refresh_hook.set_zorder(z_val - 1.0)
 
@@ -482,8 +501,10 @@ class RepelLabelSet(_PlotSetBase):
             ("overlaps", self.overlaps),
             ("point_overlaps", self.point_overlaps),
             ("iterations", self.iterations),
-            ("leaders", self.leaders is not None),
+            ("leaders", self.leaders is not None or bool(self.arrows)),
         ]
+        if self.arrows:
+            fields.append(("arrows", len(self.arrows)))
         return "skybornplot.RepelLabelSet", badges, fields
 
 

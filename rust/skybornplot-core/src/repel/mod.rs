@@ -11,6 +11,154 @@ mod tests;
 pub use leader::build_leader_segments;
 pub use solver::repel_boxes;
 
+/// Bitmask restricting movement directions along the X and Y axes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveMask(u8);
+
+impl MoveMask {
+    /// Disallow movement in all directions (`""`).
+    pub const NONE: Self = Self(0);
+    /// Allow movement in the `+x` direction only (`"+x"` / `"x+"`).
+    pub const POS_X: Self = Self(1 << 0);
+    /// Allow movement in the `-x` direction only (`"-x"` / `"x-"`).
+    pub const NEG_X: Self = Self(1 << 1);
+    /// Allow movement in the `+y` direction only (`"+y"` / `"y+"`).
+    pub const POS_Y: Self = Self(1 << 2);
+    /// Allow movement in the `-y` direction only (`"-y"` / `"y-"`).
+    pub const NEG_Y: Self = Self(1 << 3);
+    /// Allow bidirectional movement along X (`"x"`).
+    pub const X: Self = Self(Self::POS_X.0 | Self::NEG_X.0);
+    /// Allow bidirectional movement along Y (`"y"`).
+    pub const Y: Self = Self(Self::POS_Y.0 | Self::NEG_Y.0);
+    /// Allow movement in all directions (`"xy"`).
+    pub const ALL: Self = Self(Self::X.0 | Self::Y.0);
+
+    /// Parse an `adjustText`-compatible directional constraint string.
+    ///
+    /// Supported single-axis and two-axis tokens include `""`, `"x"`, `"y"`, `"xy"`, `"yx"`,
+    /// `"+x"`, `"-x"`, `"x+"`, `"x-"`, `"+y"`, `"-y"`, `"y+"`, `"y-"`, and unambiguous
+    /// combinations such as `"+x-y"`, `"x+y-"`, `"+xy"`, or `"xy+"`.
+    pub fn parse(spec: &str) -> Result<Self, RepelError> {
+        let trimmed = spec.trim();
+        let bits = match trimmed {
+            "" => Self::NONE.0,
+            "x" => Self::X.0,
+            "y" => Self::Y.0,
+            "xy" | "yx" => Self::ALL.0,
+            "+x" | "x+" => Self::POS_X.0,
+            "-x" | "x-" => Self::NEG_X.0,
+            "+y" | "y+" => Self::POS_Y.0,
+            "-y" | "y-" => Self::NEG_Y.0,
+            "+x+y" | "x+y+" | "+y+x" | "y+x+" => Self::POS_X.0 | Self::POS_Y.0,
+            "+x-y" | "x+y-" | "-y+x" | "y-x+" => Self::POS_X.0 | Self::NEG_Y.0,
+            "-x+y" | "x-y+" | "+y-x" | "y+x-" => Self::NEG_X.0 | Self::POS_Y.0,
+            "-x-y" | "x-y-" | "-y-x" | "y-x-" => Self::NEG_X.0 | Self::NEG_Y.0,
+            "+xy" | "y+x" => Self::POS_X.0 | Self::Y.0,
+            "-xy" | "y-x" => Self::NEG_X.0 | Self::Y.0,
+            "xy+" | "+yx" => Self::X.0 | Self::POS_Y.0,
+            "xy-" | "-yx" => Self::X.0 | Self::NEG_Y.0,
+            "yx+" => Self::Y.0 | Self::POS_X.0,
+            "yx-" => Self::Y.0 | Self::NEG_X.0,
+            _ => {
+                return Err(RepelError::new(format!(
+                    "Invalid only_move direction {spec:?}; expected one of '', 'x', 'y', 'xy', '+x', '-x', '+y', '-y', or a valid combination"
+                )));
+            }
+        };
+        Ok(Self(bits))
+    }
+
+    /// Return the union (bitwise OR) of two movement masks.
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Return `true` if no direction is permitted.
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Return `true` if `+x` movement is permitted.
+    #[inline]
+    pub const fn allow_pos_x(self) -> bool {
+        (self.0 & Self::POS_X.0) != 0
+    }
+
+    /// Return `true` if `-x` movement is permitted.
+    #[inline]
+    pub const fn allow_neg_x(self) -> bool {
+        (self.0 & Self::NEG_X.0) != 0
+    }
+
+    /// Return `true` if `+y` movement is permitted.
+    #[inline]
+    pub const fn allow_pos_y(self) -> bool {
+        (self.0 & Self::POS_Y.0) != 0
+    }
+
+    /// Return `true` if `-y` movement is permitted.
+    #[inline]
+    pub const fn allow_neg_y(self) -> bool {
+        (self.0 & Self::NEG_Y.0) != 0
+    }
+
+    /// Return `true` if either `+x` or `-x` movement is permitted.
+    #[inline]
+    pub const fn allows_x(self) -> bool {
+        (self.0 & Self::X.0) != 0
+    }
+
+    /// Return `true` if either `+y` or `-y` movement is permitted.
+    #[inline]
+    pub const fn allows_y(self) -> bool {
+        (self.0 & Self::Y.0) != 0
+    }
+
+    /// Filter a displacement `(dx, dy)` so disallowed axes or signs become `0.0`.
+    #[inline]
+    pub fn apply(self, dx: f64, dy: f64) -> (f64, f64) {
+        let fx = if dx > 0.0 {
+            if self.allow_pos_x() {
+                dx
+            } else {
+                0.0
+            }
+        } else if dx < 0.0 {
+            if self.allow_neg_x() {
+                dx
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let fy = if dy > 0.0 {
+            if self.allow_pos_y() {
+                dy
+            } else {
+                0.0
+            }
+        } else if dy < 0.0 {
+            if self.allow_neg_y() {
+                dy
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        (fx, fy)
+    }
+}
+
+impl Default for MoveMask {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// Error returned when a [`repel_boxes`] call receives invalid geometry or configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepelError {
@@ -105,6 +253,16 @@ pub struct RepelConfig {
     /// Consecutive non-improving iterations after `early_stop_min_iter` before handing trapped
     /// outliers to fallback (`0` disables stall exit).
     pub stall_patience: usize,
+    /// Whether repelled label boxes are clamped inside viewport bounds (`true` by default).
+    pub ensure_inside_axes: bool,
+    /// Directional movement mask for label-label repulsion (`only_move["text"]`).
+    pub move_text: MoveMask,
+    /// Directional movement mask for label-obstacle repulsion (`only_move["static"]`).
+    pub move_static: MoveMask,
+    /// Directional movement mask for initial offset kicks (`only_move["explode"]`).
+    pub move_explode: MoveMask,
+    /// Directional movement mask for anchor-tether spring pull (`only_move["pull"]`).
+    pub move_pull: MoveMask,
 }
 
 impl Default for RepelConfig {
@@ -136,6 +294,11 @@ impl Default for RepelConfig {
             momentum: 0.4,
             bias_min_frac: 0.05,
             stall_patience: 20,
+            ensure_inside_axes: true,
+            move_text: MoveMask::ALL,
+            move_static: MoveMask::ALL,
+            move_explode: MoveMask::ALL,
+            move_pull: MoveMask::ALL,
         }
     }
 }

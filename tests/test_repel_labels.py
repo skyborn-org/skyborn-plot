@@ -793,3 +793,330 @@ def test_measure_text_box_and_offset_direct_caller_and_fallback() -> None:
         assert np.allclose(direct_nan, batched_nan)
     finally:
         plt.close(fig)
+
+
+def test_repel_objects_avoidance_and_removed_artist_refresh() -> None:
+    from matplotlib.patches import FancyArrowPatch, Rectangle
+    from matplotlib.transforms import Bbox
+
+    fig, ax = plt.subplots(figsize=(6.5, 4.8), dpi=100)
+    try:
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(-2.5, 2.5)
+
+        xs = np.linspace(0.5, 9.5, 120)
+        ys = 1.1 * np.sin(0.7 * xs)
+        (curve,) = ax.plot(xs, ys, lw=2.0, label="Signal")
+        scatter = ax.scatter([2.0, 5.0, 8.0], [0.0, 0.2, -0.2], s=40, label="Obs")
+        rect = Rectangle((4.2, -1.2), 1.6, 0.9, fc="lightblue", ec="navy")
+        ax.add_patch(rect)
+        title_text = ax.text(1.0, 1.9, "PinnedNote", fontsize=9.0, fontweight="bold")
+        legend = ax.legend(loc="upper right")
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        ax_box = ax.get_window_extent(renderer=renderer)
+        manual_bbox = Bbox.from_extents(
+            ax_box.x0 + 30.0,
+            ax_box.y0 + 20.0,
+            ax_box.x0 + 110.0,
+            ax_box.y0 + 60.0,
+        )
+
+        # Place label anchors right on/near the obstacles to force repulsion away from them.
+        lx = np.array([1.2, 2.0, 4.8, 5.0, 8.0, 8.4])
+        ly = np.array([1.85, 0.0, -0.8, 0.2, -0.2, 1.8])
+        labels = ["N0", "S1", "P2", "S3", "S4", "L5"]
+
+        res = splt.repel_labels(
+            ax,
+            lx,
+            ly,
+            labels,
+            objects=[curve, scatter, rect, title_text, legend, manual_bbox],
+            padding_pt=2.0,
+            point_padding_pt=3.0,
+            text_kwargs={"fontsize": 7.0},
+        )
+        assert res.overlaps == 0
+        assert res.point_overlaps == 0
+        assert not any(isinstance(a, FancyArrowPatch) for a in res.arrows)
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        label_boxes = [t.get_window_extent(renderer=renderer) for t in res.texts]
+        solid_boxes = [
+            rect.get_window_extent(renderer=renderer),
+            title_text.get_window_extent(renderer=renderer),
+            legend.get_window_extent(renderer=renderer),
+            manual_bbox,
+        ]
+        for bb in label_boxes:
+            for obs_bb in solid_boxes:
+                assert not bb.overlaps(obs_bb)
+
+        # Removing artists from axes must not crash refresh() on subsequent zoom/draw.
+        curve.remove()
+        rect.remove()
+        ax.set_xlim(0.2, 9.8)
+        fig.canvas.draw()
+        res.refresh()
+        assert res.overlaps == 0
+
+        with pytest.raises(TypeError, match="Unsupported obstacle object"):
+            splt.repel_labels(ax, [1.0], [1.0], ["bad"], objects=["not-an-artist"])
+    finally:
+        plt.close(fig)
+
+
+def test_repel_only_move_constraints_and_validation() -> None:
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(0.0, 10.0)
+        x = np.array([3.0, 3.05, 3.1, 6.0, 6.05, 6.1])
+        y = np.array([5.0, 5.0, 5.0, 5.0, 5.0, 5.0])
+        labels = [f"Y{i}" for i in range(len(x))]
+
+        fig.canvas.draw()
+        anchors_px = ax.transData.transform(np.column_stack([x, y]))
+
+        res_y = splt.repel_labels(
+            ax,
+            x,
+            y,
+            labels,
+            only_move={"text": "y", "static": "y", "pull": "y", "explode": "y"},
+            padding_pt=2.0,
+            point_padding_pt=3.0,
+            text_kwargs={"fontsize": 7.5},
+        )
+        assert res_y.overlaps == 0
+        assert res_y.point_overlaps == 0
+        # Anchor x-coordinates must be preserved within display rounding tolerance.
+        assert np.allclose(res_y.positions[:, 0], anchors_px[:, 0], atol=0.5)
+        res_y.remove()
+
+        # Upward-only constraint (+y) keeps labels above anchors with x preserved.
+        res_pos_y = splt.repel_labels(
+            ax,
+            x[:3],
+            y[:3],
+            labels[:3],
+            only_move={"text": "+y", "static": "+y", "pull": "+y", "explode": "+y"},
+            padding_pt=2.0,
+            point_padding_pt=3.0,
+            text_kwargs={"fontsize": 7.5},
+        )
+        assert res_pos_y.overlaps == 0
+        assert np.allclose(res_pos_y.positions[:, 0], anchors_px[:3, 0], atol=0.5)
+        assert np.all(res_pos_y.positions[:, 1] >= anchors_px[:3, 1] - 0.5)
+        res_pos_y.remove()
+
+        # Horizontal-only constraint preserves y-coordinates.
+        res_x = splt.repel_labels(
+            ax,
+            x[:3],
+            y[:3],
+            labels[:3],
+            only_move={"text": "x", "static": "x", "pull": "x", "explode": "x"},
+            padding_pt=2.0,
+            point_padding_pt=3.0,
+            text_kwargs={"fontsize": 7.5},
+        )
+        assert res_x.overlaps == 0
+        assert np.allclose(res_x.positions[:, 1], anchors_px[:3, 1], atol=0.5)
+        res_x.remove()
+
+        # Empty mask locks labels at their anchors.
+        res_none = splt.repel_labels(
+            ax,
+            x[:2],
+            y[:2],
+            labels[:2],
+            only_move={"text": "", "static": "", "pull": "", "explode": ""},
+        )
+        assert np.allclose(res_none.positions, anchors_px[:2], atol=0.5)
+        res_none.remove()
+
+        # Validation errors on invalid keys / direction strings.
+        with pytest.raises(ValueError, match="Invalid only_move key"):
+            splt.repel_labels(ax, [5.0], [5.0], ["A"], only_move={"bogus": "y"})
+        with pytest.raises(ValueError, match="Invalid only_move direction"):
+            splt.repel_labels(ax, [5.0], [5.0], ["A"], only_move={"text": "diagonal"})
+        with pytest.raises(ValueError, match="only_move must be a mapping"):
+            splt.repel_labels(ax, [5.0], [5.0], ["A"], only_move="y")  # type: ignore[arg-type]
+    finally:
+        plt.close(fig)
+
+
+def test_repel_ensure_inside_axes_and_expand_axes() -> None:
+    # 1. ensure_inside_axes=False lets crowded corner labels settle outside axes bounds.
+    fig1, ax1 = plt.subplots(figsize=(3.2, 2.4), dpi=100)
+    try:
+        ax1.set_xlim(0.0, 1.0)
+        ax1.set_ylim(0.0, 1.0)
+        x = np.array([0.04, 0.05, 0.06, 0.05, 0.04, 0.06])
+        y = np.array([0.04, 0.05, 0.04, 0.06, 0.06, 0.05])
+        labels = [f"Corner-{i}" for i in range(len(x))]
+
+        res_out = splt.repel_labels(
+            ax1,
+            x,
+            y,
+            labels,
+            ensure_inside_axes=False,
+            padding_pt=2.0,
+            point_padding_pt=4.0,
+            text_kwargs={"fontsize": 8.0},
+        )
+        assert res_out.overlaps == 0
+        assert res_out.point_overlaps == 0
+        assert res_out.leaders is not None
+        assert not res_out.leaders.get_clip_on()
+
+        fig1.canvas.draw()
+        renderer1 = fig1.canvas.get_renderer()
+        ax1_box = ax1.get_window_extent(renderer=renderer1)
+        bboxes1 = [t.get_window_extent(renderer=renderer1) for t in res_out.texts]
+        any_outside = any(
+            bb.x0 < ax1_box.x0 - 0.5
+            or bb.x1 > ax1_box.x1 + 0.5
+            or bb.y0 < ax1_box.y0 - 0.5
+            or bb.y1 > ax1_box.y1 + 0.5
+            for bb in bboxes1
+        )
+        assert any_outside
+    finally:
+        plt.close(fig1)
+
+    # 2. expand_axes scales limits once and never grows further on repeated draws.
+    fig2, ax2 = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    try:
+        ax2.set_xlim(0.0, 10.0)
+        ax2.set_ylim(0.0, 10.0)
+        res_exp = splt.repel_labels(
+            ax2,
+            [0.2, 9.8, 0.3, 9.7],
+            [0.2, 9.8, 9.7, 0.3],
+            ["BL", "TR", "TL", "BR"],
+            expand_axes=(1.2, 1.2),
+        )
+        assert np.allclose(ax2.get_xlim(), (-1.0, 11.0), atol=1e-9)
+        assert np.allclose(ax2.get_ylim(), (-1.0, 11.0), atol=1e-9)
+
+        call_count = 0
+        assert res_exp._geometry is not None
+        orig_rebuild = res_exp._geometry.rebuild
+
+        def spy_rebuild(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return orig_rebuild(*args, **kwargs)
+
+        res_exp._geometry.rebuild = spy_rebuild
+        fig2.canvas.draw()
+        fig2.canvas.draw()
+        assert call_count == 0
+        assert np.allclose(ax2.get_xlim(), (-1.0, 11.0), atol=1e-9)
+        assert np.allclose(ax2.get_ylim(), (-1.0, 11.0), atol=1e-9)
+
+        with pytest.raises(ValueError, match="expand_axes"):
+            splt.repel_labels(ax2, [5.0], [5.0], ["X"], expand_axes=0.0)
+        with pytest.raises(ValueError, match="expand_axes"):
+            splt.repel_labels(ax2, [5.0], [5.0], ["X"], expand_axes=(1.2,))  # type: ignore[arg-type]
+    finally:
+        plt.close(fig2)
+
+
+def test_repel_arrowprops_fancy_arrow_patch_lifecycle_and_dynamic_refresh() -> None:
+    from matplotlib.patches import FancyArrowPatch
+
+    x, y, labels = _cluster_dataset(n=14, seed=19)
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    try:
+        ax.set_xlim(1.5, 5.5)
+        ax.set_ylim(0.5, 2.8)
+        ax.scatter(x, y, s=16)
+
+        res = splt.repel_labels(
+            ax,
+            x,
+            y,
+            labels,
+            arrowprops={
+                "arrowstyle": "->",
+                "connectionstyle": "arc3,rad=0.15",
+                "color": "crimson",
+                "lw": 1.1,
+            },
+            leader_min_dist_pt=2.0,
+            text_kwargs={"fontsize": 6.5},
+        )
+        assert res.overlaps == 0
+        assert res.point_overlaps == 0
+        assert res.leaders is None
+        assert len(res.arrows) > 0
+        assert all(isinstance(p, FancyArrowPatch) for p in res.arrows)
+        assert all(p in ax.patches for p in res.arrows)
+        assert "arc3" in repr(res.arrows[0].get_connectionstyle()).lower()
+
+        assert res._geometry is not None
+        call_count = 0
+        orig_rebuild = res._geometry.rebuild
+
+        def spy_rebuild(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return orig_rebuild(*args, **kwargs)
+
+        res._geometry.rebuild = spy_rebuild
+
+        # Initial draw triggers zero rebuilds.
+        fig.canvas.draw()
+        assert call_count == 0
+
+        # Zoom triggers exactly one rebuild and updates arrow positions cleanly.
+        pos_before = res.positions.copy()
+        ax.set_xlim(2.2, 4.4)
+        fig.canvas.draw()
+        assert call_count == 1
+        assert not np.allclose(res.positions, pos_before)
+        fig.canvas.draw()
+        assert call_count == 1
+
+        # Resize triggers exactly one additional rebuild.
+        fig.set_size_inches(7.0, 5.0)
+        fig.canvas.draw()
+        assert call_count == 2
+        assert res.overlaps == 0
+
+        # Visibility, zorder, and clip_path propagate to arrow patches.
+        clip_circle = Circle((3.3, 1.7), radius=0.8, transform=ax.transData)
+        res.set_clip_path(clip_circle)
+        for p in res.arrows:
+            assert p.get_clip_path() is not None
+
+        res.set_zorder(11.0)
+        for p in res.arrows:
+            assert p.get_zorder() == 10.5
+
+        res.set_visible(False)
+        assert not any(p.get_visible() for p in res.arrows)
+        res.set_visible(True)
+        assert all(p.get_visible() for p in res.arrows)
+
+        # Removal cleans all FancyArrowPatch instances, texts, and refresh hook.
+        arrows_ref = list(res.arrows)
+        hook = res._refresh_hook
+        res.remove()
+        assert hook not in ax.artists
+        for p in arrows_ref:
+            assert p not in ax.patches
+        for t in res.texts:
+            assert t not in ax.texts
+
+        with pytest.raises(ValueError, match="arrowprops must be a dict"):
+            splt.repel_labels(ax, [3.0], [1.5], ["A"], arrowprops="->")  # type: ignore[arg-type]
+    finally:
+        plt.close(fig)
