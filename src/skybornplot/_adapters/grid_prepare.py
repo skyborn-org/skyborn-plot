@@ -226,13 +226,15 @@ def _prepare_source_vector_grid(x, y, u, v, scalars=()):
     return x, y, u, v, scalar_list
 
 
-def _grid_spans_full_longitude(x):
+def _grid_spans_full_longitude(x, period=360.0):
+    x = np.asarray(x, dtype=float)
     if len(x) < 2:
         return False
+    period_f = abs(float(period))
     spacing = float(np.nanmedian(np.diff(x)))
     span = float(x[-1] - x[0] + spacing)
-    tol = max(abs(spacing) * 1.5, 5.0)
-    return np.isfinite(span) and abs(span - 360.0) <= tol
+    tol = max(abs(spacing) * 1.5, period_f * (5.0 / 360.0))
+    return bool(np.isfinite(span) and abs(abs(span) - period_f) <= tol)
 
 
 def _has_cyclic_longitude_endpoint(x, period=360.0):
@@ -240,10 +242,11 @@ def _has_cyclic_longitude_endpoint(x, period=360.0):
     if len(x) < 2:
         return False
 
+    period_f = abs(float(period))
     spacing = float(np.nanmedian(np.diff(x)))
     tolerance = max(1e-6, abs(spacing) * 1e-3)
     span = float(x[-1] - x[0])
-    return np.isfinite(span) and abs(span - float(period)) <= tolerance
+    return bool(np.isfinite(span) and abs(abs(span) - period_f) <= tolerance)
 
 
 def _resolve_cyclic_x_axis(x, cyclic_x: bool) -> tuple[bool, float]:
@@ -252,12 +255,12 @@ def _resolve_cyclic_x_axis(x, cyclic_x: bool) -> tuple[bool, float]:
     if not cyclic_x or x_arr.size < 2:
         return False, 360.0
     if _has_cyclic_longitude_endpoint(x_arr, period=360.0):
-        return True, float(x_arr[-1] - x_arr[0])
+        return True, abs(float(x_arr[-1] - x_arr[0]))
     if _has_cyclic_longitude_endpoint(x_arr, period=2.0 * np.pi):
-        return True, float(x_arr[-1] - x_arr[0])
+        return True, abs(float(x_arr[-1] - x_arr[0]))
     diffs = np.diff(x_arr)
     step_est = float(np.nanmedian(diffs))
-    span = float(x_arr[-1] - x_arr[0]) + step_est
+    span = abs(float(x_arr[-1] - x_arr[0]) + step_est)
     if abs(span - 360.0) <= max(abs(step_est) * 1.5, 5.0):
         return False, 360.0
     if abs(span - 2.0 * np.pi) <= max(1e-5, abs(step_est) * 1e-3):
@@ -265,12 +268,115 @@ def _resolve_cyclic_x_axis(x, cyclic_x: bool) -> tuple[bool, float]:
     return False, max(span, 1e-12)
 
 
+def _signed_cyclic_period(x, period: float) -> float:
+    """Return ``+abs(period)`` for ascending *x* and ``-abs(period)`` for descending *x*."""
+    period_mag = abs(float(period))
+    if len(x) >= 2 and float(x[-1]) < float(x[0]):
+        return -period_mag
+    return period_mag
+
+
 def _append_cyclic_column(x, field, period=360.0):
-    x = np.asarray(x, dtype=float)
-    field = np.asarray(field, dtype=float)
-    x_cyclic = np.concatenate([x, [x[0] + float(period)]])
-    field_cyclic = np.concatenate([field, field[:, :1]], axis=1)
+    x_arr = np.asarray(x, dtype=float)
+    signed_period = _signed_cyclic_period(x_arr, float(period))
+    x_cyclic = np.concatenate([x_arr, [x_arr[0] + signed_period]])
+    field_cyclic: np.ndarray
+    if np.ma.isMaskedArray(field):
+        field_cyclic = np.ma.concatenate([field, field[:, :1]], axis=1)
+    else:
+        field_arr = np.asarray(field, dtype=float)
+        field_cyclic = np.concatenate([field_arr, field_arr[:, :1]], axis=1)
     return x_cyclic, field_cyclic
+
+
+def _is_strictly_monotonic_1d(x: np.ndarray) -> bool:
+    if x.ndim != 1 or x.size < 2 or not bool(np.all(np.isfinite(x))):
+        return False
+    diffs = np.diff(x)
+    return bool(np.all(diffs > 0.0) or np.all(diffs < 0.0))
+
+
+def _append_cyclic_rectilinear_grid(
+    x,
+    y,
+    z,
+    *,
+    cyclic: bool | str,
+    period_x: float | None = None,
+    is_geographic: bool = False,
+):
+    """Optionally append a cyclic longitude/x column to a 1D or rectilinear 2D grid.
+
+    Returns ``(x_out, y_out, z_out)`` without mutating caller-owned inputs.
+    """
+    if cyclic is False:
+        return x, y, z
+    if cyclic == "auto" and not is_geographic:
+        return x, y, z
+
+    try:
+        x_arr = np.asarray(x, dtype=float)
+        y_arr = np.asarray(y, dtype=float)
+    except (TypeError, ValueError):
+        return x, y, z
+
+    z_is_masked = np.ma.isMaskedArray(z)
+    z_arr = z if z_is_masked else np.asarray(z)
+    if z_arr.ndim != 2 or x_arr.ndim != y_arr.ndim:
+        return x, y, z
+
+    ny, nx = z_arr.shape
+    if nx < 2:
+        return x, y, z
+
+    if x_arr.ndim == 1:
+        if x_arr.shape[0] != nx or y_arr.shape[0] != ny:
+            return x, y, z
+        x_1d = x_arr
+    elif x_arr.ndim == 2:
+        if x_arr.shape != (ny, nx) or y_arr.shape != (ny, nx):
+            return x, y, z
+        if _is_curvilinear_grid(x_arr, y_arr):
+            return x, y, z
+        x_1d = x_arr[0, :]
+    else:
+        return x, y, z
+
+    if not _is_strictly_monotonic_1d(x_1d):
+        return x, y, z
+
+    if cyclic == "auto":
+        target_period = 360.0 if period_x is None else float(period_x)
+        if not _grid_spans_full_longitude(x_1d, period=target_period):
+            return x, y, z
+        if _has_cyclic_longitude_endpoint(x_1d, period=target_period):
+            return x, y, z
+        resolved_period = target_period
+    else:
+        if period_x is not None:
+            resolved_period = float(period_x)
+            if _has_cyclic_longitude_endpoint(x_1d, period=resolved_period):
+                return x, y, z
+        else:
+            is_closed, resolved_period = _resolve_cyclic_x_axis(x_1d, True)
+            if is_closed:
+                return x, y, z
+
+    signed_period = _signed_cyclic_period(x_1d, resolved_period)
+    if x_arr.ndim == 1:
+        x_out = np.concatenate([x_arr, [x_arr[0] + signed_period]])
+        y_out = y
+    else:
+        x_out = np.concatenate([x_arr, x_arr[:, :1] + signed_period], axis=1)
+        y_out = np.concatenate([y_arr, y_arr[:, :1]], axis=1)
+
+    z_out: np.ndarray
+    if z_is_masked:
+        z_out = np.ma.concatenate([z_arr, z_arr[:, :1]], axis=1)
+    else:
+        z_out = np.concatenate([z_arr, z_arr[:, :1]], axis=1)
+
+    return x_out, y_out, z_out
 
 
 def _extend_open_cyclic_fields(
