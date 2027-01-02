@@ -18,23 +18,10 @@ from matplotlib.figure import Figure, SubFigure
 from matplotlib.gridspec import GridSpecBase, SubplotSpec
 from matplotlib.ticker import Formatter
 
-from ._shared.style import _is_bool_like
+from ._shared.style import _finite_float
 
 _Scale = Literal["linear", "log"]
 _T = TypeVar("_T")
-
-
-def _finite_float(value: Any, name: str) -> float:
-    """Convert *value* to a finite float, rejecting booleans."""
-    if _is_bool_like(value):
-        raise ValueError(f"{name} must be a finite number, not bool")
-    try:
-        fval = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be a finite number, got {value!r}") from exc
-    if not math.isfinite(fval):
-        raise ValueError(f"{name} must be a finite number, got {value!r}")
-    return fval
 
 
 def _as_sequence(value: Any, name: str) -> tuple[Any, ...]:

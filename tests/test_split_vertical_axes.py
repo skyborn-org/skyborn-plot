@@ -426,6 +426,32 @@ def test_lic_plot_cyclic_wrap_extent_and_unshared():
         plt.close(sv.figure)
 
 
+def test_split_vertical_axes_colorbar_tracks_resize(field):
+    split = split_vertical_axes(upper_scale="log")
+    split.contourf(*field, cmap="viridis")
+    bar = split.colorbar(loc="right", pad=0.02, width=0.03)
+
+    for size, adj in (
+        ((8, 6), {"left": 0.12, "right": 0.84, "bottom": 0.12, "top": 0.88}),
+        ((10, 4), {"left": 0.15, "right": 0.78, "bottom": 0.18, "top": 0.85}),
+        ((5, 9), {"left": 0.18, "right": 0.80, "bottom": 0.10, "top": 0.92}),
+    ):
+        split.figure.set_size_inches(*size)
+        split.figure.subplots_adjust(**adj)
+        split.figure.canvas.draw()
+
+        upper_pos = split.upper.get_position(original=False)
+        lower_pos = split.lower.get_position(original=False)
+        cbar_pos = bar.ax.get_position(original=False)
+
+        assert cbar_pos.x0 == pytest.approx(max(upper_pos.x1, lower_pos.x1) + 0.02, abs=1e-6)
+        assert cbar_pos.width == pytest.approx(0.03, abs=1e-6)
+        assert cbar_pos.y0 == pytest.approx(min(upper_pos.y0, lower_pos.y0), abs=1e-6)
+        assert cbar_pos.y1 == pytest.approx(max(upper_pos.y1, lower_pos.y1), abs=1e-6)
+
+    plt.close(split.figure)
+
+
 def test_cold_import_remains_lazy():
     code = (
         "import sys, skybornplot; "
