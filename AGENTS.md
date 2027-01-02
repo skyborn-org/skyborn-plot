@@ -43,6 +43,22 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --rust-quality --ramdi
 
 # 4. Full pytest / numerical validation: run in Linux CI or on a remote compute node (avoid local SSD wheel/test caches)
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m pytest -o addopts= -p no:cacheprovider -q
+
+# 5. Source distribution (sdist) build & unpacked rebuild smoke test (mirrors CI build_sdist;
+#    run on Linux/CI/compute node, or on macOS strictly via RAM disk)
+./tools/with_ramdisk.sh sh -c '
+  set -euo pipefail
+  PYTHONDONTWRITEBYTECODE=1 maturin sdist --out "$TMPDIR/sdist-out"
+  mkdir -p "$TMPDIR/sdist-verify/src" "$TMPDIR/sdist-verify/target"
+  tar -xzf "$TMPDIR/sdist-out"/skyborn_plot-*.tar.gz -C "$TMPDIR/sdist-verify/src"
+  UNPACKED=$(find "$TMPDIR/sdist-verify/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+  cd "$TMPDIR/sdist-verify"
+  python3 -B -m venv "$TMPDIR/sdist-verify/venv"
+  "$TMPDIR/sdist-verify/venv/bin/python" -B -m pip install --no-cache-dir "maturin>=1.0,<2.0" numpy matplotlib
+  CARGO_TARGET_DIR="$TMPDIR/sdist-verify/target" PYTHONDONTWRITEBYTECODE=1 \
+    "$TMPDIR/sdist-verify/venv/bin/python" -B -m pip install --no-cache-dir --no-build-isolation --no-deps "$UNPACKED"
+  PYTHONDONTWRITEBYTECODE=1 "$TMPDIR/sdist-verify/venv/bin/python" -B -c "import skybornplot; print(skybornplot.__version__)"
+'
 ```
 
 On macOS, pass `--ramdisk` to `tools/fast_verify.py` or wrap Rust commands with `./tools/with_ramdisk.sh` (and use `$TMPDIR/wheels` or the ramdisk for temporary wheels) to prevent SSD write amplification.
