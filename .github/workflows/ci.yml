@@ -247,6 +247,9 @@ jobs:
         run: |
           set -euo pipefail
           python -B -m pip install --upgrade pip "maturin>=1.0,<2.0" numpy matplotlib pytest xarray scipy
+          if [ "${{ matrix.full-optional }}" = "true" ]; then
+            python -B -m pip install cartopy
+          fi
           if [ "${FULL_CI}" = "true" ]; then
             PROFILE="release"
             if [ "${{ runner.os }}" = "Linux" ]; then
@@ -286,6 +289,13 @@ jobs:
                 --summary "$GITHUB_STEP_SUMMARY"
             fi
           fi
+
+      - name: Verify geospatial extras import (full-optional lane)
+        if: matrix.full-optional == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -c "import cartopy, cartopy.crs; print('GEO_EXTRAS_OK', cartopy.__version__)"
 
       - name: Run pytest suite
         shell: bash
