@@ -588,6 +588,162 @@ def test_colorbar_rejects_empty_grayscale_and_non_mappable_sequences(field):
     plt.close(split.figure)
 
 
+def test_plot_overlay_and_mappable_preservation(field):
+    x, y, z = field
+    split = split_vertical_axes(upper_scale="log")
+    cf = split.contourf(x, y, z, levels=7, cmap="plasma")
+
+    curve_y = np.linspace(20.0, 500.0, len(x))
+    lines = split.plot(x, curve_y, color="black", linestyle="--", linewidth=1.5)
+    assert len(lines) == len(split.axes)
+    assert tuple(line_list[0].axes for line_list in lines) == split.axes
+    assert all(line_list[0].get_linestyle() == "--" for line_list in lines)
+
+    # 1D line overlays must not overwrite the existing scalar mappable.
+    assert split.colorbar().mappable is cf[0]
+    with pytest.raises(ValueError, match="No scalar mappable"):
+        split.colorbar(lines)
+
+    split.figure.canvas.draw()
+    plt.close(split.figure)
+
+
+def test_pcolormesh_shares_norm_and_colorbar(field):
+    x, y, z = field
+    split = split_vertical_axes(upper_scale="log")
+    meshes = split.pcolormesh(x, y, z, cmap="viridis", shading="auto")
+    assert tuple(mesh.axes for mesh in meshes) == split.axes
+    assert meshes[0].norm is meshes[1].norm
+    assert meshes[0].cmap == meshes[1].cmap
+    assert meshes[0].get_clim() == meshes[1].get_clim()
+
+    bar = split.colorbar()
+    assert bar.mappable is meshes[0]
+    assert split.colorbar(meshes).mappable is meshes[0]
+
+    # Explicit normalization is preserved across panels.
+    norm = Normalize(vmin=-2.0, vmax=5.0)
+    meshes_fixed = split.pcolormesh(x, y, z, cmap="coolwarm", norm=norm, shading="auto")
+    assert meshes_fixed[0].norm is norm
+    assert meshes_fixed[1].norm is norm
+    assert meshes_fixed[0].get_clim() == (-2.0, 5.0)
+
+    split.figure.canvas.draw()
+    plt.close(split.figure)
+
+
+def test_quiver_colored_and_uncolored(field):
+    x, y, z = field
+    u = np.ones_like(z)
+    v = np.full_like(z, 0.25)
+
+    split = split_vertical_axes(upper_scale="log")
+    meshes = split.pcolormesh(x, y, z, cmap="plasma", shading="auto")
+
+    # Uncolored quiver draws on all panels, forwards scale kwargs, and preserves self._mappable.
+    q_plain = split.quiver(x, y, u, v, scale=20.0, scale_units="inches", color="black")
+    assert tuple(q.axes for q in q_plain) == split.axes
+    assert all(q.get_array() is None for q in q_plain)
+    assert all(q.scale == pytest.approx(20.0) for q in q_plain)
+    assert all(q.scale_units == "inches" for q in q_plain)
+    assert split.colorbar().mappable is meshes[0]
+
+    # Colored quiver shares norm/cmap across panels and updates self._mappable.
+    q_color = split.quiver(x, y, u, v, z, cmap="viridis", scale=25.0)
+    assert tuple(q.axes for q in q_color) == split.axes
+    assert q_color[0].norm is q_color[1].norm
+    assert q_color[0].cmap == q_color[1].cmap
+    assert q_color[0].get_clim() == q_color[1].get_clim()
+    assert split.colorbar().mappable is q_color[0]
+    assert split.colorbar(q_color).mappable is q_color[0]
+
+    split.figure.canvas.draw()
+    plt.close(split.figure)
+
+
+def test_set_ylabel_two_panel_multi_segment_embedded_and_repeated():
+    from matplotlib.text import Text
+
+    # Two-panel stack: centered across union of axes, respects labelpad, and updates in place.
+    split = split_vertical_axes(upper_scale="log")
+    split.upper.set_yticks([10.0, 100.0])
+    split.upper.set_yticklabels(["0.0001", "100"])
+    split.lower.set_yticks([200.0, 500.0, 1000.0])
+
+    label = split.set_ylabel("Pressure (hPa)", labelpad=8.0)
+    assert isinstance(label, Text)
+    assert split.lower.get_ylabel() == "Pressure (hPa)"
+    assert split.lower.yaxis.labelpad == pytest.approx(8.0)
+
+    split.figure.canvas.draw()
+    renderer = split.figure.canvas.get_renderer()
+    lbl_bbox = label.get_window_extent(renderer)
+    stack_y0 = split.lower.get_window_extent(renderer).y0
+    stack_y1 = split.upper.get_window_extent(renderer).y1
+    assert 0.5 * (lbl_bbox.y0 + lbl_bbox.y1) == pytest.approx(0.5 * (stack_y0 + stack_y1), abs=1.0)
+    # Aligned against wider upper-panel tick labels without overlapping them.
+    upper_tick_x0 = min(
+        t.get_window_extent(renderer).x0 for t in split.upper.get_yticklabels() if t.get_text()
+    )
+    assert lbl_bbox.x1 <= upper_tick_x0
+
+    # Repeated calls update the same Text artist in place without vertical drift or duplicates.
+    texts_before = len(split.figure.texts)
+    label_updated = split.set_ylabel("Altitude (km)", fontsize=12)
+    assert label_updated is label
+    assert label.get_text() == "Altitude (km)"
+    assert len(split.figure.texts) == texts_before
+    y_after_second = label.get_position()[1]
+    label_ha = split.set_ylabel("Altitude (km)", ha="center")
+    assert label_ha is label
+    assert label.get_position()[1] == pytest.approx(y_after_second)
+
+    # Explicit loc and y overrides are honored.
+    split.set_ylabel("Top label", loc="top")
+    lower_pos = split.lower.get_position()
+    upper_pos = split.upper.get_position()
+    assert label.get_position()[1] == pytest.approx((upper_pos.y1 - lower_pos.y0) / lower_pos.height)
+    split.set_ylabel("Custom y", y=0.25)
+    assert label.get_position()[1] == pytest.approx(0.25)
+    plt.close(split.figure)
+
+    # Multi-segment stack with non-uniform height ratios.
+    multi = split_vertical_axes(
+        levels=(1000.0, 200.0, 100.0, 10.0),
+        height_ratios=(5.0, 2.0, 3.0),
+        scales=("linear", "linear", "log"),
+    )
+    multi_label = multi.set_ylabel("Pressure (hPa)")
+    multi.figure.canvas.draw()
+    multi_renderer = multi.figure.canvas.get_renderer()
+    multi_lbl_bbox = multi_label.get_window_extent(multi_renderer)
+    multi_y0 = multi.lower.get_window_extent(multi_renderer).y0
+    multi_y1 = multi.upper.get_window_extent(multi_renderer).y1
+    assert 0.5 * (multi_lbl_bbox.y0 + multi_lbl_bbox.y1) == pytest.approx(
+        0.5 * (multi_y0 + multi_y1), abs=1.0
+    )
+    plt.close(multi.figure)
+
+    # Embedded GridSpec slot (right column) keeps label attached to that stack, not the outer figure edge.
+    fig = plt.figure(figsize=(10, 5))
+    grid = fig.add_gridspec(1, 2, wspace=0.35)
+    left_ax = fig.add_subplot(grid[0, 0])
+    embedded = split_vertical_axes(grid[0, 1], upper_scale="log")
+    emb_label = embedded.set_ylabel("Embedded Pressure (hPa)")
+    fig.canvas.draw()
+    emb_renderer = fig.canvas.get_renderer()
+    emb_lbl_bbox = emb_label.get_window_extent(emb_renderer)
+    left_bbox = left_ax.get_window_extent(emb_renderer)
+    emb_lower_bbox = embedded.lower.get_window_extent(emb_renderer)
+    emb_upper_bbox = embedded.upper.get_window_extent(emb_renderer)
+    assert emb_lbl_bbox.x0 > left_bbox.x1
+    assert emb_lbl_bbox.x1 < emb_lower_bbox.x0
+    assert 0.5 * (emb_lbl_bbox.y0 + emb_lbl_bbox.y1) == pytest.approx(
+        0.5 * (emb_lower_bbox.y0 + emb_upper_bbox.y1), abs=1.0
+    )
+    plt.close(fig)
+
+
 def test_cold_import_remains_lazy():
     code = (
         "import sys, skybornplot; "

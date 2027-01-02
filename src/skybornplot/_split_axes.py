@@ -219,6 +219,25 @@ class SplitVerticalAxes:
         """Set the x-axis label on the bottommost axes."""
         return self.lower.set_xlabel(xlabel, **kwargs)
 
+    def set_ylabel(self, ylabel: str, **kwargs: Any) -> Any:
+        """Set a shared y-axis label centered across the stacked axes."""
+        label = self.lower.set_ylabel(ylabel, **kwargs)
+        if "y" not in kwargs:
+            lower_pos = self.lower.get_position()
+            if lower_pos.height > 0:
+                y0 = min(ax.get_position().y0 for ax in self.axes)
+                y1 = max(ax.get_position().y1 for ax in self.axes)
+                loc = kwargs.get("loc")
+                if loc is None and not ({"ha", "horizontalalignment"} & kwargs.keys()):
+                    loc = plt.rcParams.get("yaxis.labellocation", "center")
+                frac = {"bottom": 0.0, "center": 0.5, "top": 1.0}.get(loc or "center", 0.5)
+                target_y = y0 + frac * (y1 - y0)
+                label.set_y((target_y - lower_pos.y0) / lower_pos.height)
+        align_ylabels = getattr(self.figure, "align_ylabels", None)
+        if callable(align_ylabels):
+            align_ylabels(self.axes)
+        return label
+
     def set_title(self, label: str, **kwargs: Any) -> Any:
         """Set the title on the topmost axes."""
         return self.upper.set_title(label, **kwargs)
@@ -341,6 +360,18 @@ class SplitVerticalAxes:
     def fill_between(self, *args: Any, **kwargs: Any):
         """Fill between two curves on all panels."""
         return self.plot_both(Axes.fill_between, *args, **kwargs)
+
+    def plot(self, *args: Any, **kwargs: Any):
+        """Draw lines and/or markers on all panels."""
+        return self.plot_both(Axes.plot, *args, **kwargs)
+
+    def pcolormesh(self, *args: Any, **kwargs: Any):
+        """Draw a pseudocolor mesh on all panels."""
+        return self.plot_both(Axes.pcolormesh, *args, **kwargs)
+
+    def quiver(self, *args: Any, **kwargs: Any):
+        """Draw a 2D field of arrows on all panels."""
+        return self.plot_both(Axes.quiver, *args, **kwargs)
 
     def colorbar(
         self,
