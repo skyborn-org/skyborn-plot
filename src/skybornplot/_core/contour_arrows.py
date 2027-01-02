@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import types
 from collections import deque
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -30,6 +29,9 @@ from .contour_arrows_core import point_at_distance as _point_at_distance_c
 from .contour_arrows_core import (
     select_arrow_end_distances as _select_arrow_end_distances_c,
 )
+from .contour_proxy import _install_contour_proxy_hooks
+
+_install_arrow_remove_hook = _install_contour_proxy_hooks
 
 # Optional batched Rust kernels (available in newer _plot_rs builds; None on v0.2.1)
 _native_stitch_display_contour_subpaths = getattr(
@@ -2172,18 +2174,3 @@ def _arrow_contour_label_positions(contour_set: Any) -> list[tuple[float, float]
                 continue
 
     return positions
-
-
-def _install_arrow_remove_hook(contour_set: Any, arrows: list[Any]) -> None:
-    original_remove = contour_set.remove
-
-    def _remove(self):
-        for arrow in list(arrows):
-            try:
-                arrow.remove()
-            except ValueError:
-                pass
-        arrows.clear()
-        return original_remove()
-
-    contour_set.remove = types.MethodType(_remove, contour_set)

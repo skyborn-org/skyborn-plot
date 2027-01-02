@@ -452,6 +452,93 @@ def test_split_vertical_axes_colorbar_tracks_resize(field):
     plt.close(split.figure)
 
 
+def test_split_vertical_axes_arrow_contour_unfixed_norm_updates_proxy_colors(field):
+    from matplotlib.collections import LineCollection, PolyCollection
+    from skybornplot.contour import arrow_contour
+
+    x, y, z = field
+    panel_data = iter([z, z * 3.0 - 2.0])
+
+    def _plot_panel(ax):
+        return arrow_contour(
+            ax,
+            x,
+            y,
+            next(panel_data),
+            levels=np.linspace(-4.0, 8.0, 7),
+            cmap="plasma",
+            norm=Normalize(),
+            arrowstyle="filled",
+        )
+
+    split = split_vertical_axes(upper_scale="log")
+    results = split.plot_both(_plot_panel, share_norm=True)
+    shared_norm = results[0].norm
+    assert results[1].norm is shared_norm
+    assert shared_norm.vmin is not None and shared_norm.vmax is not None
+
+    for result in results:
+        assert not result.get_visible()
+        assert len(result._skyborn_arrow_contour_artists) > 0
+        for artist in result._skyborn_arrow_contour_artists:
+            expected = np.asarray(result.to_rgba(artist._skyborn_contour_level), dtype=float)
+            if isinstance(artist, LineCollection):
+                np.testing.assert_allclose(artist.get_colors()[0], expected, atol=1e-6)
+            elif isinstance(artist, PolyCollection):
+                np.testing.assert_allclose(artist.get_facecolors()[0], expected, atol=1e-6)
+                np.testing.assert_allclose(artist.get_edgecolors()[0], expected, atol=1e-6)
+
+    split.figure.canvas.draw()
+    plt.close(split.figure)
+
+
+def test_split_vertical_axes_shadow_contourf_unfixed_norm_updates_proxy_colors(field):
+    from skybornplot.contour import shadow_contourf
+
+    x, y, z = field
+    panel_data = iter([z, z * 3.0 - 2.0])
+
+    def _plot_panel(ax):
+        return shadow_contourf(
+            ax,
+            x,
+            y,
+            next(panel_data),
+            levels=np.linspace(-4.0, 8.0, 7),
+            cmap="viridis",
+            norm=Normalize(),
+            shadow_color="black",
+            shadow_alpha=0.3,
+            shadow_blur=0.0,
+        )
+
+    split = split_vertical_axes(upper_scale="log")
+    results = split.plot_both(_plot_panel, share_norm=True)
+    shared_norm = results[0].norm
+    assert results[1].norm is shared_norm
+
+    for result in results:
+        assert not result.get_visible()
+        expected_facecolors = list(result.get_facecolors())
+        fill_artists = [
+            a for a in result._skyborn_shadow_artists if getattr(a, "_skyborn_shadow_role", None) == "fill"
+        ]
+        shadow_artists = [
+            a for a in result._skyborn_shadow_artists if getattr(a, "_skyborn_shadow_role", None) == "shadow"
+        ]
+        assert len(fill_artists) > 0
+        for artist in fill_artists:
+            idx = artist._skyborn_shadow_layer_index
+            expected = np.asarray(expected_facecolors[idx % len(expected_facecolors)], dtype=float)
+            np.testing.assert_allclose(artist.get_facecolors()[0], expected, atol=1e-6)
+            np.testing.assert_allclose(artist.get_edgecolors()[0], expected, atol=1e-6)
+        for artist in shadow_artists:
+            np.testing.assert_allclose(artist.get_facecolors()[0][:3], [0.0, 0.0, 0.0], atol=1e-6)
+
+    split.figure.canvas.draw()
+    plt.close(split.figure)
+
+
 def test_cold_import_remains_lazy():
     code = (
         "import sys, skybornplot; "

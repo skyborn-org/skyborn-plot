@@ -1363,3 +1363,265 @@ def test_plain_axes_cyclic_true_wraps_with_masked_array_and_custom_period(
     assert z_masked.shape == (len(y), 36)
     assert z_custom.shape == (len(y), 10)
     plt.close(fig)
+
+
+@pytest.mark.parametrize("shadow_backend", ["standard", "fast"])
+def test_shadow_contourf_proxy_mutators_and_color_sync(shadow_backend):
+    from matplotlib.colors import Normalize
+    from matplotlib.path import Path
+
+    x, y, z = _sample_signed_circles()
+    fig, ax = plt.subplots(figsize=(5, 4))
+    cs = shadow_contourf(
+        x,
+        y,
+        z,
+        levels=np.linspace(-1.0, 2.0, 7),
+        ax=ax,
+        cmap="viridis",
+        shadow_color="black",
+        shadow_alpha=0.4,
+        shadow_blur=0.0,
+        shadow_backend=shadow_backend,
+        zorder=2.0,
+    )
+    assert isinstance(cs, QuadContourSet)
+    assert cs._skyborn_shadow_backend == shadow_backend
+    assert not cs.get_visible()
+
+    proxies = cs._skyborn_shadow_artists
+    shadow_proxies = [a for a in proxies if getattr(a, "_skyborn_shadow_role", None) == "shadow"]
+    fill_proxies = [a for a in proxies if getattr(a, "_skyborn_shadow_role", None) == "fill"]
+    assert len(shadow_proxies) > 0
+    assert len(fill_proxies) > 0
+
+    # set_clip_on and set_clip_path propagate to all proxies
+    clip_path = Path([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]])
+    cs.set_clip_on(False)
+    assert all(not a.get_clip_on() for a in proxies)
+    cs.set_clip_on(True)
+    assert all(a.get_clip_on() for a in proxies)
+    cs.set_clip_path(clip_path, transform=ax.transData)
+    for artist in proxies:
+        cp = artist.get_clip_path()
+        assert cp is not None
+
+    # set_visible toggles proxies while keeping backing QuadContourSet hidden
+    cs.set_visible(False)
+    assert not cs.get_visible()
+    assert all(not a.get_visible() for a in proxies)
+    cs.set_visible(True)
+    assert not cs.get_visible()
+    assert all(a.get_visible() for a in proxies)
+
+    # set_zorder preserves relative layer ordering (shadow +0.00 < fill +0.01)
+    initial_offsets = [a.get_zorder() - 2.0 for a in proxies]
+    cs.set_zorder(10.0)
+    for artist, offset in zip(proxies, initial_offsets):
+        assert artist.get_zorder() == pytest.approx(10.0 + offset)
+    for s_art in shadow_proxies:
+        assert any(f_art.get_zorder() == pytest.approx(s_art.get_zorder() + 0.01) for f_art in fill_proxies)
+
+    # set_alpha scales shadow alpha proportionally to initial shadow_alpha and applies directly to fills
+    cs.set_alpha(0.5)
+    assert all(a.get_alpha() == pytest.approx(0.5) for a in fill_proxies)
+    assert all(a.get_alpha() == pytest.approx(0.2) for a in shadow_proxies)
+    cs.set_alpha(None)
+    assert all(a.get_alpha() is None for a in fill_proxies)
+    assert all(a.get_alpha() == pytest.approx(0.4) for a in shadow_proxies)
+
+    # set_cmap, set_norm, set_clim, and changed recompute fill facecolors & non-hatched edgecolors
+    initial_shadow_rgb = [a.get_facecolors()[0][:3].copy() for a in shadow_proxies]
+    for action in (
+        lambda: cs.set_cmap("plasma"),
+        lambda: cs.set_norm(Normalize(vmin=-5.0, vmax=5.0)),
+        lambda: cs.set_clim(-10.0, 10.0),
+        lambda: cs.changed(),
+    ):
+        action()
+        expected_fcs = list(cs.get_facecolors())
+        for artist in fill_proxies:
+            idx = artist._skyborn_shadow_layer_index
+            expected = np.asarray(expected_fcs[idx % len(expected_fcs)], dtype=float)
+            np.testing.assert_allclose(artist.get_facecolors()[0], expected, atol=1e-6)
+            np.testing.assert_allclose(artist.get_edgecolors()[0], expected, atol=1e-6)
+        for artist, rgb in zip(shadow_proxies, initial_shadow_rgb):
+            np.testing.assert_allclose(artist.get_facecolors()[0][:3], rgb, atol=1e-6)
+
+    fig.canvas.draw()
+    cs.remove()
+    assert cs._skyborn_shadow_artists == []
+    plt.close(fig)
+
+
+def test_shadow_contourf_hatched_preserves_hatch_edgecolors_on_cmap_change():
+    x, y, z = _sample_signed_circles()
+    fig, ax = plt.subplots()
+    cs = shadow_contourf(
+        x,
+        y,
+        z,
+        levels=[-0.8, 0.0, 0.8, 1.6],
+        ax=ax,
+        cmap="viridis",
+        hatches=["//", None, ".."],
+        shadow_blur=0.0,
+    )
+    fill_proxies = [
+        a for a in cs._skyborn_shadow_artists if getattr(a, "_skyborn_shadow_role", None) == "fill"
+    ]
+    hatched_fills = [a for a in fill_proxies if getattr(a, "_skyborn_shadow_hatched", False)]
+    unhatched_fills = [a for a in fill_proxies if not getattr(a, "_skyborn_shadow_hatched", False)]
+    assert len(hatched_fills) > 0 and len(unhatched_fills) > 0
+
+    initial_hatch_ecs = [a.get_edgecolors().copy() for a in hatched_fills]
+    cs.set_cmap("inferno")
+    expected_fcs = list(cs.get_facecolors())
+
+    for artist, orig_ec in zip(hatched_fills, initial_hatch_ecs):
+        idx = artist._skyborn_shadow_layer_index
+        np.testing.assert_allclose(
+            artist.get_facecolors()[0], expected_fcs[idx % len(expected_fcs)], atol=1e-6
+        )
+        np.testing.assert_allclose(artist.get_edgecolors(), orig_ec, atol=1e-6)
+    for artist in unhatched_fills:
+        idx = artist._skyborn_shadow_layer_index
+        expected = expected_fcs[idx % len(expected_fcs)]
+        np.testing.assert_allclose(artist.get_facecolors()[0], expected, atol=1e-6)
+        np.testing.assert_allclose(artist.get_edgecolors()[0], expected, atol=1e-6)
+
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("arrowstyle", ["swept", "line", "filled"])
+def test_arrow_contour_proxy_mutators_and_color_sync(arrowstyle):
+    from matplotlib.collections import PolyCollection
+    from matplotlib.colors import Normalize
+    from matplotlib.path import Path
+
+    x, y, z = _sample_signed_circles()
+    fig, ax = plt.subplots()
+    cs = arrow_contour(
+        x,
+        y,
+        z,
+        levels=[-0.5, 0.5],
+        ax=ax,
+        cmap="viridis",
+        arrowstyle=arrowstyle,
+        zorder=3.0,
+    )
+    assert isinstance(cs, QuadContourSet)
+    assert not cs.get_visible()
+    proxies = cs._skyborn_arrow_contour_artists
+    assert len(proxies) > 0
+
+    # Clipping
+    clip_path = Path([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]])
+    cs.set_clip_on(False)
+    assert all(not a.get_clip_on() for a in proxies)
+    cs.set_clip_on(True)
+    assert all(a.get_clip_on() for a in proxies)
+    cs.set_clip_path(clip_path, transform=ax.transData)
+    assert all(a.get_clip_path() is not None for a in proxies)
+
+    # Visibility (backing contour set stays hidden)
+    cs.set_visible(False)
+    assert not cs.get_visible()
+    assert all(not a.get_visible() for a in proxies)
+    cs.set_visible(True)
+    assert not cs.get_visible()
+    assert all(a.get_visible() for a in proxies)
+
+    # Alpha
+    cs.set_alpha(0.35)
+    assert all(a.get_alpha() == pytest.approx(0.35) for a in proxies)
+    cs.set_alpha(None)
+    assert all(a.get_alpha() is None for a in proxies)
+
+    # Z-order preserves +0.1 offset on PolyCollection arrowheads
+    cs.set_zorder(9.0)
+    for artist in proxies:
+        expected_z = 9.1 if isinstance(artist, PolyCollection) else 9.0
+        assert artist.get_zorder() == pytest.approx(expected_z)
+
+    # Color sync across set_cmap, set_norm, set_clim, changed
+    for action in (
+        lambda: cs.set_cmap("plasma"),
+        lambda: cs.set_norm(Normalize(vmin=-2.0, vmax=2.0)),
+        lambda: cs.set_clim(-4.0, 4.0),
+        lambda: cs.changed(),
+    ):
+        action()
+        for artist in proxies:
+            expected = np.asarray(cs.to_rgba(artist._skyborn_contour_level), dtype=float)
+            if isinstance(artist, LineCollection):
+                np.testing.assert_allclose(artist.get_colors()[0], expected, atol=1e-6)
+            elif isinstance(artist, PolyCollection):
+                np.testing.assert_allclose(artist.get_facecolors()[0], expected, atol=1e-6)
+                np.testing.assert_allclose(artist.get_edgecolors()[0], expected, atol=1e-6)
+
+    fig.canvas.draw()
+    cs.remove()
+    assert cs._skyborn_arrow_contour_artists == []
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("color_kwargs", [{"arrow_color": "crimson"}, {"colors": "navy"}])
+def test_arrow_contour_fixed_colors_not_overwritten_by_mappable_updates(color_kwargs):
+    from matplotlib.collections import PolyCollection
+    from matplotlib.colors import Normalize
+
+    x, y, z = _sample_signed_circles()
+    fig, ax = plt.subplots()
+    cs = arrow_contour(
+        x,
+        y,
+        z,
+        levels=[-0.5, 0.5],
+        ax=ax,
+        arrowstyle="filled",
+        **color_kwargs,
+    )
+    proxies = cs._skyborn_arrow_contour_artists
+    initial_colors = [
+        a.get_colors().copy() if isinstance(a, LineCollection) else a.get_facecolors().copy() for a in proxies
+    ]
+    cs.set_cmap("plasma")
+    cs.set_norm(Normalize(vmin=-10.0, vmax=10.0))
+    cs.set_clim(-20.0, 20.0)
+    cs.changed()
+
+    for artist, expected in zip(proxies, initial_colors):
+        if isinstance(artist, LineCollection):
+            np.testing.assert_allclose(artist.get_colors(), expected, atol=1e-6)
+        elif isinstance(artist, PolyCollection):
+            np.testing.assert_allclose(artist.get_facecolors(), expected, atol=1e-6)
+            np.testing.assert_allclose(artist.get_edgecolors(), expected, atol=1e-6)
+    plt.close(fig)
+
+
+def test_contour_proxy_reentrant_changed_guard():
+    from matplotlib.colors import Normalize
+    from skybornplot._core.contour_proxy import _install_contour_proxy_hooks
+
+    x, y, z = _sample_field()
+    fig, ax = plt.subplots()
+    cs = ax.contourf(x, y, z, levels=5, cmap="viridis")
+    dummy_proxy = PathCollection([])
+    calls = 0
+
+    def _on_color_change(_target):
+        nonlocal calls
+        calls += 1
+        # Simulate a re-entrant changed() call inside color sync
+        cs.changed()
+
+    _install_contour_proxy_hooks(cs, [dummy_proxy], on_color_change=_on_color_change)
+    cs.set_cmap("plasma")
+    assert calls == 1
+    cs.set_norm(Normalize(vmin=-5.0, vmax=5.0))
+    assert calls == 2
+    cs.set_clim(-10.0, 10.0)
+    assert calls == 3
+    plt.close(fig)

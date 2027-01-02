@@ -812,6 +812,77 @@ class TestGradientFillBetween:
         )
         plt.close(fig)
 
+    def test_gradient_fill_between_plot_set_base_parity_and_clipping(self):
+        from matplotlib.path import Path
+        from skybornplot._core.result import _PlotSetBase
+        from skybornplot.plotting import GradientFillBetween
+
+        assert GradientFillBetween([], []).axes is None
+
+        fig, ax = plt.subplots(figsize=(4, 3), dpi=100)
+        x = np.linspace(0.0, 10.0, 50)
+        y1 = np.zeros_like(x)
+        y2 = np.sin(x) + 2.0
+        res = gradient_fill_between(ax, x, y1, y2, resolution=64)
+
+        assert isinstance(res, _PlotSetBase)
+        assert res.axes is ax
+        with pytest.raises(AttributeError):
+            res.axes = None  # type: ignore[misc]
+
+        # Standard artist mutators forward to all images
+        res.set_clip_on(False)
+        assert all(not im.get_clip_on() for im in res.images)
+        res.set_clip_on(True)
+        assert all(im.get_clip_on() for im in res.images)
+
+        res.set_visible(False)
+        assert all(not im.get_visible() for im in res.images)
+        res.set_visible(True)
+        assert all(im.get_visible() for im in res.images)
+
+        res.set_alpha(0.4)
+        assert all(im.get_alpha() == pytest.approx(0.4) for im in res.images)
+        res.set_alpha(1.0)
+        assert all(im.get_alpha() == pytest.approx(1.0) for im in res.images)
+
+        res.set_zorder(7.5)
+        assert all(im.get_zorder() == pytest.approx(7.5) for im in res.images)
+
+        # External clip path clips images while preserving masked fill-between region
+        ax.set_xlim(0.0, 10.0)
+        ax.set_ylim(-1.0, 4.0)
+        clip_path = Path([[2.0, -1.0], [6.0, -1.0], [6.0, 4.0], [2.0, 4.0], [2.0, -1.0]])
+        res.set_clip_path(clip_path, transform=ax.transData)
+        assert all(im.get_clip_on() for im in res.images)
+        fig.canvas.draw()
+        buf = np.asarray(fig.canvas.buffer_rgba())
+
+        def _sample(xv: float, yv: float) -> np.ndarray:
+            px, py = ax.transData.transform([xv, yv])
+            return buf[int(round(buf.shape[0] - py)), int(round(px))]
+
+        # Outside external clip -> white background
+        np.testing.assert_array_equal(_sample(1.0, 1.0), [255, 255, 255, 255])
+        # Inside external clip AND inside fill-between -> colored
+        assert not np.array_equal(_sample(4.0, 1.0), [255, 255, 255, 255])
+        # Inside external clip BUT above y2 -> masked fill-between preserved (white)
+        np.testing.assert_array_equal(_sample(4.0, 3.5), [255, 255, 255, 255])
+
+        # Clearing with None restores original clip_paths patches
+        res.set_clip_path(None)
+        for im, orig_patch in zip(res.images, res.clip_paths):
+            assert im.get_clip_path() is not None
+            np.testing.assert_allclose(
+                im.get_clip_path().get_fully_transformed_path().vertices,
+                orig_patch.get_path().transformed(orig_patch.get_transform()).vertices,
+            )
+
+        res.remove()
+        assert len(ax.images) == 0
+        assert len(ax.patches) == 0
+        plt.close(fig)
+
 
 class TestPlottingIntegration:
     """Integration tests for plotting module."""

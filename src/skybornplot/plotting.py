@@ -16,6 +16,7 @@ from matplotlib.image import AxesImage
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path
 
+from ._core.result import _PlotSetBase
 from ._shared.axes import _looks_like_axes
 from ._shared.style import _finite_float
 from ._split_axes import SplitVerticalAxes, split_vertical_axes
@@ -32,20 +33,41 @@ __all__ = [
 ]
 
 
-@dataclass
-class GradientFillBetween:
+@dataclass(repr=False)
+class GradientFillBetween(_PlotSetBase):
     """Artists created by :func:`gradient_fill_between`."""
 
     images: list[AxesImage]
     clip_paths: list[PathPatch]
 
-    def remove(self) -> None:
-        """Remove the gradient images and their clipping patches from the axes."""
-        for artist in [*self.images, *self.clip_paths]:
-            try:
-                artist.remove()
-            except ValueError:
-                pass
+    @property
+    def axes(self) -> Axes | None:
+        """Return the host axes from the managed gradient images."""
+        for image in self.images:
+            ax = getattr(image, "axes", None)
+            if ax is not None:
+                return ax
+        return None
+
+    def _iter_artists(self) -> Iterable[Any]:
+        return tuple(self.images)
+
+    def _iter_removable_artists(self) -> Iterable[Any]:
+        yield from self.images
+        yield from self.clip_paths
+
+    def set_clip_path(self, path: Any, transform: Any = None) -> None:
+        """Apply an external clip path to each gradient image, or restore the fill-between patches on ``None``."""
+        if path is None:
+            for idx, image in enumerate(self.images):
+                if image is None or not hasattr(image, "set_clip_path"):
+                    continue
+                if idx < len(self.clip_paths) and self.clip_paths[idx] is not None:
+                    image.set_clip_path(self.clip_paths[idx])
+                else:
+                    image.set_clip_path(None)
+            return
+        super().set_clip_path(path, transform)
 
     def _repr_spec(self) -> tuple[str, list[str], list[tuple[str, Any]]]:
         from ._repr import cmap_name
@@ -64,18 +86,6 @@ class GradientFillBetween:
             if alpha is not None:
                 fields.append(("alpha", alpha))
         return "skybornplot.GradientFillBetween", badges, fields
-
-    def __repr__(self) -> str:
-        from ._repr import render_text_card
-
-        title, badges, fields = self._repr_spec()
-        return render_text_card(title, badges=badges, fields=fields)
-
-    def _repr_html_(self) -> str:
-        from ._repr import render_html_card
-
-        title, badges, fields = self._repr_spec()
-        return render_html_card(title, badges=badges, fields=fields)
 
 
 def _resolve_axes_position(item: Axes, renderer: Any = None) -> mtransforms.Bbox:

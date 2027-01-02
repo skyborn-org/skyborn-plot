@@ -39,12 +39,25 @@ class _PlotSetBase:
                     artist.set_clip_on(True)
                 artist.set_clip_path(path, transform)
 
+    def set_clip_on(self, b: bool) -> None:
+        """Set whether managed artists are clipped to the axes or clip path."""
+        flag = bool(b)
+        for artist in self._iter_artists():
+            if artist is not None and hasattr(artist, "set_clip_on"):
+                artist.set_clip_on(flag)
+
     def set_visible(self, visible: bool) -> None:
         """Set visibility for all managed artists."""
         flag = bool(visible)
         for artist in self._iter_artists():
             if artist is not None and hasattr(artist, "set_visible"):
                 artist.set_visible(flag)
+
+    def set_alpha(self, alpha: float | None) -> None:
+        """Set opacity for all managed artists."""
+        for artist in self._iter_artists():
+            if artist is not None and hasattr(artist, "set_alpha"):
+                artist.set_alpha(alpha)
 
     def set_zorder(self, level: float) -> None:
         """Set z-order for all managed artists."""
