@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import types
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import matplotlib as mpl
@@ -1027,17 +1027,15 @@ def _incoming_arrow_tangent(
     return np.array([tx / length, ty / length], dtype=float)
 
 
-def _build_arrow_triangles_python(
+def _iter_arrow_head_geometry(
     display_vertices: np.ndarray,
     total_length: float,
     arrow_count: int,
     arrow_length: float,
     arrow_size: float,
     min_spacing_override: float | None = None,
-) -> tuple[list[np.ndarray], np.ndarray]:
-    """Build filled triangle arrowheads instead of V-shaped line segments."""
-    triangles = []
-    head_metadata = []
+) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Yield ``(start, end, left_barb, right_barb)`` for each valid arrow position."""
     for end_distance in _select_arrow_end_distances(
         display_vertices,
         total_length,
@@ -1067,17 +1065,31 @@ def _build_arrow_triangles_python(
             tangent = vector / vector_length
         normal = np.array([-tangent[1], tangent[0]])
         width = vector_length * arrow_size
-        base = start
+        half_width_offset = normal * width * 0.5
+        yield start, end, start + half_width_offset, start - half_width_offset
 
+
+def _build_arrow_triangles_python(
+    display_vertices: np.ndarray,
+    total_length: float,
+    arrow_count: int,
+    arrow_length: float,
+    arrow_size: float,
+    min_spacing_override: float | None = None,
+) -> tuple[list[np.ndarray], np.ndarray]:
+    """Build filled triangle arrowheads instead of V-shaped line segments."""
+    triangles = []
+    head_metadata = []
+    for start, end, left_barb, right_barb in _iter_arrow_head_geometry(
+        display_vertices,
+        total_length,
+        arrow_count,
+        arrow_length,
+        arrow_size,
+        min_spacing_override,
+    ):
         # Create triangle vertices: tip, left barb, right barb
-        triangle = np.array(
-            [
-                end,
-                base + normal * width * 0.5,
-                base - normal * width * 0.5,
-            ]
-        )
-        triangles.append(triangle)
+        triangles.append(np.array([end, left_barb, right_barb]))
         head_metadata.append([start, end])
 
     return triangles, np.asarray(head_metadata, dtype=float)
@@ -1093,42 +1105,15 @@ def _build_arrow_segments_python(
 ) -> tuple[np.ndarray, np.ndarray]:
     head_segments = []
     head_metadata = []
-    for end_distance in _select_arrow_end_distances(
+    for start, end, left_barb, right_barb in _iter_arrow_head_geometry(
         display_vertices,
         total_length,
         arrow_count,
         arrow_length,
+        arrow_size,
         min_spacing_override,
     ):
-        start = _point_at_distance(
-            display_vertices,
-            max(0.0, float(end_distance) - arrow_length),
-        )
-        end = _point_at_distance(display_vertices, float(end_distance))
-        if start is None or end is None or np.allclose(start, end):
-            continue
-
-        vector = end - start
-        vector_length = float(np.hypot(vector[0], vector[1]))
-        if not np.isfinite(vector_length) or vector_length <= 0.0:
-            continue
-        tangent = _incoming_arrow_tangent(
-            display_vertices,
-            float(end_distance),
-            end,
-            arrow_length * _INCOMING_TANGENT_PROBE_FRACTION,
-        )
-        if tangent is None:
-            tangent = vector / vector_length
-        normal = np.array([-tangent[1], tangent[0]])
-        width = vector_length * arrow_size
-        base = start
-        head_segments.extend(
-            [
-                [end, base + normal * width * 0.5],
-                [end, base - normal * width * 0.5],
-            ]
-        )
+        head_segments.extend([[end, left_barb], [end, right_barb]])
         head_metadata.append([start, end])
 
     return np.asarray(head_segments, dtype=float), np.asarray(head_metadata, dtype=float)
