@@ -54,17 +54,29 @@ dev = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/skyborn-org/skyborn-plot"
+"Homepage" = "https://skyborn-plot.readthedocs.io/en/latest/"
+"Documentation" = "https://skyborn-plot.readthedocs.io/en/latest/"
 "Repository" = "https://github.com/skyborn-org/skyborn-plot"
-"Documentation" = "https://skyborn.readthedocs.io/"
-"Bug Tracker" = "https://github.com/skyborn-org/skyborn-plot/issues"
+"Changelog" = "https://github.com/skyborn-org/skyborn-plot/blob/main/CHANGELOG.md"
+"Issues" = "https://github.com/skyborn-org/skyborn-plot/issues"
 
 [tool.maturin]
 module-name = "skybornplot._plot_rs"
 manifest-path = "rust/skybornplot-py/Cargo.toml"
 python-source = "src"
 strip = true
-exclude = ["tools/**", "benchmarks/**", "rust/target/**", "target/**", "assets/**"]
+exclude = [
+    "tools/**",
+    "benchmarks/**",
+    "docs/**",
+    ".readthedocs.yaml",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "rust/target/**",
+    "target/**",
+    "assets/**",
+]
 
 [tool.pytest.ini_options]
 minversion = "6.0"

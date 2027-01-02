@@ -48,52 +48,53 @@ _SUPPORTED_INTERPOLATIONS = ("bessel", "linear")
 _SUPPORTED_DIRECTIONS = ("both", "forward", "backward")
 _DEFAULT_NCL_STREAMLINE_LINEWIDTH = 0.65
 _DEFAULT_SEED_SPACING_FACTOR = 2.0
-_STREAMLINE_NCL_KWARG_NAMES = (
-    "density",
-    "linewidth",
-    "color",
-    "vmin",
-    "vmax",
-    "cmap",
-    "norm",
-    "alpha",
-    "facecolor",
-    "edgecolor",
-    "rasterized",
-    "arrowsize",
-    "arrowstyle",
-    "transform",
-    "zorder",
-    "start_points",
-    "integration_direction",
-    "broken_streamlines",
-    "step_size",
-    "min_line_spacing",
-    "min_distance",
-    "min_arrow_spacing",
-    "arrow_length",
-    "arrow_half_angle_rad",
-    "line_start_stride",
-    "arrow_stride",
-    "min_step_factor",
-    "length_check_count",
-    "crossover_check_count",
-    "interpolation",
-    "map_direction",
-    "ncl_preset",
-    "min_magnitude",
-    "max_magnitude",
-    "cyclic",
-    "polar",
-    "zero_field_label",
-    "color_along_curve",
-    "taper",
-    "style",
-    "taper_linewidth",
-    "taper_alpha",
-    "comet_head",
-    "comet_head_size",
-)
+_STREAMLINE_NCL_DEFAULTS: dict[str, Any] = {
+    "density": 1,
+    "linewidth": None,
+    "color": None,
+    "vmin": None,
+    "vmax": None,
+    "cmap": None,
+    "norm": None,
+    "alpha": None,
+    "facecolor": None,
+    "edgecolor": None,
+    "rasterized": None,
+    "arrowsize": 1.0,
+    "arrowstyle": "->",
+    "transform": None,
+    "zorder": None,
+    "start_points": None,
+    "integration_direction": "both",
+    "broken_streamlines": True,
+    "step_size": None,
+    "min_line_spacing": None,
+    "min_distance": None,
+    "min_arrow_spacing": None,
+    "arrow_length": None,
+    "arrow_half_angle_rad": 0.5,
+    "line_start_stride": None,
+    "arrow_stride": 2,
+    "min_step_factor": 2.0,
+    "length_check_count": 35,
+    "crossover_check_count": -99,
+    "interpolation": "bessel",
+    "map_direction": None,
+    "ncl_preset": None,
+    "min_magnitude": None,
+    "max_magnitude": None,
+    "cyclic": False,
+    "polar": False,
+    "zero_field_label": None,
+    "color_along_curve": True,
+    "taper": False,
+    "style": None,
+    "taper_linewidth": None,
+    "taper_alpha": (0.08, 0.95),
+    "comet_head": None,
+    "comet_head_size": 2.2,
+}
+_STREAMLINE_NCL_KWARG_NAMES = tuple(_STREAMLINE_NCL_DEFAULTS)
 
 
 _SUPPORTED_STREAMLINE_STYLES = ("ncl", "comet")
@@ -439,56 +440,61 @@ def _streamline_ncl_impl(
     y: Any,
     u: Any,
     v: Any,
-    density: Any = 1,
-    linewidth: Any = None,
-    color: Any = None,
-    vmin: float | None = None,
-    vmax: float | None = None,
-    cmap: Any = None,
-    norm: Any = None,
-    alpha: float | None = None,
-    facecolor: Any = None,
-    edgecolor: Any = None,
-    rasterized: bool | None = None,
-    arrowsize: float = 1.0,
-    arrowstyle: str = "->",
-    transform: Any = None,
-    zorder: float | None = None,
-    start_points: Any = None,
-    integration_direction: str = "both",
-    broken_streamlines: bool = True,
-    step_size: float | None = None,
-    min_line_spacing: float | None = None,
-    min_distance: float | None = None,
-    min_arrow_spacing: float | None = None,
-    arrow_length: float | None = None,
-    arrow_half_angle_rad: float = 0.5,
-    line_start_stride: int | None = None,
-    arrow_stride: int = 2,
-    min_step_factor: float = 2.0,
-    length_check_count: int = 35,
-    crossover_check_count: int = -99,
-    interpolation: str = "bessel",
-    map_direction: bool | None = None,
-    ncl_preset: str | None = None,
-    min_magnitude: float | None = None,
-    max_magnitude: float | None = None,
-    cyclic: bool = False,
-    polar: bool = False,
-    zero_field_label: str | bool | None = None,
-    color_along_curve: bool = True,
-    taper: bool = False,
-    style: str | None = None,
-    taper_linewidth: tuple[float, float] | None = None,
-    taper_alpha: tuple[float, float] = (0.08, 0.95),
-    comet_head: bool | None = None,
-    comet_head_size: float = 2.2,
     *,
     regridded: bool = False,
     existing_result: StreamlinePlotSet | None = None,
     rebuild: Any = None,
+    **kwargs: Any,
 ) -> StreamlinePlotSet:
     """Execute NCL-faithful streamline tracing and dynamic artist management."""
+    unexpected = [name for name in kwargs if name not in _STREAMLINE_NCL_DEFAULTS]
+    if unexpected:
+        raise TypeError(f"_streamline_ncl_impl() got an unexpected keyword argument {unexpected[0]!r}")
+    opts = {**_STREAMLINE_NCL_DEFAULTS, **kwargs}
+    density = opts["density"]
+    linewidth = opts["linewidth"]
+    color = opts["color"]
+    vmin = opts["vmin"]
+    vmax = opts["vmax"]
+    cmap = opts["cmap"]
+    norm = opts["norm"]
+    alpha = opts["alpha"]
+    facecolor = opts["facecolor"]
+    edgecolor = opts["edgecolor"]
+    rasterized = opts["rasterized"]
+    arrowsize = opts["arrowsize"]
+    arrowstyle = opts["arrowstyle"]
+    transform = opts["transform"]
+    zorder = opts["zorder"]
+    start_points = opts["start_points"]
+    integration_direction = opts["integration_direction"]
+    broken_streamlines = opts["broken_streamlines"]
+    step_size = opts["step_size"]
+    min_line_spacing = opts["min_line_spacing"]
+    min_distance = opts["min_distance"]
+    min_arrow_spacing = opts["min_arrow_spacing"]
+    arrow_length = opts["arrow_length"]
+    arrow_half_angle_rad = opts["arrow_half_angle_rad"]
+    line_start_stride = opts["line_start_stride"]
+    arrow_stride = opts["arrow_stride"]
+    min_step_factor = opts["min_step_factor"]
+    length_check_count = opts["length_check_count"]
+    crossover_check_count = opts["crossover_check_count"]
+    interpolation = opts["interpolation"]
+    map_direction = opts["map_direction"]
+    ncl_preset = opts["ncl_preset"]
+    min_magnitude = opts["min_magnitude"]
+    max_magnitude = opts["max_magnitude"]
+    cyclic = opts["cyclic"]
+    polar = opts["polar"]
+    zero_field_label = opts["zero_field_label"]
+    color_along_curve = opts["color_along_curve"]
+    taper = opts["taper"]
+    style = opts["style"]
+    taper_linewidth = opts["taper_linewidth"]
+    taper_alpha = opts["taper_alpha"]
+    comet_head = opts["comet_head"]
+    comet_head_size = opts["comet_head_size"]
     (
         taper_eff,
         style_norm,

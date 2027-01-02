@@ -12,7 +12,10 @@ use skybornplot_core::ncl_stream::{
     NclStreamError, SeamDetectionConfig, StreamArrowStyle, StreamlineConfig,
 };
 
-use crate::{maybe_detach, usize_vec_to_intp, validate_points_shape, BoolBuffer, F64Buffer};
+use crate::{
+    maybe_detach, parse_opt_nonneg_usize, parse_opt_positive_usize, usize_vec_to_intp,
+    validate_points_shape, BoolBuffer, F64Buffer,
+};
 
 type StreamlineTraceArrays = (
     Py<PyArray2<f64>>,
@@ -26,20 +29,6 @@ type StreamlineTraceArrays = (
 #[inline]
 fn to_py_err(err: NclStreamError) -> PyErr {
     PyValueError::new_err(err.message)
-}
-
-fn parse_positive_usize(value: isize, name: &str) -> PyResult<usize> {
-    if value < 1 {
-        return Err(PyValueError::new_err(format!("{name} must be >= 1")));
-    }
-    Ok(value as usize)
-}
-
-fn parse_nonneg_usize(value: isize, name: &str) -> PyResult<usize> {
-    if value < 0 {
-        return Err(PyValueError::new_err(format!("{name} must be >= 0")));
-    }
-    Ok(value as usize)
 }
 
 type RectilinearDisplayInputs<'py> = (F64Buffer<'py>, F64Buffer<'py>, F64Buffer<'py>, usize, usize);
@@ -97,10 +86,10 @@ fn extract_rectilinear_display_inputs<'py>(
     min_distance_px=0.0,
     min_arrow_spacing_px=0.0,
     arrow_length_px=8.0,
-    line_start_stride=2,
-    arrow_stride=2,
+    line_start_stride=None,
+    arrow_stride=None,
     min_step_factor=2.0,
-    length_check_count=35,
+    length_check_count=None,
     crossover_check_count=-99,
     interpolation="bessel",
     map_direction=true,
@@ -147,10 +136,10 @@ fn trace_ncl_streamlines<'py>(
     min_distance_px: f64,
     min_arrow_spacing_px: f64,
     arrow_length_px: f64,
-    line_start_stride: isize,
-    arrow_stride: isize,
+    line_start_stride: Option<&Bound<'py, PyAny>>,
+    arrow_stride: Option<&Bound<'py, PyAny>>,
     min_step_factor: f64,
-    length_check_count: isize,
+    length_check_count: Option<&Bound<'py, PyAny>>,
     crossover_check_count: isize,
     interpolation: &str,
     map_direction: bool,
@@ -162,7 +151,7 @@ fn trace_ncl_streamlines<'py>(
     integration_direction: &str,
     start_points: Option<&Bound<'py, PyAny>>,
     arrow_half_angle_rad: f64,
-    self_exclusion_boxes: Option<isize>,
+    self_exclusion_boxes: Option<&Bound<'py, PyAny>>,
     self_exclusion_arc_factor: Option<f64>,
     polar_lat_limit_deg: Option<f64>,
     seed_spacing_factor: Option<f64>,
@@ -170,9 +159,9 @@ fn trace_ncl_streamlines<'py>(
     arrow_cross_sep_factor: Option<f64>,
     min_arrow_sep_factor: Option<f64>,
     min_duv_cutoff: Option<f64>,
-    max_steps_per_direction: Option<isize>,
-    inverse_max_iters: Option<isize>,
-    boundary_bisect_iters: Option<isize>,
+    max_steps_per_direction: Option<&Bound<'py, PyAny>>,
+    inverse_max_iters: Option<&Bound<'py, PyAny>>,
+    boundary_bisect_iters: Option<&Bound<'py, PyAny>>,
     max_step_jump_mult: Option<f64>,
     subsample_ratio: Option<f64>,
     newton_residual_sq_loose: Option<f64>,
@@ -187,15 +176,28 @@ fn trace_ncl_streamlines<'py>(
         min_arrow_spacing_px,
         arrow_length_px,
         arrow_half_angle_rad,
-        line_start_stride: parse_positive_usize(line_start_stride, "line_start_stride")?,
-        arrow_stride: parse_positive_usize(arrow_stride, "arrow_stride")?,
+        line_start_stride: parse_opt_positive_usize(
+            line_start_stride,
+            defaults.line_start_stride,
+            "line_start_stride",
+        )?,
+        arrow_stride: parse_opt_positive_usize(
+            arrow_stride,
+            defaults.arrow_stride,
+            "arrow_stride",
+        )?,
         min_step_factor,
-        length_check_count: parse_positive_usize(length_check_count, "length_check_count")?,
+        length_check_count: parse_opt_positive_usize(
+            length_check_count,
+            defaults.length_check_count,
+            "length_check_count",
+        )?,
         crossover_check_count,
-        self_exclusion_boxes: match self_exclusion_boxes {
-            Some(v) => parse_nonneg_usize(v, "self_exclusion_boxes")?,
-            None => defaults.self_exclusion_boxes,
-        },
+        self_exclusion_boxes: parse_opt_nonneg_usize(
+            self_exclusion_boxes,
+            defaults.self_exclusion_boxes,
+            "self_exclusion_boxes",
+        )?,
         self_exclusion_arc_factor: self_exclusion_arc_factor
             .unwrap_or(defaults.self_exclusion_arc_factor),
         interpolation: InterpolationMode::parse(interpolation).map_err(to_py_err)?,
@@ -214,18 +216,21 @@ fn trace_ncl_streamlines<'py>(
         arrow_cross_sep_factor: arrow_cross_sep_factor.unwrap_or(defaults.arrow_cross_sep_factor),
         min_arrow_sep_factor: min_arrow_sep_factor.unwrap_or(defaults.min_arrow_sep_factor),
         min_duv_cutoff: min_duv_cutoff.unwrap_or(defaults.min_duv_cutoff),
-        max_steps_per_direction: match max_steps_per_direction {
-            Some(v) => parse_positive_usize(v, "max_steps_per_direction")?,
-            None => defaults.max_steps_per_direction,
-        },
-        inverse_max_iters: match inverse_max_iters {
-            Some(v) => parse_positive_usize(v, "inverse_max_iters")?,
-            None => defaults.inverse_max_iters,
-        },
-        boundary_bisect_iters: match boundary_bisect_iters {
-            Some(v) => parse_positive_usize(v, "boundary_bisect_iters")?,
-            None => defaults.boundary_bisect_iters,
-        },
+        max_steps_per_direction: parse_opt_positive_usize(
+            max_steps_per_direction,
+            defaults.max_steps_per_direction,
+            "max_steps_per_direction",
+        )?,
+        inverse_max_iters: parse_opt_positive_usize(
+            inverse_max_iters,
+            defaults.inverse_max_iters,
+            "inverse_max_iters",
+        )?,
+        boundary_bisect_iters: parse_opt_positive_usize(
+            boundary_bisect_iters,
+            defaults.boundary_bisect_iters,
+            "boundary_bisect_iters",
+        )?,
         max_step_jump_mult: max_step_jump_mult.unwrap_or(defaults.max_step_jump_mult),
         subsample_ratio: subsample_ratio.unwrap_or(defaults.subsample_ratio),
         newton_residual_sq_loose: newton_residual_sq_loose

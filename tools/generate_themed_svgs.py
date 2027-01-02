@@ -77,8 +77,8 @@ STROKE_PALETTE: dict[str, tuple[str, str, str]] = {
 STOP_PALETTE: dict[tuple[str, str], tuple[str, str, str]] = {
     ("rust-plot-grad", "0%"): ("#7dd3fc", "#004466", "#7dd3fc"),
     ("rust-plot-grad", "100%"): ("#58a6ff", "#003366", "#93c5fd"),
-    ("legacy-plot-grad", "0%"): ("#6e7681", "#595959", "#a1a1aa"),
-    ("legacy-plot-grad", "100%"): ("#484f58", "#333", "#71717a"),
+    ("legacy-plot-grad", "0%"): ("#94a3b8", "#595959", "#a1a1aa"),
+    ("legacy-plot-grad", "100%"): ("#7d8590", "#333", "#71717a"),
 }
 
 
@@ -334,8 +334,9 @@ def transform_svg_text(svg_text: str) -> str:
     )
     insert_idx = 0
     for idx, child in enumerate(root):
-        if _local_tag(child.tag) == "title":
+        if _local_tag(child.tag) in {"title", "desc"}:
             insert_idx = idx + 1
+        elif insert_idx > 0:
             break
     root.insert(insert_idx, style_elem)
 

@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>skyborn-plot (skybornplot) — Pure-Rust Atmospheric &amp; Climate Visualization</title>
+  <meta name="description" content="NCL-style atmospheric and climate streamline, curly-vector, LIC, projected raster, directional-contour, stippling, and label-repulsion visualization for Matplotlib and Cartopy, powered by Pure-Rust native kernels." />
+  <style>
+    :root,
+    [data-theme="light"] {
+      --bg: #f2f1ee;
+      --bg-raised: #faf9f7;
+      --bg-sunken: #e9e8e4;
+      --ink: #101014;
+      --ink-strong: #000000;
+      --muted: rgba(16, 16, 20, 0.68);
+      --faint: rgba(16, 16, 20, 0.60);
+      --line: rgba(16, 16, 20, 0.16);
+      --app-ink: #0d4f8b;
+      --teal: #0d6e66;
+      --invert-bg: #101014;
+      --invert-fg: #f2f1ee;
+      --code-bg: #f7f6f2;
+      color-scheme: light;
+    }
+
+    [data-theme="dark"] {
+      --bg: #121316;
+      --bg-raised: #101014;
+      --bg-sunken: #060607;
+      --ink: #f2f1ee;
+      --ink-strong: #ffffff;
+      --muted: rgba(242, 241, 238, 0.68);
+      --faint: rgba(242, 241, 238, 0.58);
+      --line: rgba(242, 241, 238, 0.16);
+      --app-ink: #38bdf8;
+      --teal: #2dd4bf;
+      --invert-bg: #ffffff;
+      --invert-fg: #0b0b0c;
+      --code-bg: #16181d;
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--app-ink);
+      outline-offset: 2px;
+    }
+
+    code, pre, .hud-label {
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+    }
+
+    .hud-label {
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      font-weight: 500;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      padding: 8px 14px;
+      background: var(--invert-bg);
+      color: var(--invert-fg);
+      z-index: 100;
+    }
+    .skip-link:focus { left: 12px; top: 12px; }
+
+    .rail {
+      max-width: 1120px;
+      margin: 0 auto;
+      border-left: 1px solid var(--line);
+      border-right: 1px solid var(--line);
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--bg-raised);
+      border-bottom: 1px solid var(--line);
+    }
+    .topbar-inner {
+      min-height: 52px;
+      padding: 8px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-size: 15px;
+      color: var(--ink-strong);
+    }
+    .brand span { color: var(--app-ink); }
+    .topbar-nav {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      color: var(--muted);
+    }
+    .topbar-nav a:hover { color: var(--ink-strong); }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--ink-strong);
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--invert-bg); color: var(--invert-fg); border-color: var(--invert-bg); }
+    .btn--primary { background: var(--invert-bg); color: var(--invert-fg); border-color: var(--invert-bg); }
+    .btn--primary:hover { opacity: 0.9; }
+
+    .section-band { border-bottom: 1px solid var(--line); }
+    .eyebrow-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 28px;
+      border-bottom: 1px solid var(--line);
+      color: var(--faint);
+    }
+    .section-body { padding: 44px 28px; }
+    .section-body--hero { padding: 64px 28px 56px; }
+
+    h1 {
+      margin: 0 0 16px;
+      font-size: clamp(2rem, 4.4vw, 3.25rem);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      color: var(--ink-strong);
+    }
+    h1 .accent { color: var(--app-ink); }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.65rem;
+      letter-spacing: -0.02em;
+      color: var(--ink-strong);
+    }
+    h3 {
+      margin: 24px 0 10px;
+      font-size: 1.05rem;
+      color: var(--ink-strong);
+    }
+    .lead {
+      max-width: 780px;
+      margin: 0 0 28px;
+      font-size: 1.05rem;
+      color: var(--muted);
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+
+    .install-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      padding: 14px 18px;
+      border: 1px solid var(--line);
+      background: var(--bg-raised);
+      max-width: 680px;
+    }
+    .install-strip code {
+      font-size: 13.5px;
+      color: var(--ink-strong);
+    }
+    .install-note {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1px;
+      background: var(--line);
+      border: 1px solid var(--line);
+      margin-top: 20px;
+    }
+    .card {
+      background: var(--bg-raised);
+      padding: 22px;
+    }
+    .card h3 { margin-top: 0; margin-bottom: 8px; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+
+    .table-wrap {
+      border: 1px solid var(--line);
+      background: var(--bg-raised);
+      overflow-x: auto;
+      margin-top: 18px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 11px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: none; }
+    th {
+      background: var(--bg);
+      color: var(--faint);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    td code {
+      color: var(--app-ink);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .cat-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border: 1px solid var(--line);
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    pre {
+      margin: 12px 0 22px;
+      padding: 18px 20px;
+      border: 1px solid var(--line);
+      background: var(--code-bg);
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--ink);
+    }
+
+    .site-footer {
+      overflow-x: clip;
+    }
+    .footer-ecosystem {
+      padding: 20px 28px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 20px;
+      flex-wrap: wrap;
+    }
+    .footer-ecosystem__label { color: var(--faint); }
+    .footer-ecosystem__links {
+      display: flex;
+      align-items: center;
+      gap: 10px 18px;
+      flex-wrap: wrap;
+      color: var(--muted);
+    }
+    .footer-ecosystem__links a {
+      text-transform: none;
+      letter-spacing: 0.02em;
+    }
+    .footer-ecosystem__links a span { opacity: 0.72; }
+    .footer-ecosystem__links a:hover { color: var(--ink-strong); }
+    .footer-ecosystem__links a[aria-current="page"] {
+      color: var(--app-ink);
+      font-weight: 600;
+    }
+
+    .footer-inner {
+      padding: 24px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      color: var(--muted);
+    }
+    .footer-links a:hover { color: var(--ink-strong); }
+
+    @media (max-width: 720px) {
+      .topbar-inner, .eyebrow-bar, .section-body, .section-body--hero, .footer-ecosystem, .footer-inner {
+        padding-left: 18px;
+        padding-right: 18px;
+      }
+    }
+  </style>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("skyborn-plot-theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.setAttribute("data-theme", saved || (prefersDark ? "dark" : "light"));
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="topbar">
+    <div class="rail topbar-inner">
+      <a href="#overview" class="brand">skyborn-<span>plot</span></a>
+      <nav class="topbar-nav hud-label" aria-label="Primary navigation">
+        <a href="#highlights">Highlights</a>
+        <a href="#api">API (25 Exports)</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#install">Install</a>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" id="theme-toggle" class="btn hud-label" aria-label="Toggle color theme">Theme ◐</button>
+        <a class="btn hud-label" href="https://github.com/skyborn-org/skyborn-plot" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section id="overview" class="section-band">
+      <div class="rail">
+        <div class="eyebrow-bar hud-label">
+          <span>01 / SKYBORN-PLOT</span>
+          <span>PURE RUST · MATPLOTLIB &amp; CARTOPY · PYTHON &gt;= 3.10</span>
+        </div>
+        <div class="section-body section-body--hero">
+          <h1>Atmospheric &amp; climate plotting, <span class="accent">accelerated in pure Rust</span>.</h1>
+          <p class="lead">
+            <code>skyborn-plot</code> (imported as <code>skybornplot</code>) delivers NCL-faithful streamlines,
+            display-calibrated curved vectors, parallel Line Integral Convolution (LIC), inverse screen-space
+            projected rasters (rectilinear, reduced Gaussian, HEALPix), directional contours, isotropic stippling,
+            and force-directed label repulsion for Matplotlib and Cartopy—with zero C or Fortran runtime dependencies.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn--primary hud-label" href="#install">pip install skyborn-plot</a>
+            <a class="btn hud-label" href="#api">Browse 25 Exports →</a>
+            <a class="btn hud-label" href="https://github.com/skyborn-org/skyborn-tutorials" target="_blank" rel="noopener noreferrer">Tutorials ↗</a>
+            <a class="btn hud-label" href="https://pypi.org/project/skyborn-plot/" target="_blank" rel="noopener noreferrer">PyPI ↗</a>
+          </div>
+          <div class="install-strip">
+            <code>pip install skyborn-plot</code>
+            <span class="install-note">Import as <code>import skybornplot as splt</code> · Optional geospatial extras: <code>pip install "skyborn-plot[geo]"</code></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="highlights" class="section-band">
+      <div class="rail">
+        <div class="eyebrow-bar hud-label">
+          <span>02 / HIGHLIGHTS</span>
+          <span>V0.4.X PURE-RUST KERNELS</span>
+        </div>
+        <div class="section-body">
+          <h2>Built for Publication Climate Figures</h2>
+          <div class="cards">
+            <article class="card">
+              <h3>Pure-Rust <code>_plot_rs</code> Core</h3>
+              <p>Unified PyO3 workspace covering <code>ncl_stream</code>, <code>ncl_curly</code>, <code>contour_arrows</code>, <code>lic</code>, <code>raster</code>, and <code>repel</code> with Rayon multithreading and GIL release.</p>
+            </article>
+            <article class="card">
+              <h3>LIC &amp; Projected Rasters</h3>
+              <p>Parallel Line Integral Convolution (<code>lic_plot</code>) with live re-blending plus direct inverse screen-space rasterization for rectilinear, ECMWF reduced Gaussian, and HEALPix grids.</p>
+            </article>
+            <article class="card">
+              <h3>Display-Space Label Repulsion</h3>
+              <p>Force-directed <code>repel_labels</code> solver with leader lines and obstacle avoidance across Cartesian, log/symlog, polar, and Cartopy <code>GeoAxes</code> plots.</p>
+            </article>
+            <article class="card">
+              <h3>CF-Aware <code>xarray</code> Parity</h3>
+              <p>Native <code>xarray.DataArray</code> and <code>Dataset</code> coordinate resolution, cross-subplot <code>ref_length_px</code> calibration, <code>ScalarMappable</code> forwarding, and PEP 561 static typing.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="api" class="section-band">
+      <div class="rail">
+        <div class="eyebrow-bar hud-label">
+          <span>03 / PUBLIC API REFERENCE</span>
+          <span>ALL EXPORTS IN SKYBORNPLOT.__ALL__</span>
+        </div>
+        <div class="section-body">
+          <h2>Complete Public API Overview</h2>
+          <p class="lead">Every public function and artist container exported by <code>skybornplot.__all__</code> (plus <code>__version__</code>).</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Public Export</th>
+                  <th>Category</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>streamline</code></td><td><span class="cat-pill">Streamlines</span></td><td>NCL-faithful streamlines on regular, non-uniform (<code>ncl_preset="profile"</code>), curvilinear, and Cartopy grids with Bessel interpolation and <code>"-&gt;"</code> / <code>"-|&gt;"</code> / <code>"swept"</code> heads</td></tr>
+                <tr><td><code>StreamlinePlotSet</code></td><td><span class="cat-pill">Streamlines</span></td><td><code>ScalarMappable</code>-compatible artist container returned by <code>streamline</code></td></tr>
+                <tr><td><code>curly_vector</code></td><td><span class="cat-pill">Vectors</span></td><td>Adaptive NCL-style curved vector glyphs with <code>ref_length_px</code>, <code>plt.quiver</code> aliases, and <code>xarray</code> input support</td></tr>
+                <tr><td><code>curly_vector_key</code></td><td><span class="cat-pill">Vectors</span></td><td>Reference-vector key artist synchronized with <code>curly_vector</code> scaling and <code>plt.quiverkey</code> positioning</td></tr>
+                <tr><td><code>lic_plot</code></td><td><span class="cat-pill">Flow</span></td><td>Pure-Rust parallel Line Integral Convolution (LIC) texture synthesis with scalar color blending and Cartopy support</td></tr>
+                <tr><td><code>LicPlotSet</code></td><td><span class="cat-pill">Flow</span></td><td>Image-backed container returned by <code>lic_plot</code> with fast Rust re-blending on <code>set_cmap()</code>, <code>set_clim()</code>, and <code>set_alpha()</code></td></tr>
+                <tr><td><code>arrow_contour</code></td><td><span class="cat-pill">Contours</span></td><td>Directional contour lines with <code>"swept"</code>, <code>"line"</code>, or <code>"filled"</code> arrowheads and spatial-hash cyclic stitching</td></tr>
+                <tr><td><code>arrow_contour_clabel</code></td><td><span class="cat-pill">Contours</span></td><td><code>Axes.clabel</code> wrapper that routes contour labels away from <code>arrow_contour</code> arrowheads</td></tr>
+                <tr><td><code>shadow_contourf</code></td><td><span class="cat-pill">Contours</span></td><td>Filled or hatched contour overlays with drop-shadow blur and pure-NumPy blur fallback</td></tr>
+                <tr><td><code>scatter</code></td><td><span class="cat-pill">Stippling</span></td><td>Isotropic display-space-thinned stippling (<code>"hex"</code>, <code>"ncl"</code>, <code>"poisson"</code> / <code>"blue_noise"</code>, <code>"hexbin"</code>)</td></tr>
+                <tr><td><code>geo_raster</code></td><td><span class="cat-pill">Rasters</span></td><td>Unified inverse screen-space rasterizer auto-dispatching rectilinear, reduced Gaussian, and HEALPix grids</td></tr>
+                <tr><td><code>raster_pcolormesh</code></td><td><span class="cat-pill">Rasters</span></td><td>Rectilinear lon-lat inverse screen-space lookup rasterizer with <code>xarray</code> CF coordinate resolution and cyclic wrapping</td></tr>
+                <tr><td><code>reduced_gg_plot</code></td><td><span class="cat-pill">Rasters</span></td><td>Direct ECMWF reduced and octahedral Gaussian grid rasterizer (<code>pl</code>, <code>latitudes</code>, or <code>grid_spec</code>)</td></tr>
+                <tr><td><code>healpix_plot</code></td><td><span class="cat-pill">Rasters</span></td><td>Direct HEALPix (<code>ring</code> or <code>nested</code>) grid rasterizer with optional cell-edge overlays</td></tr>
+                <tr><td><code>ProjectedRasterPlotSet</code></td><td><span class="cat-pill">Rasters</span></td><td><code>ScalarMappable</code>-compatible container returned by <code>geo_raster</code>, <code>raster_pcolormesh</code>, <code>reduced_gg_plot</code>, and <code>healpix_plot</code></td></tr>
+                <tr><td><code>repel_labels</code></td><td><span class="cat-pill">Labels</span></td><td>Pure-Rust force-directed display-space label repulsion solver with leader lines and obstacle avoidance</td></tr>
+                <tr><td><code>RepelLabelSet</code></td><td><span class="cat-pill">Labels</span></td><td>Container returned by <code>repel_labels</code> exposing <code>.texts</code>, <code>.leaders</code>, <code>.overlaps</code>, <code>.iterations</code>, and <code>.refresh()</code></td></tr>
+                <tr><td><code>gradient_fill_between</code></td><td><span class="cat-pill">Profiles</span></td><td>Smooth clipped relative-gradient fill between two curves (numeric or datetime x-axes)</td></tr>
+                <tr><td><code>GradientFillBetween</code></td><td><span class="cat-pill">Profiles</span></td><td>Artist container returned by <code>gradient_fill_between</code></td></tr>
+                <tr><td><code>create_figure</code></td><td><span class="cat-pill">Layout</span></td><td>Convenience figure factory for publication multi-panel grids with optional <code>subplot_adj</code> presets</td></tr>
+                <tr><td><code>createFigure</code></td><td><span class="cat-pill">Layout</span></td><td>Deprecated camelCase alias forwarding to <code>create_figure</code></td></tr>
+                <tr><td><code>add_equal_axes</code></td><td><span class="cat-pill">Layout</span></td><td>Attach a companion axes matching the exact height or width of one or more axes</td></tr>
+                <tr><td><code>add_centered_axes</code></td><td><span class="cat-pill">Layout</span></td><td>Attach an axes centered across the combined outer span of two axes</td></tr>
+                <tr><td><code>split_vertical_axes</code></td><td><span class="cat-pill">Layout</span></td><td>Stack vertical profile segments with independent linear/log scales and shared scalar color mapping</td></tr>
+                <tr><td><code>SplitVerticalAxes</code></td><td><span class="cat-pill">Layout</span></td><td>Container with <code>.upper</code>, <code>.lower</code>, <code>.axes</code>, <code>.plot_both()</code>, and shared plotting helpers</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section-band">
+      <div class="rail">
+        <div class="eyebrow-bar hud-label">
+          <span>04 / QUICK START</span>
+          <span>SELF-CONTAINED SYNTHETIC EXAMPLES</span>
+        </div>
+        <div class="section-body">
+          <h2>Runnable Standalone Examples</h2>
+
+          <h3>Line Integral Convolution (<code>lic_plot</code>) &amp; Label Repulsion (<code>repel_labels</code>)</h3>
+          <pre><code>import matplotlib.pyplot as plt
+import numpy as np
+import skybornplot as splt
+
+lon = np.linspace(-180.0, 180.0, 91)
+lat = np.linspace(-60.0, 60.0, 49)
+lon2d, lat2d = np.meshgrid(lon, lat)
+u = 12.0 * np.cos(np.deg2rad(2.5 * lat2d))
+v = 4.0 * np.sin(np.deg2rad(2.0 * lon2d))
+speed = np.hypot(u, v)
+
+fig, ax = plt.subplots(figsize=(8, 4))
+lic = splt.lic_plot(ax, lon, lat, u, v, scalar=speed, cmap="viridis")
+fig.colorbar(lic, ax=ax, label="Wind speed (m s⁻¹)")
+
+stations_x = np.array([-120.0, -116.0, -112.0, 10.0, 14.0])
+stations_y = np.array([35.0, 36.5, 34.0, 48.0, 49.0])
+ax.scatter(stations_x, stations_y, color="white", edgecolor="black", zorder=5)
+splt.repel_labels(ax, stations_x, stations_y, ["SFO", "LAX", "SAN", "PAR", "FRA"], leader_lines=True)
+plt.show()</code></pre>
+
+          <h3>Projected Rasters (<code>geo_raster</code>, <code>healpix_plot</code>, <code>reduced_gg_plot</code>)</h3>
+          <pre><code>import matplotlib.pyplot as plt
+import numpy as np
+import skybornplot as splt
+
+# Auto-dispatched rectilinear raster via geo_raster / raster_pcolormesh
+lon = np.linspace(-180.0, 180.0, 73)
+lat = np.linspace(-85.0, 85.0, 35)
+lon2d, lat2d = np.meshgrid(lon, lat)
+temp = 285.0 - 30.0 * np.sin(np.deg2rad(lat2d)) ** 2 + 5.0 * np.cos(np.deg2rad(2.0 * lon2d))
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
+splt.geo_raster(ax1, temp, lon=lon, lat=lat, cmap="coolwarm")
+ax1.set_title("Rectilinear geo_raster")
+
+# Direct HEALPix (nside=8, 768 cells) rasterization
+nside = 8
+hp_vals = np.sin(np.linspace(0.0, 4.0 * np.pi, 12 * nside * nside))
+splt.healpix_plot(ax2, hp_vals, nside=nside, ordering="nested", cmap="viridis")
+ax2.set_title("HEALPix healpix_plot")
+plt.show()</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section-band">
+      <div class="rail">
+        <div class="eyebrow-bar hud-label">
+          <span>05 / INSTALLATION &amp; RESOURCES</span>
+          <span>BSD-3-CLAUSE · MACOS · LINUX · WINDOWS</span>
+        </div>
+        <div class="section-body">
+          <h2>Install Standalone or With the Skyborn Ecosystem</h2>
+          <pre><code>pip install skyborn-plot           # standalone core (import skybornplot)
+pip install "skyborn-plot[geo]"    # optional Cartopy, xarray &amp; SciPy support</code></pre>
+          <p class="lead">
+            Explore full notebooks chaining <code>gribx</code>, <code>netcdf-rust</code>, <code>regionmaskx</code>, and <code>skyborn-plot</code> in
+            <a href="https://github.com/skyborn-org/skyborn-tutorials" target="_blank" rel="noopener noreferrer" style="color: var(--app-ink); text-decoration: underline;">skyborn-tutorials</a>.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="rail">
+      <nav class="footer-ecosystem" aria-label="Skyborn ecosystem">
+        <span class="footer-ecosystem__label hud-label">SKYBORN ECOSYSTEM</span>
+        <div class="footer-ecosystem__links hud-label">
+          <a href="https://gribx.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">gribx</a>
+          <a href="https://netcdf-rust.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">netcdf-rust <span>(netcdfrust)</span></a>
+          <a href="https://regionmaskx.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">regionmaskx</a>
+          <a href="https://skyborn-plot.readthedocs.io/en/latest/" aria-current="page">skyborn-plot <span>(skybornplot)</span></a>
+          <a href="https://github.com/skyborn-org/skyborn-tutorials" target="_blank" rel="noopener noreferrer">skyborn-tutorials ↗</a>
+        </div>
+      </nav>
+      <div class="footer-inner">
+        <span class="hud-label">SKYBORN-PLOT · BSD-3-CLAUSE · SKYBORN-ORG</span>
+        <div class="footer-links hud-label">
+          <a href="https://github.com/skyborn-org/skyborn-plot" target="_blank" rel="noopener noreferrer">GITHUB</a>
+          <a href="https://github.com/skyborn-org/skyborn-plot/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG</a>
+          <a href="https://github.com/skyborn-org/skyborn-plot/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">CONTRIBUTING</a>
+          <a href="https://github.com/skyborn-org/skyborn-plot/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY</a>
+          <a href="https://github.com/skyborn-org/skyborn-plot/issues" target="_blank" rel="noopener noreferrer">ISSUES</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById("theme-toggle");
+      if (!btn) return;
+      btn.addEventListener("click", function () {
+        var cur = document.documentElement.getAttribute("data-theme") || "light";
+        var next = cur === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try { localStorage.setItem("skyborn-plot-theme", next); } catch (e) {}
+      });
+    })();
+  </script>
+</body>
+</html>

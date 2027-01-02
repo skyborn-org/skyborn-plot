@@ -602,3 +602,194 @@ def test_repel_labels_geoaxes_missing_transform_warning_guardrail() -> None:
         assert not user_warns, [str(w.message) for w in user_warns]
     finally:
         plt.close(fig)
+
+
+class _CountingTransform:
+    """Thin proxy around a Matplotlib transform that records batched call shapes."""
+
+    def __init__(self, base_transform, *, fail_if=None) -> None:
+        self._base = base_transform
+        self._fail_if = fail_if
+        self.call_shapes: list[tuple[int, ...]] = []
+
+    def transform(self, values):
+        arr = np.asarray(values, dtype=np.float64)
+        self.call_shapes.append(tuple(arr.shape))
+        if self._fail_if is not None and self._fail_if(arr):
+            raise ValueError("simulated out-of-domain coordinate")
+        return self._base.transform(values)
+
+    def __getattr__(self, name: str):
+        return getattr(self._base, name)
+
+
+def test_repel_batches_anchor_and_measurement_transforms_across_redraws(monkeypatch) -> None:
+    from skybornplot._core import repel_engine
+
+    x, y, labels = _cluster_dataset(n=24, seed=19)
+    fig, ax = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+    ax.set_xlim(1.5, 5.5)
+    ax.set_ylim(0.5, 2.8)
+    fig.canvas.draw()
+
+    try:
+        counting_anchor = _CountingTransform(ax.transData)
+        safe_calls: list[tuple[int, tuple[int, ...]]] = []
+        orig_safe = repel_engine._safe_transform_points
+
+        def spy_safe(transform, points):
+            pts = np.asarray(points, dtype=np.float64)
+            safe_calls.append((id(transform), tuple(pts.shape)))
+            return orig_safe(transform, points)
+
+        monkeypatch.setattr(repel_engine, "_safe_transform_points", spy_safe)
+
+        res = splt.repel_labels(
+            ax,
+            x,
+            y,
+            labels,
+            transform=counting_anchor,
+            seed=0,
+            text_kwargs={"fontsize": 6.5},
+        )
+        assert res.overlaps == 0
+        # Initial layout: 1 batched anchor transform (24, 2) and 1 batched active-text transform (24, 2).
+        assert counting_anchor.call_shapes == [(24, 2)]
+        assert safe_calls == [
+            (id(counting_anchor), (24, 2)),
+            (id(ax.transAxes), (24, 2)),
+        ]
+
+        # Interactive zoom redraw must also batch both anchor and measurement transforms once each.
+        counting_anchor.call_shapes.clear()
+        safe_calls.clear()
+        ax.set_xlim(2.0, 4.8)
+        fig.canvas.draw()
+        assert res.overlaps == 0
+        assert counting_anchor.call_shapes == [(24, 2)]
+        assert len(safe_calls) == 2
+        assert safe_calls[0] == (id(counting_anchor), (24, 2))
+        assert safe_calls[1][1] == (24, 2)
+
+        # Verify solved positions match an unwrapped reference run identically.
+        fig_ref, ax_ref = plt.subplots(figsize=(6.0, 4.5), dpi=100)
+        try:
+            ax_ref.set_xlim(1.5, 5.5)
+            ax_ref.set_ylim(0.5, 2.8)
+            fig_ref.canvas.draw()
+            res_ref = splt.repel_labels(
+                ax_ref,
+                x,
+                y,
+                labels,
+                transform=ax_ref.transData,
+                seed=0,
+                text_kwargs={"fontsize": 6.5},
+            )
+            ax_ref.set_xlim(2.0, 4.8)
+            fig_ref.canvas.draw()
+            assert np.array_equal(res.positions, res_ref.positions)
+        finally:
+            plt.close(fig_ref)
+    finally:
+        plt.close(fig)
+
+
+def test_repel_mixed_transforms_out_of_domain_and_hidden_artists(monkeypatch) -> None:
+    from skybornplot._core import repel_engine
+
+    fig, ax = plt.subplots(figsize=(5.5, 4.0), dpi=100)
+    ax.set_xlim(0.0, 10.0)
+    ax.set_ylim(0.0, 10.0)
+    fig.canvas.draw()
+
+    try:
+        # Interleave transData and transAxes artists, plus one out-of-domain raising point,
+        # one NaN coordinate, and one initially hidden artist.
+        counting_data = _CountingTransform(
+            ax.transData,
+            fail_if=lambda arr: bool(np.any(np.atleast_2d(arr)[:, 0] > 50.0)),
+        )
+        counting_axes = _CountingTransform(ax.transAxes)
+
+        texts = [
+            ax.text(2.0, 3.0, "D0", transform=counting_data, fontsize=7.0),
+            ax.text(0.25, 0.35, "A0", transform=counting_axes, fontsize=7.0),
+            ax.text(99.0, 3.0, "OOD", transform=counting_data, fontsize=7.0),
+            ax.text(0.28, 0.36, "A1", transform=counting_axes, fontsize=7.0),
+            ax.text(np.nan, 3.0, "NAN", transform=counting_data, fontsize=7.0),
+            ax.text(2.1, 3.05, "HIDDEN", transform=counting_data, visible=False, fontsize=7.0),
+            ax.text(2.05, 3.02, "D1", transform=counting_data, fontsize=7.0),
+        ]
+
+        safe_calls: list[tuple[int, tuple[int, ...]]] = []
+        orig_safe = repel_engine._safe_transform_points
+
+        def spy_safe(transform, points):
+            pts = np.asarray(points, dtype=np.float64)
+            safe_calls.append((id(transform), tuple(pts.shape)))
+            return orig_safe(transform, points)
+
+        monkeypatch.setattr(repel_engine, "_safe_transform_points", spy_safe)
+
+        res = splt.repel_labels(ax, texts, seed=0)
+        assert res.overlaps == 0
+        # Valid visible labels (D0, A0, A1, D1) stay visible with finite solved positions.
+        for idx in (0, 1, 3, 6):
+            assert res.texts[idx].get_visible()
+            assert np.all(np.isfinite(res.positions[idx]))
+        # Out-of-domain, NaN, and orig_visible=False artists are hidden with NaN positions.
+        for idx in (2, 4, 5):
+            assert not res.texts[idx].get_visible()
+            assert np.all(np.isnan(res.positions[idx]))
+
+        # Anchor pass grouped into 2 batches: 5 transData specs + 2 transAxes specs.
+        # Measurement pass grouped into 2 batches: 2 active transData + 2 active transAxes.
+        assert safe_calls == [
+            (id(counting_data), (5, 2)),
+            (id(counting_axes), (2, 2)),
+            (id(counting_data), (2, 2)),
+            (id(counting_axes), (2, 2)),
+        ]
+    finally:
+        plt.close(fig)
+
+
+def test_measure_text_box_and_offset_direct_caller_and_fallback() -> None:
+    from skybornplot._core.repel_engine import _measure_text_box_and_offset
+
+    fig, ax = plt.subplots(figsize=(5.0, 4.0), dpi=100)
+    ax.set_xlim(0.0, 10.0)
+    ax.set_ylim(0.0, 10.0)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+
+    try:
+        t_ok = ax.text(4.0, 6.0, "Sample", ha="left", va="bottom", fontsize=8.0)
+        direct_ok = _measure_text_box_and_offset(ax, t_ok, renderer)
+        pos_disp = np.asarray(t_ok.get_transform().transform([[4.0, 6.0]]), dtype=np.float64)[0]
+        batched_ok = _measure_text_box_and_offset(ax, t_ok, renderer, pos_disp=pos_disp)
+        assert direct_ok[0] > 0.0 and direct_ok[1] > 0.0
+        assert np.allclose(direct_ok, batched_ok)
+
+        # Non-finite position uses fallback center and restores original transform & position.
+        t_nan = ax.text(np.nan, np.nan, "Fallback", ha="right", va="top", fontsize=8.0)
+        orig_transform = t_nan.get_transform()
+        direct_nan = _measure_text_box_and_offset(ax, t_nan, renderer)
+        assert t_nan.get_transform() is orig_transform
+        assert np.all(np.isnan(t_nan.get_position()))
+
+        fallback_disp = np.asarray(ax.transAxes.transform([[0.5, 0.5]]), dtype=np.float64)[0]
+        batched_nan = _measure_text_box_and_offset(
+            ax,
+            t_nan,
+            renderer,
+            pos_disp=np.array([np.nan, np.nan], dtype=np.float64),
+            fallback_center_disp=fallback_disp,
+        )
+        assert t_nan.get_transform() is orig_transform
+        assert np.all(np.isnan(t_nan.get_position()))
+        assert np.allclose(direct_nan, batched_nan)
+    finally:
+        plt.close(fig)

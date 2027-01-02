@@ -61,6 +61,19 @@ def _is_bool_like(value: Any) -> bool:
     return isinstance(value, (bool, np.bool_))
 
 
+def _finite_float(value: Any, name: str) -> float:
+    """Convert *value* to a finite float, rejecting booleans."""
+    if _is_bool_like(value):
+        raise ValueError(f"{name} must be a finite number, not bool")
+    try:
+        fval = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number, got {value!r}") from exc
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    return fval
+
+
 def _normalize_artist_alpha(alpha: Any) -> float | None:
     """Validate a Matplotlib-style artist alpha value."""
     if alpha is None:

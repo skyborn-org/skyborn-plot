@@ -1,14 +1,13 @@
 //! PyO3 bindings for `skybornplot_core::contour`.
 
 use numpy::{PyArray1, PyArray3, PyArrayMethods};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use skybornplot_core::contour::{
     build_arrow_segments as rs_build_arrow_segments,
     build_swept_arrow_segments as rs_build_swept_arrow_segments, ContourArrowSegments,
 };
 
-use crate::{maybe_detach, F64Buffer};
+use crate::{maybe_detach, require_n2_shape, F64Buffer};
 
 fn package_arrow_segments<'py>(
     py: Python<'py>,
@@ -34,13 +33,10 @@ fn build_arrow_segments<'py>(
     arrow_size: f64,
 ) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray3<f64>>)> {
     let verts = F64Buffer::extract(py, vertices)?;
-    let shape = verts.shape();
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "vertices must be a 2D array with shape (n, 2)",
-        ));
-    }
-    let nverts = shape[0];
+    let nverts = require_n2_shape(
+        verts.shape(),
+        "vertices must be a 2D array with shape (n, 2)",
+    )?;
     if arrow_count < 1 {
         return package_arrow_segments(py, ContourArrowSegments::default());
     }
@@ -67,13 +63,10 @@ fn build_swept_arrow_segments<'py>(
     min_spacing_override: Option<f64>,
 ) -> PyResult<(Py<PyArray3<f64>>, Py<PyArray3<f64>>)> {
     let verts = F64Buffer::extract(py, vertices)?;
-    let shape = verts.shape();
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(PyValueError::new_err(
-            "vertices must be a 2D array with shape (n, 2)",
-        ));
-    }
-    let nverts = shape[0];
+    let nverts = require_n2_shape(
+        verts.shape(),
+        "vertices must be a 2D array with shape (n, 2)",
+    )?;
     if arrow_count < 1 {
         return package_arrow_segments(py, ContourArrowSegments::default());
     }
