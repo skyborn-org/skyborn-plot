@@ -635,25 +635,25 @@ def _warn_if_missing_geoaxes_transform(
     *,
     func_name: str,
     stacklevel: int = 3,
-) -> None:
+) -> bool:
     """Emit a ``UserWarning`` when degree-like inputs omit ``transform`` on projected GeoAxes."""
     if transform is not None:
-        return
+        return False
     projection = getattr(ax, "projection", None)
     if projection is None or _is_geographic_crs(projection):
-        return
+        return False
     if _has_projected_cf_metadata(x) or _has_projected_cf_metadata(y):
-        return
+        return False
     x_bounds = _finite_minmax(x)
     y_bounds = _finite_minmax(y)
     if x_bounds is None or y_bounds is None:
-        return
+        return False
     has_geo_cf = _has_geographic_cf_metadata(x) or _has_geographic_cf_metadata(y)
     in_degree_range = (
         x_bounds[0] >= -360.0 and x_bounds[1] <= 360.0 and y_bounds[0] >= -90.0 and y_bounds[1] <= 90.0
     )
     if not (has_geo_cf or in_degree_range):
-        return
+        return False
     proj_name = type(projection).__name__
     warnings.warn(
         f"{func_name}() received degree-like coordinates on a projected {proj_name} GeoAxes "
@@ -664,6 +664,32 @@ def _warn_if_missing_geoaxes_transform(
         UserWarning,
         stacklevel=stacklevel,
     )
+    return True
+
+
+def _warn_if_assumed_plate_carree_transform(
+    ax: Any,
+    transform: Any,
+    *,
+    func_name: str,
+    stacklevel: int = 3,
+) -> bool:
+    """Emit a compatibility ``UserWarning`` when ``transform=None`` assumes ``PlateCarree()`` on projected GeoAxes."""
+    if transform is not None:
+        return False
+    projection = getattr(ax, "projection", None)
+    if projection is None or _is_geographic_crs(projection):
+        return False
+    proj_name = type(projection).__name__
+    warnings.warn(
+        f"{func_name}() received no 'transform' argument on a projected {proj_name} GeoAxes; "
+        "transform=ccrs.PlateCarree() is currently assumed for backward compatibility. "
+        "Pass transform=ccrs.PlateCarree() explicitly to silence this warning and match "
+        "other Cartopy GeoAxes APIs.",
+        UserWarning,
+        stacklevel=stacklevel,
+    )
+    return True
 
 
 def _unwrap_longitudes_2d(lon2d: Any) -> np.ndarray:

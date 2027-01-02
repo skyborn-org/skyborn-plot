@@ -29,8 +29,13 @@ from ._core.contour_arrows import (
     _validate_positive_int,
 )
 from ._core.contour_proxy import _install_contour_proxy_hooks
-from ._shared.axes import _is_cartopy_crs_like, _looks_like_axes
-from ._shared.coords import _is_xarray_dataarray, _resolve_dataarray_2d_coords
+from ._shared.axes import _looks_like_axes
+from ._shared.coords import (
+    _is_geographic_transform,
+    _is_xarray_dataarray,
+    _resolve_dataarray_2d_coords,
+    _warn_if_missing_geoaxes_transform,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     import xarray as xr  # pragma: no cover
@@ -1014,6 +1019,34 @@ def _validate_cyclic_mode(value: Any) -> bool | Literal["auto"]:
     raise ValueError(f"cyclic must be True, False, or 'auto', got {value!r}")
 
 
+def _warn_if_missing_contour_geoaxes_transform(
+    ax: Any,
+    remaining_args: list[Any],
+    kwargs: dict[str, Any],
+    *,
+    func_name: str,
+    stacklevel: int = 4,
+) -> None:
+    """Warn when degree-like contour coordinates omit ``transform`` on a projected GeoAxes."""
+    if kwargs.get("transform") is not None or len(remaining_args) not in (3, 4):
+        return
+    data = kwargs.get("data")
+    x_arg, y_arg = remaining_args[0], remaining_args[1]
+    if data is not None:
+        if isinstance(x_arg, str) and x_arg in data:
+            x_arg = data[x_arg]
+        if isinstance(y_arg, str) and y_arg in data:
+            y_arg = data[y_arg]
+    _warn_if_missing_geoaxes_transform(
+        ax,
+        x_arg,
+        y_arg,
+        None,
+        func_name=func_name,
+        stacklevel=stacklevel,
+    )
+
+
 def _apply_cyclic_contour_wrap(
     ax: Any,
     remaining_args: list[Any],
@@ -1026,7 +1059,7 @@ def _apply_cyclic_contour_wrap(
     if cyclic is False or len(remaining_args) not in (3, 4):
         return remaining_args
 
-    is_geographic = hasattr(ax, "projection") or _is_cartopy_crs_like(kwargs.get("transform"))
+    is_geographic = _is_geographic_transform(ax, kwargs.get("transform"))
     if cyclic == "auto" and not is_geographic:
         return remaining_args
 
@@ -1260,10 +1293,13 @@ def arrow_contour(
         contour line visible. Set to ``0.0`` to disable length-based skipping.
     cyclic : bool or {"auto"}, default: "auto"
         Whether to append a periodic longitude/x endpoint column before
-        contouring. When ``"auto"``, wraps automatically only on geographic
-        Cartopy axes or transforms when the x-coordinate spans a full 360-degree
-        longitude domain without an existing cyclic endpoint. ``True`` wraps
-        any open 1D or rectilinear 2D grid; ``False`` disables wrapping.
+        contouring. When ``"auto"``, wraps automatically only when the effective
+        coordinate transform is geographic (e.g., a geographic Cartopy ``GeoAxes``
+        or ``transform=ccrs.PlateCarree()``) and the x-coordinate spans a full
+        360-degree longitude domain without an existing cyclic endpoint. On
+        projected Cartopy ``GeoAxes``, pass ``transform=ccrs.PlateCarree()`` for
+        lon/lat degree grids. ``True`` wraps any open 1D or rectilinear 2D grid;
+        ``False`` disables wrapping.
     period_x : float, optional
         Positive periodic domain length along the x-axis used when closing a
         cyclic seam. When omitted, defaults to ``360.0`` under ``cyclic="auto"``
@@ -1325,6 +1361,13 @@ def arrow_contour(
         ax = plt.gca()
 
     remaining_args = _normalize_contour_dataarray_args(remaining_args)
+    _warn_if_missing_contour_geoaxes_transform(
+        ax,
+        remaining_args,
+        kwargs,
+        func_name="arrow_contour",
+        stacklevel=4,
+    )
     remaining_args = _apply_cyclic_contour_wrap(
         ax,
         remaining_args,
@@ -1598,10 +1641,13 @@ def shadow_contourf(
         Deprecated alias for ``shadow_backend``. Emits a ``DeprecationWarning``.
     cyclic : bool or {"auto"}, default: "auto"
         Whether to append a periodic longitude/x endpoint column before
-        contouring. When ``"auto"``, wraps automatically only on geographic
-        Cartopy axes or transforms when the x-coordinate spans a full 360-degree
-        longitude domain without an existing cyclic endpoint. ``True`` wraps
-        any open 1D or rectilinear 2D grid; ``False`` disables wrapping.
+        contouring. When ``"auto"``, wraps automatically only when the effective
+        coordinate transform is geographic (e.g., a geographic Cartopy ``GeoAxes``
+        or ``transform=ccrs.PlateCarree()``) and the x-coordinate spans a full
+        360-degree longitude domain without an existing cyclic endpoint. On
+        projected Cartopy ``GeoAxes``, pass ``transform=ccrs.PlateCarree()`` for
+        lon/lat degree grids. ``True`` wraps any open 1D or rectilinear 2D grid;
+        ``False`` disables wrapping.
     period_x : float, optional
         Positive periodic domain length along the x-axis used when closing a
         cyclic seam. When omitted, defaults to ``360.0`` under ``cyclic="auto"``
@@ -1647,6 +1693,13 @@ def shadow_contourf(
         ax = plt.gca()
 
     remaining_args = _normalize_contour_dataarray_args(remaining_args)
+    _warn_if_missing_contour_geoaxes_transform(
+        ax,
+        remaining_args,
+        kwargs,
+        func_name="shadow_contourf",
+        stacklevel=4,
+    )
     remaining_args = _apply_cyclic_contour_wrap(
         ax,
         remaining_args,

@@ -32,7 +32,7 @@ from .._plot_rs.raster import (
     rasterize_reduced_gg as _rs_rasterize_reduced_gg,
 )
 from .._shared.axes import _is_cartopy_crs_like
-from .._shared.coords import _is_geographic_crs
+from .._shared.coords import _is_geographic_crs, _warn_if_assumed_plate_carree_transform
 from .._shared.style import _is_bool_like, _normalize_artist_alpha
 from .result import ProjectedRasterPlotSet
 
@@ -364,6 +364,8 @@ def _raster_pcolormesh_impl(
     zorder: float = 1.0,
     dynamic: bool = True,
     transform: Any = None,
+    _caller_name: str = "raster_pcolormesh",
+    _warn_stacklevel: int = 4,
 ) -> ProjectedRasterPlotSet:
     sampling_mode = _validate_sampling(sampling)
     alpha_val = _normalize_artist_alpha(alpha)
@@ -373,6 +375,14 @@ def _raster_pcolormesh_impl(
         raise ValueError("period_x must be positive finite float, not bool")
     period_val = float(period_x)
     lon_arr, lat_arr, vals_2d = _coerce_rectilinear_inputs(data, lon=lon, lat=lat)
+
+    if hasattr(axes, "transData") and hasattr(axes, "add_image"):
+        _warn_if_assumed_plate_carree_transform(
+            axes,
+            transform,
+            func_name=_caller_name,
+            stacklevel=_warn_stacklevel,
+        )
 
     is_geo = getattr(axes, "projection", None) is not None
     if cyclic is None:
@@ -582,7 +592,17 @@ def _geo_raster_impl(
         grid_spec=grid_spec,
     )
     if kind == "rectilinear":
-        return _raster_pcolormesh_impl(axes, lon, lat, data, sampling=sampling, transform=transform, **kwargs)
+        return _raster_pcolormesh_impl(
+            axes,
+            lon,
+            lat,
+            data,
+            sampling=sampling,
+            transform=transform,
+            _caller_name="geo_raster",
+            _warn_stacklevel=5,
+            **kwargs,
+        )
     if kind == "reduced_gg":
         return _reduced_gg_plot_impl(
             axes,

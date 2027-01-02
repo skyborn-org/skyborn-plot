@@ -1161,15 +1161,31 @@ def _repel_labels_impl(
         else (transform if transform is not None else axes.transData)
     )
 
+    warned = False
     if texts is not None:
         specs = _build_text_specs_from_artists(
             axes,
             texts,
             transform_override=transform,
         )
+        if transform is None:
+            transdata_specs = [
+                spec
+                for spec in specs
+                if spec.anchor_transform is axes.transData or spec.anchor_transform == axes.transData
+            ]
+            if transdata_specs:
+                warned = _warn_if_missing_geoaxes_transform(
+                    axes,
+                    [spec.anchor_x for spec in transdata_specs],
+                    [spec.anchor_y for spec in transdata_specs],
+                    transform,
+                    func_name="repel_labels",
+                    stacklevel=3,
+                )
     else:
         if transform is None:
-            _warn_if_missing_geoaxes_transform(
+            warned = _warn_if_missing_geoaxes_transform(
                 axes,
                 x,
                 y,
@@ -1187,6 +1203,15 @@ def _repel_labels_impl(
         )
 
     extra_obstacles_xy = _coerce_obstacle_points(avoid_xy)
+    if transform is None and not warned and extra_obstacles_xy.shape[0] > 0:
+        _warn_if_missing_geoaxes_transform(
+            axes,
+            extra_obstacles_xy[:, 0],
+            extra_obstacles_xy[:, 1],
+            transform,
+            func_name="repel_labels",
+            stacklevel=3,
+        )
     _apply_expand_axes(axes, expand_factors)
 
     return _solve_and_update_layout(
