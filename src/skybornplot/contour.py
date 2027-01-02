@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import types
 import warnings
 from dataclasses import dataclass
 from numbers import Integral
@@ -16,20 +15,20 @@ import matplotlib.transforms as mtransforms
 import numpy as np
 import numpy.ma as ma
 from contourpy import FillType
-from matplotlib.collections import Collection, PathCollection
+from matplotlib.collections import Collection, LineCollection, PathCollection, PolyCollection
 from matplotlib.contour import ContourSet, QuadContourSet
 
 from ._adapters.grid_prepare import _append_cyclic_rectilinear_grid
 from ._core.contour_arrows import (
     _add_contour_arrows,
     _arrow_contour_label_positions,
-    _install_arrow_remove_hook,
     _uses_projected_paths,
     _validate_contour_direction,
     _validate_non_negative_float,
     _validate_positive_float,
     _validate_positive_int,
 )
+from ._core.contour_proxy import _install_contour_proxy_hooks
 from ._shared.axes import _is_cartopy_crs_like, _looks_like_axes
 from ._shared.coords import _is_xarray_dataarray, _resolve_dataarray_2d_coords
 
@@ -505,6 +504,8 @@ def _add_layered_shadow_artists(
             if blur_enabled:
                 layer_filter = _blur_filter_factory(blur_f, color=color, ax=ax)
                 _apply_artist_filter(shadow_collection, layer_filter)
+            setattr(shadow_collection, "_skyborn_shadow_role", "shadow")
+            setattr(shadow_collection, "_skyborn_shadow_base_alpha", float(alpha))
             ax.add_collection(shadow_collection)
             artists.append(shadow_collection)
 
@@ -532,6 +533,9 @@ def _add_layered_shadow_artists(
             zorder=layer_zorder + 0.01,
             antialiaseds=False,  # Disable AA to eliminate white line gaps
         )
+        setattr(fill_collection, "_skyborn_shadow_role", "fill")
+        setattr(fill_collection, "_skyborn_shadow_layer_index", index)
+        setattr(fill_collection, "_skyborn_shadow_hatched", bool(hatch))
         ax.add_collection(fill_collection)
         artists.append(fill_collection)
 
@@ -539,23 +543,56 @@ def _add_layered_shadow_artists(
     return artists
 
 
-def _install_layered_remove_hook(contour_set: Any, artists: list[Any]) -> None:
-    original_remove = contour_set.remove
+def _iter_contour_layer_facecolors(contour_set: Any) -> list[Any]:
+    if hasattr(contour_set, "get_paths") and hasattr(contour_set, "get_facecolors"):
+        paths = list(contour_set.get_paths())
+        facecolors = list(contour_set.get_facecolors())
+        if not facecolors:
+            return ["none"] * len(paths)
+        return [facecolors[index % len(facecolors)] for index in range(len(paths))]
 
-    def _remove(self):
-        for artist in list(artists):
-            agg_filter = artist.get_agg_filter() if hasattr(artist, "get_agg_filter") else None
-            clear_cache = getattr(agg_filter, "_clear_cache", None)
-            if callable(clear_cache):
-                clear_cache()
-            try:
-                artist.remove()
-            except ValueError:
-                pass
-        artists.clear()
-        return original_remove()
+    colors: list[Any] = []
+    for collection in getattr(contour_set, "collections", ()):
+        facecolors = collection.get_facecolors()
+        facecolor = facecolors[0] if len(facecolors) else "none"
+        for _ in collection.get_paths():
+            colors.append(facecolor)
+    return colors
 
-    contour_set.remove = types.MethodType(_remove, contour_set)
+
+def _sync_shadow_contourf_colors(contour_set: Any, shadow_artists: list[Any]) -> None:
+    layer_facecolors = _iter_contour_layer_facecolors(contour_set)
+    if not layer_facecolors:
+        return
+    for artist in shadow_artists:
+        if getattr(artist, "_skyborn_shadow_role", None) != "fill":
+            continue
+        layer_index = getattr(artist, "_skyborn_shadow_layer_index", None)
+        if layer_index is None or not (0 <= int(layer_index) < len(layer_facecolors)):
+            continue
+        facecolor = layer_facecolors[int(layer_index)]
+        artist.set_facecolor([facecolor])
+        if not getattr(artist, "_skyborn_shadow_hatched", False):
+            artist.set_edgecolor([facecolor])
+
+
+def _sync_arrow_contour_colors(contour_set: Any, arrow_artists: list[Any]) -> None:
+    to_rgba = getattr(contour_set, "to_rgba", None)
+    if not callable(to_rgba):
+        return
+    for artist in arrow_artists:
+        level = getattr(artist, "_skyborn_contour_level", None)
+        if level is None:
+            continue
+        rgba = to_rgba(level)
+        if isinstance(artist, LineCollection):
+            artist.set_colors([rgba])
+        elif isinstance(artist, PolyCollection):
+            artist.set_facecolor([rgba])
+            artist.set_edgecolor([rgba])
+
+
+_install_layered_remove_hook = _install_contour_proxy_hooks
 
 
 def _initialize_contour_xy(
@@ -1317,8 +1354,17 @@ def arrow_contour(
             arrow_min_path_length=arrow_min_path_length,
             grid_orientation_sign=grid_orientation_sign,
         )
-        _install_arrow_remove_hook(contour_set, arrow_artists)
         _hide_contour_artists(contour_set)
+        has_fixed_color = arrow_color is not None or kwargs.get("colors") is not None
+        arrow_base_zorder = contour_set.get_zorder() if arrow_zorder is None else arrow_zorder
+        _install_contour_proxy_hooks(
+            contour_set,
+            arrow_artists,
+            base_zorder=arrow_base_zorder,
+            on_color_change=(
+                None if has_fixed_color else lambda cs: _sync_arrow_contour_colors(cs, arrow_artists)
+            ),
+        )
 
     setattr(contour_set, "_skyborn_arrow_contour_artists", arrow_artists)
     setattr(contour_set, "_skyborn_contour_arrows", arrow_artists)
@@ -1627,7 +1673,18 @@ def shadow_contourf(
             resolved_shadow_blur,
             resolved_shadow_boundary_margin,
         )
-        _install_layered_remove_hook(contour_set, shadow_artists)
+        shadow_alpha_scales = {
+            id(artist): float(getattr(artist, "_skyborn_shadow_base_alpha"))
+            for artist in shadow_artists
+            if getattr(artist, "_skyborn_shadow_role", None) == "shadow"
+        }
+        _install_contour_proxy_hooks(
+            contour_set,
+            shadow_artists,
+            base_zorder=contour_set.get_zorder(),
+            alpha_scales=shadow_alpha_scales,
+            on_color_change=lambda cs: _sync_shadow_contourf_colors(cs, shadow_artists),
+        )
 
     setattr(contour_set, "_skyborn_shadow_artists", shadow_artists)
     setattr(
