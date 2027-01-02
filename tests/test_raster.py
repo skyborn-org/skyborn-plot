@@ -973,3 +973,63 @@ def test_gribx_healpix_and_reduced_gg_metadata_contracts() -> None:
         np.testing.assert_allclose(np.asarray(res_geo.get_array()), arr_ref_rgg, atol=1e-12)
 
     plt.close(fig)
+
+
+def test_geo_grid_precedence_paired_bounds_and_none_pl() -> None:
+    xr = pytest.importorskip("xarray")
+    from skybornplot._adapters.geo_grid import (
+        _coerce_reduced_gg_inputs,
+        _detect_geo_grid_kind,
+        _extract_reduced_gg_bounds,
+    )
+
+    pl_reg = np.array([36, 36, 36], dtype=np.int64)
+    vals_reg = np.zeros(int(pl_reg.sum()), dtype=np.float64)
+    da_reg = xr.DataArray(
+        vals_reg,
+        dims=("values",),
+        attrs={
+            "GRIB_gridType": "reduced_gg",
+            "GRIB_pl": pl_reg,
+            "GRIB_latitudeOfFirstGridPointInDegrees": 50.0,
+            "GRIB_latitudeOfLastGridPointInDegrees": 10.0,
+            "GRIB_longitudeOfFirstGridPointInDegrees": 0.0,
+            "GRIB_longitudeOfLastGridPointInDegrees": 40.0,
+        },
+    )
+
+    # Without explicit caller overrides, GRIB regional bounds apply.
+    _, _, _, meta_first, meta_span = _coerce_reduced_gg_inputs(da_reg)
+    assert meta_first == pytest.approx(0.0)
+    assert meta_span == pytest.approx(40.0)
+
+    # Explicit caller lon_first_deg / lon_span_deg override GRIB/CRS metadata.
+    _, _, _, override_first, override_span = _coerce_reduced_gg_inputs(
+        da_reg, lon_first_deg=15.0, lon_span_deg=120.0
+    )
+    assert override_first == pytest.approx(15.0)
+    assert override_span == pytest.approx(120.0)
+
+    # Single-key grid_spec={"lon_first": ...} must not pair with a lower-priority lon_last.
+    lat_f, lat_l, lon_f, lon_l = _extract_reduced_gg_bounds({"lon_first": 10.0}, da_reg.attrs)
+    assert (lat_f, lat_l) == (50.0, 10.0)
+    assert lon_f == pytest.approx(10.0)
+    assert lon_l is None
+    _, _, _, spec_first, spec_span = _coerce_reduced_gg_inputs(da_reg, grid_spec={"lon_first": 10.0})
+    assert spec_first == pytest.approx(10.0)
+    assert spec_span == pytest.approx(360.0)
+
+    # Explicit None metadata attributes must not misclassify a HEALPix DataArray as reduced_gg.
+    nside = 2
+    da_hp_none_pl = xr.DataArray(
+        np.zeros(12 * nside * nside, dtype=np.float64),
+        dims=("values",),
+        attrs={
+            "pl": None,
+            "GRIB_pl": None,
+            "GRIB_gridType": "healpix",
+            "GRIB_Nside": nside,
+            "GRIB_orderingConvention": "ring",
+        },
+    )
+    assert _detect_geo_grid_kind(da_hp_none_pl) == "healpix"

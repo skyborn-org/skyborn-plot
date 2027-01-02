@@ -340,24 +340,33 @@ def _first_present(mapping: Mapping[str, Any], *keys: str) -> Any:
 def _extract_reduced_gg_bounds(
     *sources: Mapping[str, Any],
 ) -> tuple[Any, Any, Any, Any]:
-    """Extract ``(lat_first, lat_last, lon_first, lon_last)`` from spec, GRIB attrs, and CRS attrs."""
-    lat_first = None
-    lat_last = None
-    lon_first = None
-    lon_last = None
+    """Extract paired ``(lat_first, lat_last, lon_first, lon_last)`` from spec, GRIB attrs, and CRS attrs."""
+    lat_pair: tuple[Any, Any] | None = None
+    lon_pair: tuple[Any, Any] | None = None
+    lon_first_only: Any = None
     for src in sources:
         if not src:
             continue
-        if lat_first is None:
-            lat_first = _first_present(src, "lat_first", "GRIB_latitudeOfFirstGridPointInDegrees")
-        if lat_last is None:
-            lat_last = _first_present(src, "lat_last", "GRIB_latitudeOfLastGridPointInDegrees")
-        if lon_first is None:
-            lon_first = _first_present(
-                src, "lon_first_deg", "lon_first", "GRIB_longitudeOfFirstGridPointInDegrees"
-            )
-        if lon_last is None:
-            lon_last = _first_present(src, "lon_last", "GRIB_longitudeOfLastGridPointInDegrees")
+        if lat_pair is None:
+            lf = _first_present(src, "lat_first", "GRIB_latitudeOfFirstGridPointInDegrees")
+            ll = _first_present(src, "lat_last", "GRIB_latitudeOfLastGridPointInDegrees")
+            if lf is not None and ll is not None:
+                lat_pair = (lf, ll)
+        if lon_pair is None:
+            of = _first_present(src, "lon_first_deg", "lon_first", "GRIB_longitudeOfFirstGridPointInDegrees")
+            ol = _first_present(src, "lon_last", "GRIB_longitudeOfLastGridPointInDegrees")
+            if of is not None and ol is not None:
+                lon_pair = (of, ol)
+            elif of is not None and lon_first_only is None:
+                lon_first_only = of
+    lat_first, lat_last = lat_pair if lat_pair is not None else (None, None)
+    if lon_pair is not None:
+        lon_first, lon_last = lon_pair
+        # Respect a higher-priority single-key lon_first override without borrowing a mismatched lon_last.
+        if lon_first_only is not None:
+            lon_first, lon_last = lon_first_only, None
+    else:
+        lon_first, lon_last = lon_first_only, None
     return lat_first, lat_last, lon_first, lon_last
 
 
@@ -367,8 +376,8 @@ def _coerce_reduced_gg_inputs(
     latitudes: Any = None,
     *,
     grid_spec: Mapping[str, Any] | None = None,
-    lon_first_deg: float = 0.0,
-    lon_span_deg: float = 360.0,
+    lon_first_deg: float | None = None,
+    lon_span_deg: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
     """Normalize reduced Gaussian inputs from arrays, ``gribx.grid_spec()``, or CF/GRIB DataArray."""
     explicit_spec = dict(grid_spec) if grid_spec is not None else {}
@@ -427,22 +436,28 @@ def _coerce_reduced_gg_inputs(
     if pl_arr.ndim != 1 or pl_arr.size == 0:
         raise ValueError("pl must be a non-empty 1D integer array")
 
-    lon_first_val = _float_no_bool(lon_first_deg, "lon_first_deg")
-    lon_span_val = _float_no_bool(lon_span_deg, "lon_span_deg")
-
     lat_first, lat_last, lon_first, lon_last = _extract_reduced_gg_bounds(
         explicit_spec, da_attrs, crs_attrs, da_spec
     )
-    if lon_first is not None:
+    if lon_first_deg is not None:
+        lon_first_val = _float_no_bool(lon_first_deg, "lon_first_deg")
+    elif lon_first is not None:
         lon_first_val = _float_no_bool(lon_first, "lon_first")
-    if lon_last is not None and lon_first is not None:
-        dlon_total = abs(_float_no_bool(lon_last, "lon_last") - _float_no_bool(lon_first, "lon_first"))
-        min_ring_pts = max(1, int(np.min(pl_arr)))
-        max_ring_step = 360.0 / float(min_ring_pts)
-        # Treat grids whose closed-open span covers a full 360-degree circle as global;
-        # only shrink lon_span_val when the domain is genuinely regional.
-        if 0.0 < dlon_total < 350.0 and (dlon_total + max_ring_step) < 359.0:
-            lon_span_val = dlon_total
+    else:
+        lon_first_val = 0.0
+
+    if lon_span_deg is not None:
+        lon_span_val = _float_no_bool(lon_span_deg, "lon_span_deg")
+    else:
+        lon_span_val = 360.0
+        if lon_last is not None and lon_first is not None:
+            dlon_total = abs(_float_no_bool(lon_last, "lon_last") - _float_no_bool(lon_first, "lon_first"))
+            min_ring_pts = max(1, int(np.min(pl_arr)))
+            max_ring_step = 360.0 / float(min_ring_pts)
+            # Treat grids whose closed-open span covers a full 360-degree circle as global;
+            # only shrink lon_span_val when the domain is genuinely regional.
+            if 0.0 < dlon_total < 350.0 and (dlon_total + max_ring_step) < 359.0:
+                lon_span_val = dlon_total
 
     if latitudes is None:
         north_to_south = True
@@ -617,10 +632,10 @@ def _detect_geo_grid_kind(
         da_spec_family = str(da_spec.get("family", "")).strip().lower() if da_spec else ""
 
         if (
-            "pl" in da_attrs
+            da_attrs.get("pl") is not None
             or "pl" in da.coords
-            or "GRIB_pl" in da_attrs
-            or ("pl" in crs_attrs and crs_attrs["pl"] is not None)
+            or da_attrs.get("GRIB_pl") is not None
+            or crs_attrs.get("pl") is not None
             or str(da_attrs.get("GRIB_gridType", "")).strip().lower() == "reduced_gg"
             or str(crs_attrs.get("grid_type", "")).strip().lower() == "reduced_gg"
             or da_spec_family == "reduced_gg"
@@ -628,16 +643,20 @@ def _detect_geo_grid_kind(
             return "reduced_gg"
 
         if (
-            "healpix_nside" in da_attrs
-            or "nside" in da_attrs
-            or "GRIB_Nside" in da_attrs
+            da_attrs.get("healpix_nside") is not None
+            or da_attrs.get("nside") is not None
+            or da_attrs.get("GRIB_Nside") is not None
             or str(da_attrs.get("GRIB_gridType", "")).strip().lower() == "healpix"
             or da_spec_family == "healpix"
         ):
             return "healpix"
         if crs_attrs:
             gname = str(crs_attrs.get("grid_mapping_name", "")).strip().lower()
-            if "healpix" in gname or "healpix_nside" in crs_attrs or "nside" in crs_attrs:
+            if (
+                "healpix" in gname
+                or crs_attrs.get("healpix_nside") is not None
+                or crs_attrs.get("nside") is not None
+            ):
                 return "healpix"
         if da.ndim == 2:
             return "rectilinear"
