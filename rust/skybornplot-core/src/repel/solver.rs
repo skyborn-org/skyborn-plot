@@ -181,6 +181,22 @@ impl SpatialIndex {
     }
 
     #[inline]
+    fn rebuild_subset(&mut self, indices: &[usize], xs: &[f64], ys: &[f64]) {
+        let Some(buckets) = self.buckets.as_mut() else {
+            return;
+        };
+        buckets.clear();
+        for &k in indices {
+            let bx = clamp_f64_to_i64(((xs[k] - self.origin_x) * self.inv_cell).floor());
+            let by = clamp_f64_to_i64(((ys[k] - self.origin_y) * self.inv_cell).floor());
+            self.item_bx[k] = bx;
+            self.item_by[k] = by;
+            let prev = buckets.push(bx, by, k as u32);
+            self.next[k] = prev;
+        }
+    }
+
+    #[inline]
     fn relocate(&mut self, idx: usize, new_x: f64, new_y: f64) {
         let Some(buckets) = self.buckets.as_mut() else {
             return;
@@ -213,6 +229,28 @@ impl SpatialIndex {
     }
 
     #[inline(always)]
+    fn visit_bucket_neighbors(
+        &self,
+        buckets: &SpatialBuckets,
+        x: f64,
+        y: f64,
+        mut visitor: impl FnMut(usize) -> bool,
+    ) -> bool {
+        let (bx, by) = self.bucket_of(x, y);
+        for &(ox_off, oy_off) in &NEIGHBOR_OFFSETS {
+            let mut cur = buckets.get(bx + ox_off, by + oy_off);
+            while cur != EMPTY {
+                let j = cur as usize;
+                cur = self.next[j];
+                if !visitor(j) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline(always)]
     fn visit_candidates(
         &self,
         x: f64,
@@ -221,21 +259,30 @@ impl SpatialIndex {
         mut visitor: impl FnMut(usize) -> bool,
     ) -> bool {
         if let Some(buckets) = self.buckets.as_ref() {
-            let (bx, by) = self.bucket_of(x, y);
-            for &(ox_off, oy_off) in &NEIGHBOR_OFFSETS {
-                let mut cur = buckets.get(bx + ox_off, by + oy_off);
-                while cur != EMPTY {
-                    let j = cur as usize;
-                    cur = self.next[j];
-                    if !visitor(j) {
-                        return false;
-                    }
-                }
-            }
-            true
+            self.visit_bucket_neighbors(buckets, x, y, visitor)
         } else {
             for j in 0..total_count {
                 if !visitor(j) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    #[inline(always)]
+    fn visit_subset_candidates(
+        &self,
+        x: f64,
+        y: f64,
+        indices: &[usize],
+        mut visitor: impl FnMut(usize) -> bool,
+    ) -> bool {
+        if let Some(buckets) = self.buckets.as_ref() {
+            self.visit_bucket_neighbors(buckets, x, y, visitor)
+        } else {
+            for &k in indices {
+                if !visitor(k) {
                     return false;
                 }
             }
@@ -277,6 +324,100 @@ impl SpatialIndex {
                 }
             }
         }
+    }
+}
+
+struct ObstacleIndex {
+    small_indices: Vec<usize>,
+    large_indices: Vec<usize>,
+    small_index: SpatialIndex,
+    large_index: SpatialIndex,
+}
+
+impl ObstacleIndex {
+    fn new(
+        n: usize,
+        bufs: &SolverBuffers,
+        max_eff_w: f64,
+        max_eff_h: f64,
+        viewport: [f64; 4],
+        config: &RepelConfig,
+    ) -> Self {
+        let total_obs = bufs.obs_x.len();
+        let [vx0, vy0, vx1, vy1] = viewport;
+        let vp_span = (vx1 - vx0).max(vy1 - vy0);
+        let small_limit = config.point_padding_px.max(0.5 * max_eff_w.max(max_eff_h));
+
+        let mut small_indices = Vec::new();
+        let mut large_indices = Vec::new();
+        let mut max_small_hw = 0.0_f64;
+        let mut max_small_hh = 0.0_f64;
+        let mut max_large_hw = 0.0_f64;
+        let mut max_large_hh = 0.0_f64;
+
+        for k in 0..total_obs {
+            let hw = bufs.obs_hw[k];
+            let hh = bufs.obs_hh[k];
+            if hw <= small_limit && hh <= small_limit {
+                small_indices.push(k);
+                max_small_hw = max_small_hw.max(hw);
+                max_small_hh = max_small_hh.max(hh);
+            } else {
+                large_indices.push(k);
+                max_large_hw = max_large_hw.max(hw);
+                max_large_hh = max_large_hh.max(hh);
+            }
+        }
+
+        let small_cell = (0.5 * max_eff_w + max_small_hw + config.settle_eps_px)
+            .max(0.5 * max_eff_h + max_small_hh + config.settle_eps_px)
+            .max(1.0);
+        let large_cell = (0.5 * max_eff_w + max_large_hw + config.settle_eps_px)
+            .max(0.5 * max_eff_h + max_large_hh + config.settle_eps_px)
+            .max(1.0);
+
+        let use_small_bp = !small_indices.is_empty()
+            && (n > config.broadphase_threshold
+                || small_indices.len() > config.broadphase_threshold);
+        let use_large_bp = large_indices.len() > config.broadphase_threshold;
+
+        let mut small_index =
+            SpatialIndex::new(use_small_bp, vx0, vy0, 1.0 / small_cell, vp_span, total_obs);
+        if use_small_bp {
+            small_index.rebuild_subset(&small_indices, &bufs.obs_x, &bufs.obs_y);
+        }
+
+        let mut large_index =
+            SpatialIndex::new(use_large_bp, vx0, vy0, 1.0 / large_cell, vp_span, total_obs);
+        if use_large_bp {
+            large_index.rebuild_subset(&large_indices, &bufs.obs_x, &bufs.obs_y);
+        }
+
+        Self {
+            small_indices,
+            large_indices,
+            small_index,
+            large_index,
+        }
+    }
+
+    #[inline(always)]
+    fn visit_candidates(&self, x: f64, y: f64, mut visitor: impl FnMut(usize) -> bool) -> bool {
+        if !self.small_indices.is_empty()
+            && !self
+                .small_index
+                .visit_subset_candidates(x, y, &self.small_indices, &mut visitor)
+        {
+            return false;
+        }
+        if !self.large_indices.is_empty()
+            && !self
+                .large_index
+                .visit_subset_candidates(x, y, &self.large_indices, &mut visitor)
+        {
+            return false;
+        }
+        true
     }
 }
 
@@ -492,7 +633,7 @@ fn is_candidate_clear(
     bufs: &SolverBuffers,
     config: &RepelConfig,
     box_index: &SpatialIndex,
-    obs_index: &SpatialIndex,
+    obs_index: &ObstacleIndex,
 ) -> bool {
     if config.ensure_inside_axes
         && (cx < bufs.x_lo[idx]
@@ -522,11 +663,10 @@ fn is_candidate_clear(
         return false;
     }
 
-    let p_obs = bufs.obs_x.len();
-    if p_obs == 0 {
+    if bufs.obs_x.is_empty() {
         return true;
     }
-    obs_index.visit_candidates(cx, cy, p_obs, |k| {
+    obs_index.visit_candidates(cx, cy, |k| {
         !aabb_overlaps(
             cx,
             cy,
@@ -554,7 +694,7 @@ fn find_clear_ring_candidate(
     bufs: &SolverBuffers,
     config: &RepelConfig,
     box_index: &SpatialIndex,
-    obs_index: &SpatialIndex,
+    obs_index: &ObstacleIndex,
 ) -> Option<(f64, f64)> {
     let rings = config.fallback_rings;
     let angles = unit_dirs.len();
@@ -635,15 +775,14 @@ fn position_clear_of_obstacles(
     cy: f64,
     margin: f64,
     bufs: &SolverBuffers,
-    obs_index: &SpatialIndex,
+    obs_index: &ObstacleIndex,
 ) -> bool {
-    let p_obs = bufs.obs_x.len();
-    if p_obs == 0 {
+    if bufs.obs_x.is_empty() {
         return true;
     }
     let hw = bufs.half_w[idx] + margin;
     let hh = bufs.half_h[idx] + margin;
-    obs_index.visit_candidates(cx, cy, p_obs, |k| {
+    obs_index.visit_candidates(cx, cy, |k| {
         !aabb_overlaps(
             cx,
             cy,
@@ -760,8 +899,6 @@ pub fn repel_boxes(
     let mut obs_y = Vec::with_capacity(total_obs);
     let mut obs_hw = Vec::with_capacity(total_obs);
     let mut obs_hh = Vec::with_capacity(total_obs);
-    let mut max_obs_hw = config.point_padding_px;
-    let mut max_obs_hh = config.point_padding_px;
     for k in 0..p_obs {
         let base = k * 2;
         obs_x.push(obstacles[base]);
@@ -781,8 +918,6 @@ pub fn repel_boxes(
         obs_y.push(0.5 * (by0 + by1));
         obs_hw.push(bhw);
         obs_hh.push(bhh);
-        max_obs_hw = max_obs_hw.max(bhw);
-        max_obs_hh = max_obs_hh.max(bhh);
     }
 
     let mut bufs = SolverBuffers {
@@ -804,17 +939,11 @@ pub fn repel_boxes(
     };
 
     let box_cell = max_eff_w.max(max_eff_h).max(1.0);
-    let obs_cell = (0.5 * max_eff_w + max_obs_hw)
-        .max(0.5 * max_eff_h + max_obs_hh)
-        .max(1.0);
     let use_box_bp = n > config.broadphase_threshold;
-    let use_obs_bp = total_obs > 0
-        && (n > config.broadphase_threshold || total_obs > config.broadphase_threshold);
     let vp_span = vp_w.max(vp_h);
 
     let mut box_index = SpatialIndex::new(use_box_bp, vx0, vy0, 1.0 / box_cell, vp_span, n);
-    let mut obs_index = SpatialIndex::new(use_obs_bp, vx0, vy0, 1.0 / obs_cell, vp_span, total_obs);
-    obs_index.rebuild(&bufs.obs_x, &bufs.obs_y);
+    let obs_index = ObstacleIndex::new(n, &bufs, max_eff_w, max_eff_h, viewport, config);
 
     let anchor_blocked: Vec<bool> = if total_obs > 0 {
         (0..n)
@@ -874,7 +1003,7 @@ pub fn repel_boxes(
 
         if total_obs > 0 {
             for i in 0..n {
-                obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], total_obs, |k| {
+                obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], |k| {
                     accumulate_box_obstacle(
                         i,
                         k,
@@ -1107,7 +1236,7 @@ pub fn repel_boxes(
     let mut point_overlaps = 0usize;
     if total_obs > 0 {
         for i in 0..n {
-            obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], total_obs, |k| {
+            obs_index.visit_candidates(bufs.pos_x[i], bufs.pos_y[i], |k| {
                 if aabb_overlaps(
                     bufs.pos_x[i],
                     bufs.pos_y[i],

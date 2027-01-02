@@ -379,3 +379,209 @@ fn test_overflow_buckets_relocate_preserves_probe_chains() {
         assert_eq!(ob.get(i * 3, i * 5 - 10), (i + 100) as u32);
     }
 }
+
+fn brute_force_obstacle_overlaps(
+    positions: &[f64],
+    box_sizes: &[f64],
+    obstacles: &[f64],
+    obstacle_boxes: &[f64],
+    padding_px: f64,
+    point_padding_px: f64,
+) -> usize {
+    let n = positions.len() / 2;
+    let p_obs = obstacles.len() / 2;
+    let k_box_obs = obstacle_boxes.len() / 4;
+    let mut count = 0usize;
+    for i in 0..n {
+        let ax = positions[i * 2];
+        let ay = positions[i * 2 + 1];
+        let ahw = 0.5 * box_sizes[i * 2] + padding_px;
+        let ahh = 0.5 * box_sizes[i * 2 + 1] + padding_px;
+        for k in 0..p_obs {
+            let bx = obstacles[k * 2];
+            let by = obstacles[k * 2 + 1];
+            if (ahw + point_padding_px) - (ax - bx).abs() > 0.0
+                && (ahh + point_padding_px) - (ay - by).abs() > 0.0
+            {
+                count += 1;
+            }
+        }
+        for k in 0..k_box_obs {
+            let base = k * 4;
+            let bx0 = obstacle_boxes[base];
+            let by0 = obstacle_boxes[base + 1];
+            let bx1 = obstacle_boxes[base + 2];
+            let by1 = obstacle_boxes[base + 3];
+            let bx = 0.5 * (bx0 + bx1);
+            let by = 0.5 * (by0 + by1);
+            let bhw = 0.5 * (bx1 - bx0);
+            let bhh = 0.5 * (by1 - by0);
+            if (ahw + bhw) - (ax - bx).abs() > 0.0 && (ahh + bhh) - (ay - by).abs() > 0.0 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn test_repel_size_partitioned_obstacles_correctness_and_determinism() {
+    let viewport = [20.0, 20.0, 880.0, 620.0];
+    let n = 24usize;
+    let mut anchors = Vec::with_capacity(n * 2);
+    let mut sizes = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let col = (i % 6) as f64;
+        let row = (i / 6) as f64;
+        anchors.push(130.0 + col * 115.0);
+        anchors.push(110.0 + row * 120.0);
+        sizes.push(40.0 + ((i % 3) as f64) * 6.0);
+        sizes.push(14.0);
+    }
+
+    // Mix many point obstacles (including all anchors + background scatter).
+    let mut obstacles = anchors.clone();
+    for k in 0..100usize {
+        let gx = (k % 10) as f64;
+        let gy = (k / 10) as f64;
+        obstacles.push(65.0 + gx * 82.0);
+        obstacles.push(55.0 + gy * 56.0);
+    }
+
+    // Mix small box obstacles (half-extents <= small_limit) and 4 large legend/patch boxes.
+    let obstacle_boxes = [
+        // Small boxes (e.g. markers/line segments): 16x10 and 20x12 px.
+        122.0, 105.0, 138.0, 115.0, 240.0, 225.0, 260.0, 237.0, 360.0, 345.0, 376.0, 355.0, 480.0,
+        110.0, 496.0, 120.0, // Large legend/patch boxes: 200x110, 240x140, 180x90, 220x120.
+        50.0, 450.0, 250.0, 560.0, 590.0, 430.0, 830.0, 570.0, 310.0, 180.0, 490.0, 270.0, 620.0,
+        60.0, 840.0, 180.0,
+    ];
+
+    // Exercise pairwise (1000), small-broadphase + linear-large (8), and dual-broadphase (2).
+    for bp_thresh in [1000usize, 8usize, 2usize] {
+        let cfg = RepelConfig {
+            padding_px: 2.0,
+            point_padding_px: 3.5,
+            broadphase_threshold: bp_thresh,
+            ..RepelConfig::default()
+        };
+        let res_a = repel_boxes(
+            &anchors,
+            &sizes,
+            &obstacles,
+            Some(&obstacle_boxes),
+            viewport,
+            &cfg,
+        )
+        .expect("mixed obstacle solve a");
+        let res_b = repel_boxes(
+            &anchors,
+            &sizes,
+            &obstacles,
+            Some(&obstacle_boxes),
+            viewport,
+            &cfg,
+        )
+        .expect("mixed obstacle solve b");
+
+        assert_eq!(res_a, res_b, "repeated runs must be deterministic");
+        assert_eq!(res_a.overlaps, 0, "bp_thresh={bp_thresh} box overlaps");
+        assert_eq!(
+            res_a.point_overlaps, 0,
+            "bp_thresh={bp_thresh} obstacle overlaps"
+        );
+        let expected_overlaps = brute_force_obstacle_overlaps(
+            &res_a.positions,
+            &sizes,
+            &obstacles,
+            &obstacle_boxes,
+            cfg.padding_px,
+            cfg.point_padding_px,
+        );
+        assert_eq!(res_a.point_overlaps, expected_overlaps);
+
+        // Verify exact non-zero point_overlaps counting with max_iter=0 against brute-force AABB.
+        let cfg_zero = RepelConfig { max_iter: 0, ..cfg };
+        let res_zero = repel_boxes(
+            &anchors,
+            &sizes,
+            &obstacles,
+            Some(&obstacle_boxes),
+            viewport,
+            &cfg_zero,
+        )
+        .expect("zero iter mixed obstacles");
+        let expected_zero = brute_force_obstacle_overlaps(
+            &res_zero.positions,
+            &sizes,
+            &obstacles,
+            &obstacle_boxes,
+            cfg_zero.padding_px,
+            cfg_zero.point_padding_px,
+        );
+        assert!(expected_zero > 0);
+        assert_eq!(
+            res_zero.point_overlaps, expected_zero,
+            "bp_thresh={bp_thresh} non-zero overlap count mismatch"
+        );
+    }
+}
+
+#[test]
+fn test_repel_obstacle_tier_edge_cases_all_large_and_boundary_margin() {
+    let viewport = [0.0, 0.0, 600.0, 400.0];
+
+    // All-large obstacles (zero point obstacles, zero small box obstacles) with both linear and
+    // spatial-indexed large tiers.
+    let anchors = [150.0, 150.0, 300.0, 200.0, 450.0, 250.0];
+    let sizes = [36.0, 14.0].repeat(3);
+    let large_boxes = [
+        80.0, 100.0, 240.0, 210.0, 230.0, 150.0, 390.0, 260.0, 380.0, 200.0, 540.0, 310.0,
+    ];
+    for bp_thresh in [10usize, 1usize] {
+        let cfg = RepelConfig {
+            padding_px: 2.0,
+            broadphase_threshold: bp_thresh,
+            ..RepelConfig::default()
+        };
+        let res = repel_boxes(&anchors, &sizes, &[], Some(&large_boxes), viewport, &cfg)
+            .expect("all-large obstacles ok");
+        assert_eq!(res.overlaps, 0);
+        assert_eq!(res.point_overlaps, 0);
+        assert_eq!(
+            res.point_overlaps,
+            brute_force_obstacle_overlaps(
+                &res.positions,
+                &sizes,
+                &[],
+                &large_boxes,
+                cfg.padding_px,
+                cfg.point_padding_px,
+            )
+        );
+    }
+
+    // Boundary obstacle placed within settle_eps_px of a label's anchor box edge under
+    // broadphase_threshold=1 so small_cell and large_cell must include settle_eps_px.
+    let boundary_anchors = [200.0, 200.0];
+    let boundary_sizes = [40.0, 20.0];
+    // Label half-width = 22.0, half-height = 12.0; obstacle box starts at x = 222.05 (gap 0.05 < settle_eps_px=0.5).
+    let boundary_box = [222.05, 190.0, 380.0, 280.0];
+    let cfg_boundary = RepelConfig {
+        padding_px: 2.0,
+        settle_eps_px: 0.5,
+        broadphase_threshold: 1,
+        ..RepelConfig::default()
+    };
+    let res_boundary = repel_boxes(
+        &boundary_anchors,
+        &boundary_sizes,
+        &[],
+        Some(&boundary_box),
+        viewport,
+        &cfg_boundary,
+    )
+    .expect("boundary obstacle ok");
+    assert_eq!(res_boundary.overlaps, 0);
+    assert_eq!(res_boundary.point_overlaps, 0);
+}
