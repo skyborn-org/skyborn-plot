@@ -64,7 +64,6 @@ dev = [
 module-name = "skybornplot._plot_rs"
 manifest-path = "rust/skybornplot-py/Cargo.toml"
 python-source = "src"
-strip = true
 exclude = [
     "tools/**",
     "benchmarks/**",

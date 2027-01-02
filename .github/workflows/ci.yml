@@ -248,12 +248,21 @@ jobs:
           set -euo pipefail
           python -B -m pip install --upgrade pip "maturin>=1.0,<2.0" numpy matplotlib pytest xarray scipy
           if [ "${FULL_CI}" = "true" ]; then
-            maturin build --release --strip --out "$RUNNER_TEMP/wheels" -i "$(command -v python)"
+            PROFILE="release"
+            if [ "${{ runner.os }}" = "Linux" ]; then
+              CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_DIST_STRIP=none \
+                maturin build --profile "$PROFILE" --out "$RUNNER_TEMP/wheels" -i "$(command -v python)"
+            else
+              maturin build --profile "$PROFILE" --strip --out "$RUNNER_TEMP/wheels" -i "$(command -v python)"
+            fi
           else
             maturin build --profile fast-test --out "$RUNNER_TEMP/wheels" -i "$(command -v python)"
           fi
           WHL=$(find "$RUNNER_TEMP/wheels" -name 'skyborn_plot-*.whl' | head -n 1)
           test -n "$WHL"
+          if [ "${{ runner.os }}" = "Linux" ] && [ "${FULL_CI}" = "true" ]; then
+            python -B tools/strip_wheel.py "$WHL"
+          fi
           SIZE=$(python -B -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$WHL")
           echo "Wheel: $WHL ($SIZE bytes)"
           if [ "${FULL_CI}" = "true" ]; then
@@ -267,7 +276,14 @@ jobs:
               exit 1
             fi
             if [ "${FULL_CI}" = "true" ]; then
-              python -B tools/profile_rust_symbols.py --so "$SO" --wheel "$WHL" --max-wheel-bytes 3145728 --max-rayon-syms 120 --summary "$GITHUB_STEP_SUMMARY"
+              UNSTRIPPED_SO="${CARGO_TARGET_DIR:-target}/${PROFILE}/lib_plot_rs.so"
+              python -B tools/profile_rust_symbols.py \
+                --so "$UNSTRIPPED_SO" \
+                --wheel "$WHL" \
+                --max-wheel-bytes 3145728 \
+                --max-rayon-syms 120 \
+                --require-symbols \
+                --summary "$GITHUB_STEP_SUMMARY"
             fi
           fi
 

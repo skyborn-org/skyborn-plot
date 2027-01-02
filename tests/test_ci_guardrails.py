@@ -606,3 +606,135 @@ def test_profile_rust_symbols_formatter_and_prefix_extraction() -> None:
     assert "Rayon: **72**" in report
     assert "`.text`=1,250,000 B" in report
     assert "skybornplot_core" in report
+
+
+def test_profile_rust_symbols_fails_loudly_without_symbols(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import subprocess
+
+    profiler = _load_tool("skybornplot_profile_rust_symbols_cli", "tools/profile_rust_symbols.py")
+    fake_so = tmp_path / "lib_plot_rs.so"
+    fake_so.write_bytes(b"placeholder")
+
+    monkeypatch.setattr(profiler.shutil, "which", lambda name: "/usr/bin/nm" if name == "nm" else None)
+    monkeypatch.setattr(
+        profiler.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="",
+            stderr="nm: no symbols\n",
+        ),
+    )
+    assert profiler.main(["--so", str(fake_so), "--require-symbols"]) == 1
+    assert "0 defined symbols" in capsys.readouterr().err
+
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "120"]) == 1
+    assert "0 defined symbols" in capsys.readouterr().err
+
+    assert profiler.main(["--so", str(tmp_path / "missing.so"), "--max-rayon-syms", "120"]) == 1
+    assert "extension library not found" in capsys.readouterr().err
+
+    assert profiler.main(["--max-rayon-syms", "120"]) == 1
+    assert "--so is required" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        profiler.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="file format not recognized\n",
+        ),
+    )
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "120"]) == 1
+    assert "exit=1" in capsys.readouterr().err
+
+    monkeypatch.setattr(profiler.shutil, "which", lambda _name: None)
+    assert profiler.main(["--so", str(fake_so), "--require-symbols"]) == 1
+    assert "neither 'nm' nor 'llvm-nm'" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        profiler.shutil,
+        "which",
+        lambda name: "/usr/bin/llvm-nm" if name == "llvm-nm" else None,
+    )
+    monkeypatch.setattr(
+        profiler.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=("128 T skybornplot_core::contour::render\n64 T rayon_core::registry::WorkerThread\n"),
+            stderr="",
+        ),
+    )
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "1", "--require-symbols"]) == 0
+    assert "Symbols: **2** defined, Rayon: **1**" in capsys.readouterr().out
+
+    assert profiler.main(["--so", str(fake_so), "--max-rayon-syms", "0", "--require-symbols"]) == 1
+    assert "exceeds cap 0" in capsys.readouterr().err
+
+
+def test_strip_wheel_updates_shared_lib_and_record_digest(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+    import csv
+    import hashlib
+    import io
+    import subprocess
+    import zipfile
+
+    stripper = _load_tool("skybornplot_strip_wheel", "tools/strip_wheel.py")
+    wheel_path = tmp_path / "skyborn_plot-0.4.1-cp312-cp312-manylinux2014_x86_64.whl"
+    raw_so = b"ELF-unstripped-symbol-table-payload"
+    stripped_so = b"ELF-stripped"
+    record_name = "skyborn_plot-0.4.1.dist-info/RECORD"
+    py_bytes = b"x = 1\n"
+
+    def _sha(data: bytes) -> str:
+        return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+
+    with zipfile.ZipFile(wheel_path, "w") as zf:
+        zf.writestr("skybornplot/__init__.py", py_bytes)
+        zf.writestr("skybornplot/_plot_rs.cpython-312-x86_64-linux-gnu.so", raw_so)
+        rec_buf = io.StringIO()
+        csv.writer(rec_buf, lineterminator="\n").writerows(
+            [
+                ["skybornplot/__init__.py", _sha(py_bytes), str(len(py_bytes))],
+                [
+                    "skybornplot/_plot_rs.cpython-312-x86_64-linux-gnu.so",
+                    _sha(raw_so),
+                    str(len(raw_so)),
+                ],
+                [record_name, "", ""],
+            ]
+        )
+        zf.writestr(record_name, rec_buf.getvalue().encode("utf-8"))
+
+    monkeypatch.setattr(stripper.shutil, "which", lambda name: "/usr/bin/strip" if name == "strip" else None)
+
+    def fake_strip(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert cmd[1] == "--strip-unneeded"
+        pathlib.Path(cmd[2]).write_bytes(stripped_so)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(stripper.subprocess, "run", fake_strip)
+    assert stripper.main([str(wheel_path)]) == 0
+
+    with zipfile.ZipFile(wheel_path, "r") as zf:
+        assert zf.read("skybornplot/_plot_rs.cpython-312-x86_64-linux-gnu.so") == stripped_so
+        rows = {row[0]: row for row in csv.reader(io.StringIO(zf.read(record_name).decode("utf-8"))) if row}
+        assert rows["skybornplot/_plot_rs.cpython-312-x86_64-linux-gnu.so"] == [
+            "skybornplot/_plot_rs.cpython-312-x86_64-linux-gnu.so",
+            _sha(stripped_so),
+            str(len(stripped_so)),
+        ]
+        assert rows[record_name] == [record_name, "", ""]
