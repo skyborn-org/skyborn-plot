@@ -226,7 +226,7 @@ jobs:
           built_tags = set()
           for whl in whls:
               assert fnmatch.fnmatch(whl.name, plat_glob), f"Unexpected wheel tag for {arch}: {whl.name}"
-              assert whl.stat().st_size <= 4194304, f"Wheel exceeds 4.0 MiB: {whl.name} ({whl.stat().st_size} bytes)"
+              assert whl.stat().st_size <= 3145728, f"Wheel exceeds 3.0 MiB: {whl.name} ({whl.stat().st_size} bytes)"
               built_tags.add(whl.name.split("-")[2])
               with zipfile.ZipFile(whl) as zf:
                   names = zf.namelist()
@@ -248,6 +248,7 @@ jobs:
           if ldd "$SO" | grep -iE '(^|[[:space:]/])lib(gfortran|openblas|gomp|omp|cairo|png|freetype|geos|proj|eccodes|netcdf|hdf5)'; then
             exit 1
           fi
+          python -B tools/profile_rust_symbols.py --so "$SO" --wheel "$WHL" --max-wheel-bytes 3145728 --max-rayon-syms 120 --summary "$GITHUB_STEP_SUMMARY"
           python -B - <<'PY'
           import numpy as np
           import skybornplot
@@ -351,7 +352,7 @@ jobs:
           built_tags = set()
           for whl in whls:
               assert fnmatch.fnmatch(whl.name, plat_glob), f"Unexpected wheel tag for {target}: {whl.name}"
-              assert whl.stat().st_size <= 4194304, f"Wheel exceeds 4.0 MiB: {whl.name} ({whl.stat().st_size} bytes)"
+              assert whl.stat().st_size <= 3145728, f"Wheel exceeds 3.0 MiB: {whl.name} ({whl.stat().st_size} bytes)"
               built_tags.add(whl.name.split("-")[2])
               with zipfile.ZipFile(whl) as zf:
                   names = zf.namelist()
@@ -459,7 +460,7 @@ jobs:
           built_tags = set()
           for whl in whls:
               assert fnmatch.fnmatch(whl.name, "*win_amd64.whl"), f"Unexpected wheel tag: {whl.name}"
-              assert whl.stat().st_size <= 4194304, f"Wheel exceeds 4.0 MiB: {whl.name} ({whl.stat().st_size} bytes)"
+              assert whl.stat().st_size <= 3145728, f"Wheel exceeds 3.0 MiB: {whl.name} ({whl.stat().st_size} bytes)"
               built_tags.add(whl.name.split("-")[2])
               with zipfile.ZipFile(whl) as zf:
                   names = zf.namelist()

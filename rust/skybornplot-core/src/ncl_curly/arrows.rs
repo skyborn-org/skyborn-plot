@@ -1,6 +1,6 @@
 //! Display-space arrowhead geometry builders for open and filled curly vectors.
 
-use rayon::prelude::*;
+use crate::common::parallel::map_tasks;
 
 use super::{fast_hypot, ArrowGeometryResult, NclCurlyError};
 
@@ -138,19 +138,16 @@ fn build_arrow_geometry(
     let mut source_positions = Vec::with_capacity(n_curves);
 
     if n_curves >= PARALLEL_ARROW_THRESHOLD {
-        let computed: Vec<Option<[f64; 6]>> = (0..n_curves)
-            .into_par_iter()
-            .map(|curve_idx| {
-                let start = curve_offsets[curve_idx];
-                let end = curve_offsets[curve_idx + 1];
-                build_arrow_vertices_for_curve(
-                    &display_points[start * 2..end * 2],
-                    head_lengths_px[curve_idx],
-                    head_widths_px[curve_idx],
-                    style,
-                )
-            })
-            .collect();
+        let computed: Vec<Option<[f64; 6]>> = map_tasks(n_curves, &|curve_idx| {
+            let start = curve_offsets[curve_idx];
+            let end = curve_offsets[curve_idx + 1];
+            build_arrow_vertices_for_curve(
+                &display_points[start * 2..end * 2],
+                head_lengths_px[curve_idx],
+                head_widths_px[curve_idx],
+                style,
+            )
+        });
 
         for (curve_idx, verts_opt) in computed.into_iter().enumerate() {
             if let Some(verts) = verts_opt {

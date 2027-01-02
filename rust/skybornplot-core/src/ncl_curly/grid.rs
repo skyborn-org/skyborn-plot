@@ -1,6 +1,8 @@
 //! Regular-grid bilinear sampling, display-cell validity, and Jacobian evaluation.
 
-use rayon::prelude::*;
+use crate::common::parallel::{
+    for_each_chunks_mut, for_each_chunks_mut_2, for_each_chunks_mut_3, map_tasks,
+};
 
 use super::{fast_hypot, NclCurlyError, SampleDisplayGridResult, DEFAULT_POLAR_LAT_LIMIT_DEG};
 
@@ -424,20 +426,17 @@ pub fn sample_grid_field_array(
         return Ok(output);
     };
     if point_count >= PARALLEL_SAMPLE_THRESHOLD {
-        output
-            .par_chunks_mut(512)
-            .enumerate()
-            .for_each(|(chunk_idx, out_chunk)| {
-                let start = chunk_idx * 512;
-                for (offset, out_val) in out_chunk.iter_mut().enumerate() {
-                    let idx = start + offset;
-                    if let Some(value) =
-                        sample_scalar_field(&grid, field, points[idx * 2], points[idx * 2 + 1])
-                    {
-                        *out_val = value;
-                    }
+        for_each_chunks_mut(&mut output, 512, &|chunk_idx, out_chunk| {
+            let start = chunk_idx * 512;
+            for (offset, out_val) in out_chunk.iter_mut().enumerate() {
+                let idx = start + offset;
+                if let Some(value) =
+                    sample_scalar_field(&grid, field, points[idx * 2], points[idx * 2 + 1])
+                {
+                    *out_val = value;
                 }
-            });
+            }
+        });
     } else {
         for (idx, out_val) in output.iter_mut().enumerate() {
             if let Some(value) =
@@ -725,14 +724,11 @@ where
     let (h_limit_sq, v_limit_sq, min_x, max_x, min_y, max_y) = if use_parallel {
         const ROW_CHUNK: usize = 16;
         let n_chunks = ny.div_ceil(ROW_CHUNK);
-        let chunk_stats: Vec<EdgeChunkStats> = (0..n_chunks)
-            .into_par_iter()
-            .map(|chunk_idx| {
-                let y_start = chunk_idx * ROW_CHUNK;
-                let y_end = (y_start + ROW_CHUNK).min(ny);
-                collect_chunk(y_start, y_end)
-            })
-            .collect();
+        let chunk_stats: Vec<EdgeChunkStats> = map_tasks(n_chunks, &|chunk_idx| {
+            let y_start = chunk_idx * ROW_CHUNK;
+            let y_end = (y_start + ROW_CHUNK).min(ny);
+            collect_chunk(y_start, y_end)
+        });
 
         let mut min_x = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -753,24 +749,25 @@ where
             }
         }
 
-        let (h_lim, v_lim) = rayon::join(
-            || {
+        let lims = map_tasks(2, &|idx| {
+            if idx == 0 {
                 let total_h: usize = chunk_stats.iter().map(|c| c.h_sq.len()).sum();
                 let mut all_h = Vec::with_capacity(total_h);
                 for c in &chunk_stats {
                     all_h.extend_from_slice(&c.h_sq);
                 }
                 lower_half_median_limit_sq(&mut all_h, seam_ratio_limit, min_limit)
-            },
-            || {
+            } else {
                 let total_v: usize = chunk_stats.iter().map(|c| c.v_sq.len()).sum();
                 let mut all_v = Vec::with_capacity(total_v);
                 for c in &chunk_stats {
                     all_v.extend_from_slice(&c.v_sq);
                 }
                 lower_half_median_limit_sq(&mut all_v, seam_ratio_limit, min_limit)
-            },
-        );
+            }
+        });
+        let h_lim = lims.first().copied().flatten();
+        let v_lim = lims.get(1).copied().flatten();
         (h_lim, v_lim, min_x, max_x, min_y, max_y)
     } else {
         let mut stats = collect_chunk(0, ny);
@@ -1074,10 +1071,9 @@ pub fn compute_display_cell_valid(
     };
 
     if use_parallel {
-        cell_valid
-            .par_chunks_mut(cell_nx)
-            .enumerate()
-            .for_each(|(iy, row_out)| eval_row(iy, row_out));
+        for_each_chunks_mut(&mut cell_valid, cell_nx, &|iy, row_out| {
+            eval_row(iy, row_out);
+        });
     } else {
         for (iy, row_out) in cell_valid.chunks_mut(cell_nx).enumerate() {
             eval_row(iy, row_out);
@@ -1223,12 +1219,14 @@ pub fn sample_display_grid(
 
     if point_count >= PARALLEL_SAMPLE_THRESHOLD {
         if let Some(ref mut jacs) = jacobians {
-            display_points
-                .par_chunks_mut(1024)
-                .zip(valid.par_chunks_mut(512))
-                .zip(jacs.par_chunks_mut(2048))
-                .enumerate()
-                .for_each(|(chunk_idx, ((dp_chunk, v_chunk), j_chunk))| {
+            for_each_chunks_mut_3(
+                &mut display_points,
+                1024,
+                &mut valid,
+                512,
+                jacs,
+                2048,
+                &|chunk_idx, dp_chunk, v_chunk, j_chunk| {
                     let start = chunk_idx * 512;
                     for i in 0..v_chunk.len() {
                         let idx = start + i;
@@ -1246,13 +1244,15 @@ pub fn sample_display_grid(
                             v_chunk[i] = true;
                         }
                     }
-                });
+                },
+            );
         } else {
-            display_points
-                .par_chunks_mut(1024)
-                .zip(valid.par_chunks_mut(512))
-                .enumerate()
-                .for_each(|(chunk_idx, (dp_chunk, v_chunk))| {
+            for_each_chunks_mut_2(
+                &mut display_points,
+                1024,
+                &mut valid,
+                512,
+                &|chunk_idx, dp_chunk, v_chunk| {
                     let start = chunk_idx * 512;
                     for i in 0..v_chunk.len() {
                         let idx = start + i;
@@ -1269,7 +1269,8 @@ pub fn sample_display_grid(
                             v_chunk[i] = true;
                         }
                     }
-                });
+                },
+            );
         }
     } else {
         for idx in 0..point_count {
