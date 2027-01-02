@@ -1239,8 +1239,14 @@ class TestCartopyGeoAxesParity:
         finally:
             plt.close(fig)
 
-    def test_curvilinear_2d_grid_regrid_shape(self):
+    def test_curvilinear_2d_grid_regrid_shape(self, monkeypatch):
         ccrs = pytest.importorskip("cartopy.crs")
+        from skybornplot._adapters import grid_prepare as _gp
+
+        def _fake_rcm2rgrid(lat2d, lon2d, fields, lat1d, lon1d):
+            return tuple(np.full((len(lat1d), len(lon1d)), float(np.nanmean(f)), dtype=float) for f in fields)
+
+        monkeypatch.setattr(_gp, "_rcm2rgrid_fields", _fake_rcm2rgrid)
 
         xi = np.linspace(-30.0, 30.0, 20)
         eta = np.linspace(15.0, 65.0, 18)

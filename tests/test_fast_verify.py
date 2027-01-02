@@ -232,7 +232,9 @@ def test_ci_plan_writes_expected_github_outputs(
     assert py_raw["use_full_matrix"] == "false"
     assert "contrast_check" not in py_raw
     assert json.loads(py_raw["rust_os_matrix"]) == ["ubuntu-24.04"]
-    assert json.loads(py_raw["python_matrix"]) == [{"os": "ubuntu-24.04", "python-version": "3.12"}]
+    assert json.loads(py_raw["python_matrix"]) == [
+        {"os": "ubuntu-24.04", "python-version": "3.12", "full-optional": "true"}
+    ]
 
 
 def test_hygiene_and_rust_quality_commands_match_ci() -> None:

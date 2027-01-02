@@ -42,6 +42,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B tools/fast_verify.py --rust-quality --ramdi
 ./tools/with_ramdisk.sh env RUSTFLAGS="-D warnings" cargo test --profile fast-test --workspace --exclude skybornplot-py
 
 # 4. Full pytest / numerical validation: run in Linux CI or on a remote compute node (avoid local SSD wheel/test caches)
+#    Install the declared `geo` extra (cartopy, xarray, scipy) alongside pytest to match the primary Linux CI lane:
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m pip install --no-cache-dir ".[geo]" pytest
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m pytest -o addopts= -p no:cacheprovider -q
 
 # 5. Source distribution (sdist) build & unpacked rebuild smoke test (mirrors CI build_sdist;
